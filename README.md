@@ -160,3 +160,20 @@ Ek UI geliştirmeleri:
 - Listing satırları artık `section | address | code_class | bytes | mnemonic | operands` düzeninde gösterilir.
 - Sol tarafta **Sections** paneli eklendi; section seçimi listing aramasına bağlanır.
 - Hex View artık Ghidra instruction byte alanlarından section-aware tablo üretir. Bu tam raw file hex dump değil, analiz doğruluğunu koruyan instruction-byte görünümüdür.
+
+## v5.1 Entry Flow Function Graph UI
+
+This build changes the reverse-engineering workspace to match an IDA-style function navigation workflow:
+
+- Parse completion opens the Entry Point function directly in the Function Graph view.
+- The center graph renders only the active function's basic-block CFG, never the whole function/call-graph pile.
+- Function list stays available on the left; selecting a function changes the active Function Graph.
+- Basic-block nodes display readable assembly lines.
+- `call`, `jmp`, and conditional jump targets are clickable; internal function targets open as the new active function graph.
+- Breadcrumb navigation tracks the analyst route, for example `Entry → start → __tmainCRTStartup → WinMain`.
+- Selected instructions open explanations in the Inspector.
+- Conditional branch blocks receive inline explanation hints for `cmp/test + jcc` patterns.
+- Common startup/anti-analysis patterns such as `GetStartupInfoW`, `IsDebuggerPresent`, and `0x5A4D/MZ` comparisons are annotated in the graph and Inspector.
+- True/false/fallthrough/jump edges are visually distinguished and a minimap remains visible.
+
+The Call Relations tab is preserved as a whole-binary relation map, but it is no longer the default analysis surface.
