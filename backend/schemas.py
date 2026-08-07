@@ -34,5 +34,7 @@ class SemanticDisasmResult(BaseModel):
     strings: List[Dict[str, Any]] = Field(default_factory=list)
     xrefs: List[Dict[str, Any]] = Field(default_factory=list)
     findings: List[Finding] = Field(default_factory=list)
+    behavior_chains: List[Dict[str, Any]] = Field(default_factory=list)
+    interprocedural_graph: Dict[str, Any] = Field(default_factory=dict)
     breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     raw_stats: Dict[str, Any] = Field(default_factory=dict)

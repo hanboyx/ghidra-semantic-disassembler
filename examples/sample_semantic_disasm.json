@@ -1,8 +1,8 @@
 {
-  "schema_version": "fridascope.semantic_disasm.v3",
+  "schema_version": "fridascope.semantic_disasm.v7",
   "engine": {
     "base": "ghidra-headless",
-    "enrichment": "fridascope-semantic-rules-v3-analyst-guidance"
+    "enrichment": "fridascope-semantic-rules-v7-interprocedural-graph"
   },
   "sample": {
     "filename": "demo.exe",
@@ -45,22 +45,89 @@
       "function_entry": "0x00401000",
       "upstream_callers": [],
       "downstream_callees": [],
+      "api_sequence": [
+        "LoadLibraryA",
+        "GetProcAddress"
+      ],
+      "chain_hypothesis": "HYPOTHESIS: Import obfuscation via dynamic resolution. Hook GetProcAddress/LdrGetProcedureAddress to enumerate all resolved API names; follow indirect calls through stored function pointers.",
       "chain_summary": "Dynamic API Resolution path: LoadLibraryA → GetProcAddress",
       "steps": [
         {
           "step": 1,
           "address": "0x00401010",
           "api": "LoadLibraryA",
-          "role": "resolver",
-          "action": "Inspect parameters, return value and following data/control-flow."
+          "role": "load_module",
+          "breakpoint": "bp 0x00401010",
+          "action": "Capture DLL name and returned module handle; follow later GetProcAddress calls.",
+          "purpose": "Loads a DLL/module into the process.",
+          "analyst_question": "Which DLL is loaded and does it enable later hidden API resolution?",
+          "parameter_tracking": [
+            {
+              "name": "lpLibFileName",
+              "meaning": "DLL path/name",
+              "track": "Capture exact DLL name/path; late-loaded DLLs reveal hidden capability."
+            }
+          ],
+          "return_tracking": {
+            "name": "HMODULE",
+            "meaning": "Loaded module base",
+            "track": "Follow into GetProcAddress calls using this handle."
+          },
+          "dump_targets": [
+            "DLL name/path",
+            "module base"
+          ],
+          "expected_iocs": [
+            "late-loaded DLL",
+            "capability DLL"
+          ],
+          "frida_watchers": [
+            "dynamic_resolver_watch.js"
+          ]
         },
         {
           "step": 2,
           "address": "0x00401028",
           "api": "GetProcAddress",
-          "role": "resolver",
-          "action": "Log API name/hash and returned pointer; follow immediate indirect caller."
+          "role": "resolve_api",
+          "breakpoint": "bp 0x00401028",
+          "action": "Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer.",
+          "purpose": "Resolves an exported function address from a loaded module.",
+          "analyst_question": "Which API name/hash is resolved and where is the returned function pointer called?",
+          "parameter_tracking": [
+            {
+              "name": "hModule",
+              "meaning": "Module handle",
+              "track": "Map to previous LoadLibrary return or loaded module."
+            },
+            {
+              "name": "lpProcName",
+              "meaning": "API name or ordinal",
+              "track": "Capture exact name/ordinal; if hashed inspect name reconstruction."
+            }
+          ],
+          "return_tracking": {
+            "name": "FARPROC",
+            "meaning": "Resolved function pointer",
+            "track": "Track storage location and later CALL/JMP through this pointer."
+          },
+          "dump_targets": [
+            "resolved API name",
+            "returned function pointer"
+          ],
+          "expected_iocs": [
+            "hidden API name",
+            "API hash mapping"
+          ],
+          "frida_watchers": [
+            "dynamic_resolver_watch.js"
+          ]
         }
+      ],
+      "analyst_steps": [
+        "[2] FOCUS: Navigate to function 'sub_401000' (entry: 0x00401000) and locate the API call sites listed below.",
+        "[3] BREAK at bp 0x00401010 (LoadLibraryA): Capture DLL name and returned module handle; follow later GetProcAddress calls. — Which DLL is loaded and does it enable later hidden API resolution? Track: lpLibFileName.",
+        "[4] BREAK at bp 0x00401028 (GetProcAddress): Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer. — Which API name/hash is resolved and where is the returned function pointer called? Track: hModule, lpProcName."
       ],
       "recommended_route": [
         "Inspect function: sub_401000",
@@ -78,14 +145,22 @@
       ],
       "expected_evidence": {
         "buffers_to_dump": [
+          "DLL name/path",
           "Resolved DLL names",
+          "function pointer return values",
+          "module base",
+          "resolved API name",
           "resolved API names",
-          "function pointer return values"
+          "returned function pointer"
         ],
         "expected_iocs": [
-          "DLL names",
-          "API names",
           "API hash constants",
+          "API hash mapping",
+          "API names",
+          "DLL names",
+          "capability DLL",
+          "hidden API name",
+          "late-loaded DLL",
           "late-loaded modules"
         ]
       }
@@ -105,17 +180,35 @@
           "loader_unpacker_watch.js"
         ],
         "dump_targets": [
+          "DLL name/path",
           "Resolved DLL names",
-          "resolved API names",
-          "function pointer return values"
+          "function pointer return values",
+          "module base",
+          "resolved API names"
         ],
         "expected_iocs": [
-          "DLL names",
-          "API names",
           "API hash constants",
+          "API names",
+          "DLL names",
+          "capability DLL",
+          "late-loaded DLL",
           "late-loaded modules"
         ],
-        "analyst_action": "Inspect parameters, return value and following data/control-flow."
+        "analyst_action": "Capture DLL name and returned module handle; follow later GetProcAddress calls.",
+        "parameter_tracking": [
+          {
+            "name": "lpLibFileName",
+            "meaning": "DLL path/name",
+            "track": "Capture exact DLL name/path; late-loaded DLLs reveal hidden capability."
+          }
+        ],
+        "return_tracking": {
+          "name": "HMODULE",
+          "meaning": "Loaded module base",
+          "track": "Follow into GetProcAddress calls using this handle."
+        },
+        "api_purpose": "Loads a DLL/module into the process.",
+        "analyst_question": "Which DLL is loaded and does it enable later hidden API resolution?"
       },
       {
         "address": "0x00401028",
@@ -132,16 +225,39 @@
         ],
         "dump_targets": [
           "Resolved DLL names",
+          "function pointer return values",
+          "resolved API name",
           "resolved API names",
-          "function pointer return values"
+          "returned function pointer"
         ],
         "expected_iocs": [
-          "DLL names",
-          "API names",
           "API hash constants",
+          "API hash mapping",
+          "API names",
+          "DLL names",
+          "hidden API name",
           "late-loaded modules"
         ],
-        "analyst_action": "Log API name/hash and returned pointer; follow immediate indirect caller."
+        "analyst_action": "Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer.",
+        "parameter_tracking": [
+          {
+            "name": "hModule",
+            "meaning": "Module handle",
+            "track": "Map to previous LoadLibrary return or loaded module."
+          },
+          {
+            "name": "lpProcName",
+            "meaning": "API name or ordinal",
+            "track": "Capture exact name/ordinal; if hashed inspect name reconstruction."
+          }
+        ],
+        "return_tracking": {
+          "name": "FARPROC",
+          "meaning": "Resolved function pointer",
+          "track": "Track storage location and later CALL/JMP through this pointer."
+        },
+        "api_purpose": "Resolves an exported function address from a loaded module.",
+        "analyst_question": "Which API name/hash is resolved and where is the returned function pointer called?"
       }
     ],
     "current_iocs": {
@@ -167,6 +283,7 @@
       }
     ]
   },
+  "sections": [],
   "functions": [
     {
       "name": "sub_401000",
@@ -185,15 +302,120 @@
       "strings": [
         "kernel32.dll"
       ],
-      "decompiled": "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }"
+      "decompiled": "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }",
+      "code_class": "unknown",
+      "is_user_code": false
     }
   ],
+  "function_details": {
+    "sub_401000": {
+      "name": "sub_401000",
+      "entry": "0x00401000",
+      "start": "0x00401000",
+      "end": "0x00401028",
+      "instruction_count": 2,
+      "direct_api_calls": [
+        {
+          "address": "0x00401010",
+          "api": "LoadLibraryA",
+          "mnemonic": "CALL",
+          "operands": "dword ptr [0x004020a0]",
+          "raw_target": null,
+          "source": "instruction_call"
+        },
+        {
+          "address": "0x00401028",
+          "api": "GetProcAddress",
+          "mnemonic": "CALL",
+          "operands": "dword ptr [0x004020a4]",
+          "raw_target": null,
+          "source": "instruction_call"
+        }
+      ],
+      "direct_api_names": [
+        "GetProcAddress",
+        "LoadLibraryA"
+      ],
+      "direct_api_mentions": [],
+      "direct_strings": [
+        {
+          "value": "kernel32.dll",
+          "address": "0x00403000",
+          "source": "ghidra_string",
+          "function": "sub_401000"
+        }
+      ],
+      "internal_callees": [],
+      "callers": [],
+      "callees": [
+        "KERNEL32.dll!GetProcAddress",
+        "KERNEL32.dll!LoadLibraryA"
+      ],
+      "strings": [
+        "kernel32.dll"
+      ],
+      "related_findings": [
+        {
+          "behavior": "Dynamic API Resolution",
+          "severity": "medium",
+          "confidence": 84,
+          "addresses": [
+            "0x00401000",
+            "0x00401010",
+            "0x00401028"
+          ],
+          "why": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
+          "evidence_strength": "direct",
+          "direct_evidence": {
+            "api_calls": [
+              {
+                "api": "GetProcAddress",
+                "address": "0x00401028",
+                "operands": "dword ptr [0x004020a4]",
+                "raw_target": null,
+                "breakpoint": "bp 0x00401028",
+                "evidence_type": "direct_call_site"
+              },
+              {
+                "api": "LoadLibraryA",
+                "address": "0x00401010",
+                "operands": "dword ptr [0x004020a0]",
+                "raw_target": null,
+                "breakpoint": "bp 0x00401010",
+                "evidence_type": "direct_call_site"
+              }
+            ],
+            "api_mentions": [],
+            "strings": [],
+            "instruction_hints": []
+          },
+          "inferred_evidence": {
+            "from_callees": [],
+            "from_callers": []
+          },
+          "confidence_reason": "Direct evidence exists in this function: API call site and/or matching string is tied to the selected function."
+        }
+      ],
+      "related_chains": [
+        {
+          "behavior": "Dynamic API Resolution",
+          "severity": "medium",
+          "confidence": 84,
+          "hypothesis": "HYPOTHESIS: Import obfuscation via dynamic resolution. Hook GetProcAddress/LdrGetProcedureAddress to enumerate all resolved API names; follow indirect calls through stored function pointers."
+        }
+      ],
+      "navigation_hint": "You are inside sub_401000. Direct API calls are listed separately from internal callees. Use API call rows as breakpoint targets; use internal callees to continue the call path."
+    }
+  },
   "function_summaries": [
     {
       "name": "sub_401000",
       "entry": "0x00401000",
       "end": "0x00401080",
       "size": 128,
+      "section": null,
+      "section_class": null,
+      "code_class": "unknown",
       "behavior_tags": [
         "Dynamic API Resolution"
       ],
@@ -256,26 +478,50 @@
         "suspicious_behavior"
       ],
       "resolved_api": "LoadLibraryA",
-      "analyst_action": "Inspect parameters, return value and following data/control-flow.",
-      "behavior": "Dynamic API Resolution",
-      "why_important": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
+      "api_category": "Dynamic API Resolution",
+      "api_purpose": "Loads a DLL/module into the process.",
+      "analyst_question": "Which DLL is loaded and does it enable later hidden API resolution?",
+      "analyst_action": "Capture DLL name and returned module handle; follow later GetProcAddress calls.",
+      "parameter_tracking": [
+        {
+          "name": "lpLibFileName",
+          "meaning": "DLL path/name",
+          "track": "Capture exact DLL name/path; late-loaded DLLs reveal hidden capability."
+        }
+      ],
+      "return_tracking": {
+        "name": "HMODULE",
+        "meaning": "Loaded module base",
+        "track": "Follow into GetProcAddress calls using this handle."
+      },
+      "dump_targets": [
+        "DLL name/path",
+        "module base"
+      ],
+      "expected_iocs": [
+        "API hash constants",
+        "API names",
+        "DLL names",
+        "capability DLL",
+        "late-loaded DLL",
+        "late-loaded modules"
+      ],
       "frida_watchers": [
         "dynamic_resolver_watch.js",
         "loader_unpacker_watch.js"
       ],
+      "behavior": "Dynamic API Resolution",
+      "why_important": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
       "buffers_to_dump": [
+        "DLL name/path",
         "Resolved DLL names",
-        "resolved API names",
-        "function pointer return values"
-      ],
-      "expected_iocs": [
-        "DLL names",
-        "API names",
-        "API hash constants",
-        "late-loaded modules"
+        "function pointer return values",
+        "module base",
+        "resolved API names"
       ],
       "severity": "medium",
-      "confidence": 84
+      "confidence": 84,
+      "code_class": "unknown"
     },
     {
       "address": "0x00401028",
@@ -297,26 +543,55 @@
         "suspicious_behavior"
       ],
       "resolved_api": "GetProcAddress",
-      "analyst_action": "Log API name/hash and returned pointer; follow immediate indirect caller.",
-      "behavior": "Dynamic API Resolution",
-      "why_important": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
+      "api_category": "Dynamic API Resolution",
+      "api_purpose": "Resolves an exported function address from a loaded module.",
+      "analyst_question": "Which API name/hash is resolved and where is the returned function pointer called?",
+      "analyst_action": "Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer.",
+      "parameter_tracking": [
+        {
+          "name": "hModule",
+          "meaning": "Module handle",
+          "track": "Map to previous LoadLibrary return or loaded module."
+        },
+        {
+          "name": "lpProcName",
+          "meaning": "API name or ordinal",
+          "track": "Capture exact name/ordinal; if hashed inspect name reconstruction."
+        }
+      ],
+      "return_tracking": {
+        "name": "FARPROC",
+        "meaning": "Resolved function pointer",
+        "track": "Track storage location and later CALL/JMP through this pointer."
+      },
+      "dump_targets": [
+        "resolved API name",
+        "returned function pointer"
+      ],
+      "expected_iocs": [
+        "API hash constants",
+        "API hash mapping",
+        "API names",
+        "DLL names",
+        "hidden API name",
+        "late-loaded modules"
+      ],
       "frida_watchers": [
         "dynamic_resolver_watch.js",
         "loader_unpacker_watch.js"
       ],
+      "behavior": "Dynamic API Resolution",
+      "why_important": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
       "buffers_to_dump": [
         "Resolved DLL names",
+        "function pointer return values",
+        "resolved API name",
         "resolved API names",
-        "function pointer return values"
-      ],
-      "expected_iocs": [
-        "DLL names",
-        "API names",
-        "API hash constants",
-        "late-loaded modules"
+        "returned function pointer"
       ],
       "severity": "medium",
-      "confidence": 84
+      "confidence": 84,
+      "code_class": "unknown"
     }
   ],
   "imports": [
@@ -333,6 +608,8 @@
       "full_name": "KERNEL32.dll::GetProcAddress"
     }
   ],
+  "exports": [],
+  "basic_blocks": {},
   "api_index": [
     {
       "api": "GetProcAddress",
@@ -356,6 +633,7 @@
     "ips": [],
     "urls": []
   },
+  "ioc_function_map": [],
   "xrefs": [],
   "findings": [
     {
@@ -447,8 +725,76 @@
           "Log lpProcName/hash source and returned pointer.",
           "Follow callers that immediately call the resolved pointer."
         ],
-        "confidence_note": "Confirm dynamically by checking parameters, return values and buffers at the listed call sites."
-      }
+        "confidence_note": "Direct evidence exists in this function: API call site and/or matching string is tied to the selected function."
+      },
+      "evidence_model": {
+        "evidence_strength": "direct",
+        "direct_evidence": {
+          "api_calls": [
+            {
+              "api": "GetProcAddress",
+              "address": "0x00401028",
+              "operands": "dword ptr [0x004020a4]",
+              "raw_target": null,
+              "breakpoint": "bp 0x00401028",
+              "evidence_type": "direct_call_site"
+            },
+            {
+              "api": "LoadLibraryA",
+              "address": "0x00401010",
+              "operands": "dword ptr [0x004020a0]",
+              "raw_target": null,
+              "breakpoint": "bp 0x00401010",
+              "evidence_type": "direct_call_site"
+            }
+          ],
+          "api_mentions": [],
+          "strings": [],
+          "instruction_hints": []
+        },
+        "inferred_evidence": {
+          "from_callees": [],
+          "from_callers": []
+        },
+        "related_evidence": {
+          "callees": [],
+          "callers": []
+        },
+        "confidence_reason": "Direct evidence exists in this function: API call site and/or matching string is tied to the selected function.",
+        "persistence_evidence": null
+      },
+      "direct_evidence": {
+        "api_calls": [
+          {
+            "api": "GetProcAddress",
+            "address": "0x00401028",
+            "operands": "dword ptr [0x004020a4]",
+            "raw_target": null,
+            "breakpoint": "bp 0x00401028",
+            "evidence_type": "direct_call_site"
+          },
+          {
+            "api": "LoadLibraryA",
+            "address": "0x00401010",
+            "operands": "dword ptr [0x004020a0]",
+            "raw_target": null,
+            "breakpoint": "bp 0x00401010",
+            "evidence_type": "direct_call_site"
+          }
+        ],
+        "api_mentions": [],
+        "strings": [],
+        "instruction_hints": []
+      },
+      "inferred_evidence": {
+        "from_callees": [],
+        "from_callers": []
+      },
+      "related_evidence": {
+        "callees": [],
+        "callers": []
+      },
+      "confidence_reason": "Direct evidence exists in this function: API call site and/or matching string is tied to the selected function."
     }
   ],
   "behavior_chains": [
@@ -461,22 +807,89 @@
       "function_entry": "0x00401000",
       "upstream_callers": [],
       "downstream_callees": [],
+      "api_sequence": [
+        "LoadLibraryA",
+        "GetProcAddress"
+      ],
+      "chain_hypothesis": "HYPOTHESIS: Import obfuscation via dynamic resolution. Hook GetProcAddress/LdrGetProcedureAddress to enumerate all resolved API names; follow indirect calls through stored function pointers.",
       "chain_summary": "Dynamic API Resolution path: LoadLibraryA → GetProcAddress",
       "steps": [
         {
           "step": 1,
           "address": "0x00401010",
           "api": "LoadLibraryA",
-          "role": "resolver",
-          "action": "Inspect parameters, return value and following data/control-flow."
+          "role": "load_module",
+          "breakpoint": "bp 0x00401010",
+          "action": "Capture DLL name and returned module handle; follow later GetProcAddress calls.",
+          "purpose": "Loads a DLL/module into the process.",
+          "analyst_question": "Which DLL is loaded and does it enable later hidden API resolution?",
+          "parameter_tracking": [
+            {
+              "name": "lpLibFileName",
+              "meaning": "DLL path/name",
+              "track": "Capture exact DLL name/path; late-loaded DLLs reveal hidden capability."
+            }
+          ],
+          "return_tracking": {
+            "name": "HMODULE",
+            "meaning": "Loaded module base",
+            "track": "Follow into GetProcAddress calls using this handle."
+          },
+          "dump_targets": [
+            "DLL name/path",
+            "module base"
+          ],
+          "expected_iocs": [
+            "late-loaded DLL",
+            "capability DLL"
+          ],
+          "frida_watchers": [
+            "dynamic_resolver_watch.js"
+          ]
         },
         {
           "step": 2,
           "address": "0x00401028",
           "api": "GetProcAddress",
-          "role": "resolver",
-          "action": "Log API name/hash and returned pointer; follow immediate indirect caller."
+          "role": "resolve_api",
+          "breakpoint": "bp 0x00401028",
+          "action": "Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer.",
+          "purpose": "Resolves an exported function address from a loaded module.",
+          "analyst_question": "Which API name/hash is resolved and where is the returned function pointer called?",
+          "parameter_tracking": [
+            {
+              "name": "hModule",
+              "meaning": "Module handle",
+              "track": "Map to previous LoadLibrary return or loaded module."
+            },
+            {
+              "name": "lpProcName",
+              "meaning": "API name or ordinal",
+              "track": "Capture exact name/ordinal; if hashed inspect name reconstruction."
+            }
+          ],
+          "return_tracking": {
+            "name": "FARPROC",
+            "meaning": "Resolved function pointer",
+            "track": "Track storage location and later CALL/JMP through this pointer."
+          },
+          "dump_targets": [
+            "resolved API name",
+            "returned function pointer"
+          ],
+          "expected_iocs": [
+            "hidden API name",
+            "API hash mapping"
+          ],
+          "frida_watchers": [
+            "dynamic_resolver_watch.js"
+          ]
         }
+      ],
+      "analyst_steps": [
+        "[2] FOCUS: Navigate to function 'sub_401000' (entry: 0x00401000) and locate the API call sites listed below.",
+        "[3] BREAK at bp 0x00401010 (LoadLibraryA): Capture DLL name and returned module handle; follow later GetProcAddress calls. — Which DLL is loaded and does it enable later hidden API resolution? Track: lpLibFileName.",
+        "[4] BREAK at bp 0x00401028 (GetProcAddress): Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer. — Which API name/hash is resolved and where is the returned function pointer called? Track: hModule, lpProcName."
       ],
       "recommended_route": [
         "Inspect function: sub_401000",
@@ -494,19 +907,106 @@
       ],
       "expected_evidence": {
         "buffers_to_dump": [
+          "DLL name/path",
           "Resolved DLL names",
+          "function pointer return values",
+          "module base",
+          "resolved API name",
           "resolved API names",
-          "function pointer return values"
+          "returned function pointer"
         ],
         "expected_iocs": [
-          "DLL names",
-          "API names",
           "API hash constants",
+          "API hash mapping",
+          "API names",
+          "DLL names",
+          "capability DLL",
+          "hidden API name",
+          "late-loaded DLL",
           "late-loaded modules"
         ]
       }
     }
   ],
+  "interprocedural_graph": {
+    "nodes": [
+      {
+        "id": "sub_401000",
+        "kind": "function",
+        "label": "sub_401000",
+        "entry": "0x00401000",
+        "end": "0x00401080",
+        "size": 128,
+        "section": null,
+        "code_class": "unknown",
+        "severity": "medium",
+        "score": 409,
+        "behavior_tags": [
+          "Dynamic API Resolution"
+        ],
+        "finding_count": 1,
+        "out_degree": 2,
+        "in_degree": 0,
+        "is_root": true,
+        "is_leaf": false
+      },
+      {
+        "id": "GetProcAddress",
+        "kind": "api",
+        "label": "GetProcAddress",
+        "code_class": "system_api",
+        "severity": "info",
+        "score": 0,
+        "behavior_tags": [],
+        "finding_count": 0,
+        "out_degree": 0,
+        "in_degree": 1,
+        "is_root": false,
+        "is_leaf": true
+      },
+      {
+        "id": "LoadLibraryA",
+        "kind": "api",
+        "label": "LoadLibraryA",
+        "code_class": "system_api",
+        "severity": "info",
+        "score": 0,
+        "behavior_tags": [],
+        "finding_count": 0,
+        "out_degree": 0,
+        "in_degree": 1,
+        "is_root": false,
+        "is_leaf": true
+      }
+    ],
+    "edges": [
+      {
+        "from": "sub_401000",
+        "to": "GetProcAddress",
+        "kind": "call_api",
+        "call_count": 1,
+        "addresses": [
+          "0x00401028"
+        ]
+      },
+      {
+        "from": "sub_401000",
+        "to": "LoadLibraryA",
+        "kind": "call_api",
+        "call_count": 1,
+        "addresses": [
+          "0x00401010"
+        ]
+      }
+    ],
+    "stats": {
+      "node_count": 3,
+      "edge_count": 2,
+      "function_node_count": 1,
+      "api_node_count": 2,
+      "root_function_count": 1
+    }
+  },
   "breakpoint_candidates": [
     {
       "address": "0x00401010",
@@ -522,17 +1022,35 @@
         "loader_unpacker_watch.js"
       ],
       "dump_targets": [
+        "DLL name/path",
         "Resolved DLL names",
-        "resolved API names",
-        "function pointer return values"
+        "function pointer return values",
+        "module base",
+        "resolved API names"
       ],
       "expected_iocs": [
-        "DLL names",
-        "API names",
         "API hash constants",
+        "API names",
+        "DLL names",
+        "capability DLL",
+        "late-loaded DLL",
         "late-loaded modules"
       ],
-      "analyst_action": "Inspect parameters, return value and following data/control-flow."
+      "analyst_action": "Capture DLL name and returned module handle; follow later GetProcAddress calls.",
+      "parameter_tracking": [
+        {
+          "name": "lpLibFileName",
+          "meaning": "DLL path/name",
+          "track": "Capture exact DLL name/path; late-loaded DLLs reveal hidden capability."
+        }
+      ],
+      "return_tracking": {
+        "name": "HMODULE",
+        "meaning": "Loaded module base",
+        "track": "Follow into GetProcAddress calls using this handle."
+      },
+      "api_purpose": "Loads a DLL/module into the process.",
+      "analyst_question": "Which DLL is loaded and does it enable later hidden API resolution?"
     },
     {
       "address": "0x00401028",
@@ -549,27 +1067,58 @@
       ],
       "dump_targets": [
         "Resolved DLL names",
+        "function pointer return values",
+        "resolved API name",
         "resolved API names",
-        "function pointer return values"
+        "returned function pointer"
       ],
       "expected_iocs": [
-        "DLL names",
-        "API names",
         "API hash constants",
+        "API hash mapping",
+        "API names",
+        "DLL names",
+        "hidden API name",
         "late-loaded modules"
       ],
-      "analyst_action": "Log API name/hash and returned pointer; follow immediate indirect caller."
+      "analyst_action": "Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer.",
+      "parameter_tracking": [
+        {
+          "name": "hModule",
+          "meaning": "Module handle",
+          "track": "Map to previous LoadLibrary return or loaded module."
+        },
+        {
+          "name": "lpProcName",
+          "meaning": "API name or ordinal",
+          "track": "Capture exact name/ordinal; if hashed inspect name reconstruction."
+        }
+      ],
+      "return_tracking": {
+        "name": "FARPROC",
+        "meaning": "Resolved function pointer",
+        "track": "Track storage location and later CALL/JMP through this pointer."
+      },
+      "api_purpose": "Resolves an exported function address from a loaded module.",
+      "analyst_question": "Which API name/hash is resolved and where is the returned function pointer called?"
     }
   ],
   "raw_stats": {
     "function_count": 1,
     "instruction_count": 2,
+    "section_count": 0,
+    "user_code_function_count": 0,
+    "runtime_helper_function_count": 0,
+    "import_thunk_function_count": 0,
     "import_count": 2,
+    "export_count": 0,
+    "basic_block_function_count": 0,
     "string_count": 1,
     "xref_count": 0,
     "finding_count": 1,
     "behavior_chain_count": 1,
     "breakpoint_candidate_count": 2,
-    "ioc_count": 0
+    "ioc_count": 0,
+    "interprocedural_node_count": 3,
+    "interprocedural_edge_count": 2
   }
 }

@@ -694,6 +694,126 @@ def build_call_graph(raw: Dict[str, Any]) -> Tuple[Dict[str, Set[str]], Dict[str
             callers[dstf].add(srcf)
     return callers, callees
 
+def build_interprocedural_graph(
+    raw: Dict[str, Any],
+    ctx: Dict[str, Dict[str, Any]],
+    function_summaries: List[Dict[str, Any]],
+    findings: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Function-level (interprocedural) call graph for the UI navigator.
+
+    Unlike build_call_graph() (used internally for chain-of-evidence text),
+    this keeps two distinct node kinds so the frontend can render a real
+    "where does flow go" graph instead of a single-function basic-block view:
+
+    - kind="function": an internal function (user_code/compiler_runtime/etc).
+    - kind="api": a resolved external API target (e.g. CryptDecrypt). These are
+      synthesized from per-call evidence (ctx[fn]['api_calls']) rather than the
+      raw function list, because Ghidra's exported callee names for imports are
+      module-prefixed ("KERNEL32.dll!LoadLibraryA") and don't match the bare
+      function-name keys used elsewhere, so they were previously dropped.
+
+    Edges carry kind ("call_function" / "call_api"), a call_count, and a capped
+    list of call-site addresses so the UI can offer "jump to call site".
+    """
+    summary_by_name = {s["name"]: s for s in function_summaries}
+    finding_count_by_fn: Dict[str, int] = Counter(f.get("function") for f in findings if f.get("function"))
+    fn_names = {fn.get("name") for fn in raw.get("functions", []) if fn.get("name")}
+
+    nodes: Dict[str, Dict[str, Any]] = {}
+    edges: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    MAX_ADDRS_PER_EDGE = 25
+
+    def ensure_function_node(name: str) -> Dict[str, Any]:
+        if name in nodes:
+            return nodes[name]
+        c = ctx.get(name, {})
+        fn = c.get("function") or {}
+        summ = summary_by_name.get(name)
+        node = {
+            "id": name, "kind": "function", "label": name,
+            "entry": fn.get("entry"), "end": fn.get("end"), "size": fn.get("size"),
+            "section": fn.get("section"),
+            "code_class": fn.get("code_class") or classify_code_object(fn),
+            "severity": summ.get("severity") if summ else "info",
+            "score": summ.get("score") if summ else 0,
+            "behavior_tags": summ.get("behavior_tags") if summ else [],
+            "finding_count": finding_count_by_fn.get(name, 0),
+        }
+        nodes[name] = node
+        return node
+
+    def ensure_api_node(api: str) -> Dict[str, Any]:
+        if api in nodes:
+            return nodes[api]
+        node = {
+            "id": api, "kind": "api", "label": api,
+            "code_class": "system_api", "severity": "info", "score": 0,
+            "behavior_tags": [], "finding_count": 0,
+        }
+        nodes[api] = node
+        return node
+
+    def add_edge(src: str, dst: str, kind: str, address: Optional[str]):
+        key = (src, dst, kind)
+        edge = edges.get(key)
+        if edge is None:
+            edge = {"from": src, "to": dst, "kind": kind, "call_count": 0, "addresses": []}
+            edges[key] = edge
+        edge["call_count"] += 1
+        if address and len(edge["addresses"]) < MAX_ADDRS_PER_EDGE and address not in edge["addresses"]:
+            edge["addresses"].append(address)
+
+    # Pass 1: direct call-site evidence -> reliable function -> API edges with addresses.
+    for fname, c in ctx.items():
+        if not c.get("function"):
+            continue
+        ensure_function_node(fname)
+        for call in c.get("api_calls", []) or []:
+            api = call.get("api")
+            if not api:
+                continue
+            ensure_api_node(api)
+            add_edge(fname, api, "call_api", call.get("address"))
+
+    # Pass 2: internal function -> function edges (callees list + xref fallback).
+    callers, callees = build_call_graph(raw)
+    for fname, callee_set in callees.items():
+        if fname not in ctx:
+            continue
+        ensure_function_node(fname)
+        for callee in callee_set:
+            if callee not in fn_names:
+                continue
+            ensure_function_node(callee)
+            add_edge(fname, callee, "call_function", None)
+
+    edge_list = sorted(edges.values(), key=lambda e: (e["from"], e["to"]))
+    out_degree = Counter(e["from"] for e in edge_list)
+    in_degree = Counter(e["to"] for e in edge_list)
+    for nid, node in nodes.items():
+        node["out_degree"] = out_degree.get(nid, 0)
+        node["in_degree"] = in_degree.get(nid, 0)
+        node["is_root"] = node["kind"] == "function" and in_degree.get(nid, 0) == 0 and out_degree.get(nid, 0) > 0
+        node["is_leaf"] = out_degree.get(nid, 0) == 0
+
+    node_list = sorted(
+        nodes.values(),
+        key=lambda n: (-SEVERITY_ORDER.get(n.get("severity"), 0), -int(n.get("score") or 0), n["id"]),
+    )
+    return {
+        "nodes": node_list,
+        "edges": edge_list,
+        "stats": {
+            "node_count": len(node_list),
+            "edge_count": len(edge_list),
+            "function_node_count": sum(1 for n in node_list if n["kind"] == "function"),
+            "api_node_count": sum(1 for n in node_list if n["kind"] == "api"),
+            "root_function_count": sum(1 for n in node_list if n.get("is_root")),
+        },
+    }
+
+
 def api_sequence_hypothesis(apis: List[str], behavior: str | None) -> str:
     """Generate a specific, actionable analysis hypothesis from the observed API sequence."""
     seq = set(apis)
@@ -1277,9 +1397,10 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     iocs = extract_iocs(raw)
     ioc_function_map = build_ioc_function_map(raw, ctx, iocs)
     analyst_workflow = build_analyst_workflow(findings, behavior_chains, breakpoint_candidates, iocs)
+    interprocedural_graph = build_interprocedural_graph(raw, ctx, function_summaries, findings)
     return {
-        "schema_version": "fridascope.semantic_disasm.v6",
-        "engine": {"base": "ghidra-headless", "enrichment": "fridascope-semantic-rules-v6-evidence-model"},
+        "schema_version": "fridascope.semantic_disasm.v7",
+        "engine": {"base": "ghidra-headless", "enrichment": "fridascope-semantic-rules-v7-interprocedural-graph"},
         "sample": raw.get("sample", {}),
         "analyst_workflow": analyst_workflow,
         "executive_summary": {
@@ -1305,6 +1426,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "xrefs": raw.get("xrefs", []),
         "findings": findings,
         "behavior_chains": behavior_chains,
+        "interprocedural_graph": interprocedural_graph,
         "breakpoint_candidates": breakpoint_candidates,
         "raw_stats": {
             "function_count": len(raw.get("functions", [])), "instruction_count": len(raw.get("instructions", [])),
@@ -1316,6 +1438,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "xref_count": len(raw.get("xrefs", [])), "finding_count": len(findings),
             "behavior_chain_count": len(behavior_chains),
             "breakpoint_candidate_count": len(breakpoint_candidates), "ioc_count": sum(len(v) for v in iocs.values()),
+            "interprocedural_node_count": interprocedural_graph["stats"]["node_count"],
+            "interprocedural_edge_count": interprocedural_graph["stats"]["edge_count"],
         },
     }
 
