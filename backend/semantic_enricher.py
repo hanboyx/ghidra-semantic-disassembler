@@ -893,6 +893,9 @@ def compute_function_interest(c: Dict[str, Any], summ: Optional[Dict[str, Any]],
     score = int((summ or {}).get("score") or 0)
     reasons: List[str] = []
     warnings: List[str] = []
+    lname = str(fn.get("name") or c.get("name") or "").lower()
+    if lname in {"main", "wmain", "winmain", "wwinmain"} or "winmain" in lname:
+        reasons.append("Main candidate: function name/signature matches main/WinMain user entry logic.")
     if not callers:
         reasons.append("Entry/root candidate: no internal caller was exported for this function.")
     if len(callees) >= 3:
@@ -930,8 +933,11 @@ def compute_function_interest(c: Dict[str, Any], summ: Optional[Dict[str, Any]],
 def infer_analyst_role(c: Dict[str, Any], summ: Optional[Dict[str, Any]], callers: Set[str], callees: Set[str]) -> str:
     apis = set(c.get("apis") or set())
     behaviors = " ".join((summ or {}).get("behavior_tags") or []) + " " + str((summ or {}).get("analyst_summary") or "")
+    name = str((c.get("function") or {}).get("name") or c.get("name") or "").lower()
+    if name in {"main", "wmain", "winmain", "wwinmain"} or "winmain" in name:
+        return "Main candidate"
     if not callers and len(callees) >= 2:
-        return "Entry/Main candidate"
+        return "Entry/runtime start candidate"
     if apis & ANTI_ANALYSIS_APIS or "anti" in behaviors.lower():
         return "Anti-analysis gate"
     if apis & {"CryptDecrypt", "BCryptDecrypt", "CryptDeriveKey", "CryptCreateHash"}:
@@ -1095,12 +1101,18 @@ def build_interprocedural_graph(
     root_candidates = [n for n in nodes.values() if n.get("kind") == "function" and n.get("is_root")]
     if not root_candidates:
         root_candidates = [n for n in nodes.values() if n.get("kind") == "function"][:3]
-    root_candidates = sorted(root_candidates, key=lambda n: (0 if n.get("role") == "Entry/Main candidate" else 1, -int(n.get("score") or 0), n["id"]))[:4]
+    def _root_rank(n):
+        role = str(n.get("role") or "")
+        name = str(n.get("id") or "").lower()
+        main_bonus = 0 if "Main candidate" in role or "winmain" in name or name in {"main", "wmain"} else 1
+        runtime_penalty = 1 if n.get("code_class") == "compiler_runtime" or name in {"start", "_start"} else 0
+        return (main_bonus, runtime_penalty, -int(n.get("score") or 0), n["id"])
+    root_candidates = sorted(root_candidates, key=_root_rank)[:2]
     path_nodes: Set[str] = set(n["id"] for n in root_candidates)
     path_edges: Set[Tuple[str, str, str]] = set()
     queue = [(n["id"], 0) for n in root_candidates]
     seen_depth: Dict[str, int] = {n["id"]: 0 for n in root_candidates}
-    while queue and len(path_nodes) < 70:
+    while queue and len(path_nodes) < 28:
         src, depth = queue.pop(0)
         ranked = sorted(outgoing.get(src, []), key=lambda e: (
             0 if nodes.get(e["to"], {}).get("priority") in {"critical", "high"} else 1,
@@ -1108,10 +1120,10 @@ def build_interprocedural_graph(
             -int(nodes.get(e["to"], {}).get("score") or 0),
             e["to"],
         ))
-        for e in ranked[:8]:
+        for e in ranked[:4]:
             dst = e["to"]
             dst_node = nodes.get(dst, {})
-            keep = depth < 4 or dst_node.get("priority") in {"critical", "high", "medium"} or dst_node.get("kind") == "api"
+            keep = depth < 3 or dst_node.get("priority") in {"critical", "high"} or (dst_node.get("kind") == "api" and dst_node.get("priority") in {"critical", "high"})
             if not keep:
                 continue
             path_nodes.add(dst)

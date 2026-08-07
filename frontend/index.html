@@ -612,7 +612,7 @@
     <section id="workspacePage" class="module-page active-page">
       <div class="workspace-toolbar">
         <div class="subtabs">
-          <button class="active-subtab" data-worktab="disasm" onclick="showWorkspaceTab('disasm',this)">Disassembly</button><button data-worktab="graph" onclick="showWorkspaceTab('graph',this)">Block Graph</button><button data-worktab="callgraph" onclick="showWorkspaceTab('callgraph',this)">Call Graph</button><button data-worktab="pseudo" onclick="showWorkspaceTab('pseudo',this)">Pseudocode</button><button data-worktab="strings" onclick="showWorkspaceTab('strings',this)">Strings</button><button data-worktab="imports" onclick="showWorkspaceTab('imports',this)">Imports</button><button data-worktab="exports" onclick="showWorkspaceTab('exports',this)">Exports</button><button data-worktab="hex" onclick="showWorkspaceTab('hex',this)">Hex View</button>
+          <button class="active-subtab" data-worktab="disasm" onclick="showWorkspaceTab('disasm',this)">Disassembly</button><button data-worktab="graph" onclick="showWorkspaceTab('graph',this)">Function Flow</button><button data-worktab="callgraph" onclick="showWorkspaceTab('callgraph',this)">Analyst Path</button><button data-worktab="pseudo" onclick="showWorkspaceTab('pseudo',this)">Pseudocode</button><button data-worktab="strings" onclick="showWorkspaceTab('strings',this)">Strings</button><button data-worktab="imports" onclick="showWorkspaceTab('imports',this)">Imports</button><button data-worktab="exports" onclick="showWorkspaceTab('exports',this)">Exports</button><button data-worktab="hex" onclick="showWorkspaceTab('hex',this)">Hex View</button>
         </div>
         <div class="grid2 search-row">
           <input id="search" placeholder="Address / API / string / function…" />
@@ -1273,7 +1273,7 @@ function bindGraphPanZoom(){
 }
 
 // ── Interprocedural call graph (whole-binary "where does flow go" navigator) ──
-let cgState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null, mode:'analyst'};
+let cgState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null, mode:'path'};
 
 function cgNodeLabel(n){
   const l = n.label || n.id || '';
@@ -1283,7 +1283,7 @@ function cgNodeLabel(n){
 function cgVisibleSet(graph){
   const nodes = graph.nodes || [], edges = graph.edges || [];
   if (cgState.mode === 'all') return {nodes, edges};
-  if (cgState.mode === 'analyst') {
+  if (cgState.mode === 'path' || cgState.mode === 'analyst') {
     const path = graph.analyst_path || {};
     const keep = new Set(path.node_ids || []);
     if (cgState.selected) {
@@ -1317,7 +1317,7 @@ function cgDetailsHtml(n){
 function renderAnalystPathPanel(graph){
   const path=graph.analyst_path||{};
   const steps=(path.steps||[]).slice(0,4).map(s=>`<div class="analysis-step"><span class="num">${esc(s.step)}</span><div><b>${esc(s.function)}</b> ${tag(s.role||'start','action')}<br><span class="small muted mono">${esc(s.entry||'')}</span><div class="small">${esc(s.why||'')}</div></div></div>`).join('');
-  return `<div class="analyst-path-panel"><div class="card"><b>Analyst Path Graph</b><p class="small muted">${esc(path.summary||'Entry/main path plus suspicious API/function routes.')}</p></div><div class="card"><b>Start here</b>${steps||'<div class="small muted">No root candidate detected.</div>'}</div></div>`;
+  return `<div class="analyst-path-panel"><div class="card"><b>Entry → Main Analyst Path</b><p class="small muted">${esc(path.summary||'Shows a compact route from program entry/runtime startup into likely user-code main and suspicious API paths. Full graph remains available separately.')}</p></div><div class="card"><b>Start here</b>${steps||'<div class="small muted">No root candidate detected.</div>'}</div></div>`;
 }
 
 function layoutCallGraph(nodes, edges){
@@ -1335,13 +1335,17 @@ function layoutCallGraph(nodes, edges){
   nodes.forEach((n,i)=>{ if(depth[n.id]===undefined) depth[n.id]=Math.floor(i/4); });
   const levels={};
   nodes.forEach(n=>{ (levels[depth[n.id]] ||= []).push(n); });
-  const pos={}; const nodeW=280,nodeH=150,gapX=60,gapY=80;
-  Object.keys(levels).map(Number).sort((a,b)=>a-b).forEach(l=>{
-    levels[l].forEach((n,i)=>{ pos[n.id]={x:40+i*(nodeW+gapX), y:40+l*(nodeH+gapY)}; });
-  });
+  const pos={}; const nodeW=320,nodeH=165,gapX=80,gapY=105;
   const maxPer=Math.max(1,...Object.values(levels).map(a=>a.length));
+  const canvasW=120+maxPer*(nodeW+gapX);
+  Object.keys(levels).map(Number).sort((a,b)=>a-b).forEach(l=>{
+    const arr=levels[l];
+    const rowW=arr.length*nodeW + Math.max(0,arr.length-1)*gapX;
+    const startX=Math.max(50,(canvasW-rowW)/2);
+    arr.forEach((n,i)=>{ pos[n.id]={x:startX+i*(nodeW+gapX), y:40+l*(nodeH+gapY)}; });
+  });
   const maxLevel=Math.max(0,...Object.keys(levels).map(Number));
-  return {pos,width:80+maxPer*(nodeW+gapX),height:80+(maxLevel+1)*(nodeH+gapY),nodeW,nodeH};
+  return {pos,width:canvasW,height:100+(maxLevel+1)*(nodeH+gapY),nodeW,nodeH};
 }
 
 function cgEdgeKind(e){ return e.kind==='call_api' ? 'jump' : 'fallthrough'; }
@@ -1394,12 +1398,12 @@ function renderCallGraphView(el){
   const mini = nodes.map(n=>{ const p=pos[n.id]; if(!p) return ''; return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(6,nodeW*miniScale)}px;height:${Math.max(4,nodeH*miniScale)}px"></div>`; }).join('');
   const stats = graph.stats || {};
   el.innerHTML = `${renderAnalystPathPanel(graph)}<div class="graph-toolbar">
-      <div><h3>Analyst Path Graph</h3><span class="muted small mono">${nodes.length} shown / ${stats.node_count ?? graph.nodes.length} total · ${edges.length} edges · default view is guidance, not deletion</span></div>
+      <div><h3>Analyst Path Graph</h3><span class="muted small mono">${nodes.length} shown / ${stats.node_count ?? graph.nodes.length} total · ${edges.length} edges · default view is Entry→Main guidance, not the raw graph</span></div>
       <div class="graph-controls">
         <select id="cgMode" onchange="cgState.mode=this.value; renderWorkspaceTab();">
-          <option value="analyst" ${cgState.mode==='analyst'?'selected':''}>Analyst Path</option>
-          <option value="flagged" ${cgState.mode==='flagged'?'selected':''}>Priority + neighbors</option>
-          <option value="all" ${cgState.mode==='all'?'selected':''}>All functions/APIs</option>
+          <option value="path" ${cgState.mode==='path'?'selected':''}>Entry → Main Path</option>
+          <option value="flagged" ${cgState.mode==='flagged'?'selected':''}>Suspicious + neighbors</option>
+          <option value="all" ${cgState.mode==='all'?'selected':''}>Full raw call graph</option>
         </select>
         <input id="cgSearch" class="graph-search" placeholder="Search function/API" value="${esc(q)}" oninput="renderWorkspaceTab()">
         <button onclick="cgZoom(1.15)">＋</button><button onclick="cgZoom(0.87)">－</button><button onclick="cgFit()">Fit</button><button onclick="cgReset()">Reset</button>
