@@ -477,6 +477,22 @@
     .cfg-node.suspicious { border-left-color:#B84E45; }
     .cfg-node h4 { display:flex; justify-content:space-between; gap:8px; align-items:center; }
     .cfg-node pre { max-height:132px; }
+    .graph-breadcrumb{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 8px 0;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);}
+    .graph-breadcrumb .crumb{border:1px solid var(--line);border-radius:999px;padding:3px 8px;background:rgba(127,127,127,.06);cursor:pointer;}
+    .graph-breadcrumb .crumb.active{border-color:var(--blue);color:var(--blue);}
+    .bb-instructions{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.35;max-height:170px;overflow:auto;background:#090f1e;border:1px solid rgba(127,127,127,.18);border-radius:5px;padding:4px;}
+    body.theme-light .bb-instructions{background:#FAF8F5;}
+    .bb-line{display:grid;grid-template-columns:105px 52px 1fr;gap:4px;padding:2px 3px;border-radius:3px;white-space:nowrap;}
+    .bb-line:hover{background:rgba(87,166,255,.12);}
+    .bb-line.selected{outline:1px solid var(--hi);background:rgba(255,209,102,.10);}
+    .bb-line.callish .bb-op,.bb-line.jumpish .bb-op{color:var(--blue);font-weight:700;cursor:pointer;text-decoration:underline;text-decoration-style:dotted;}
+    .bb-line.branchish .bb-mn{color:#D59A3A;font-weight:700;}
+    .bb-meta{margin-top:6px;border-top:1px solid var(--line);padding-top:5px;}
+    .bb-explain{font-size:11px;color:var(--muted);margin-top:4px;}
+    .bb-explain b{color:var(--text);}
+    .target-pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 6px;margin:2px;cursor:pointer;background:rgba(87,166,255,.08);}
+    .target-pill:hover{border-color:var(--blue);color:var(--blue);}
+    .graph-toolbar h3 .subtitle{font-weight:400;color:var(--muted);font-size:12px;}
     .graph-minimap { position:absolute; right:10px; bottom:10px; width:170px; height:120px; border:1px solid var(--line); background:var(--panel); border-radius:8px; opacity:.92; overflow:hidden; }
     .graph-minimap-inner { position:relative; transform-origin:0 0; }
     .graph-mininode { position:absolute; background:#C9B08A; border:1px solid #A67C52; border-radius:2px; }
@@ -614,7 +630,7 @@
     <section id="workspacePage" class="module-page active-page">
       <div class="workspace-toolbar">
         <div class="subtabs">
-          <button class="active-subtab" data-worktab="disasm" onclick="showWorkspaceTab('disasm',this)">Disassembly</button><button data-worktab="graph" onclick="showWorkspaceTab('graph',this)">Function Flow</button><button data-worktab="callgraph" onclick="showWorkspaceTab('callgraph',this)">Analyst Path</button><button data-worktab="pseudo" onclick="showWorkspaceTab('pseudo',this)">Pseudocode</button><button data-worktab="strings" onclick="showWorkspaceTab('strings',this)">Strings</button><button data-worktab="imports" onclick="showWorkspaceTab('imports',this)">Imports</button><button data-worktab="exports" onclick="showWorkspaceTab('exports',this)">Exports</button><button data-worktab="hex" onclick="showWorkspaceTab('hex',this)">Hex View</button>
+          <button class="active-subtab" data-worktab="disasm" onclick="showWorkspaceTab('disasm',this)">Disassembly</button><button data-worktab="graph" onclick="showWorkspaceTab('graph',this)">Function Graph</button><button data-worktab="callgraph" onclick="showWorkspaceTab('callgraph',this)">Analyst Path</button><button data-worktab="pseudo" onclick="showWorkspaceTab('pseudo',this)">Pseudocode</button><button data-worktab="strings" onclick="showWorkspaceTab('strings',this)">Strings</button><button data-worktab="imports" onclick="showWorkspaceTab('imports',this)">Imports</button><button data-worktab="exports" onclick="showWorkspaceTab('exports',this)">Exports</button><button data-worktab="hex" onclick="showWorkspaceTab('hex',this)">Hex View</button>
         </div>
         <div class="grid2 search-row">
           <input id="search" placeholder="Address / API / string / function…" />
@@ -716,6 +732,8 @@ let cancelRequested = false;
 let currentJobId    = null;
 let activeTab       = 'guideTab';
 let activeWorkspaceTab = 'disasm';
+let functionNavStack = [];
+let lastGraphFn = null;
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
 function esc(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -897,18 +915,66 @@ function gotoAddress(addr){
 
 function getEntryAddress(){
   return current?.sample?.entry_point || current?.sample?.entry
+      || current?.entry_point || current?.entry
       || (current?.functions||[])[0]?.entry
       || (current?.instructions||[])[0]?.address || '';
+}
+function normName(x){ return String(x||'').replace(/^.*!/,'').replace(/^_+/,'').toLowerCase(); }
+function getFunctionByName(name){
+  if(!current||!name) return null;
+  const target = normName(name);
+  return (current.functions||[]).find(f=>f.name===name || normName(f.name)===target)
+      || Object.entries(current.function_details||{}).map(([name,d])=>({name,...d})).find(f=>f.name===name || normName(f.name)===target)
+      || null;
+}
+function functionForAddress(addr){
+  const a = hexInt(normalizeAddr(addr));
+  if(!a||!current) return null;
+  const funcs = current.functions||[];
+  let exact = funcs.find(f=>normalizeAddr(f.entry)===normalizeAddr(addr));
+  if(exact) return exact;
+  return funcs.find(f=>{
+    const st=hexInt(f.entry||f.start), en=hexInt(f.end);
+    return st && en && a>=st && a<en;
+  }) || null;
+}
+function getEntryFunction(){
+  if(!current) return null;
+  const ep = getEntryAddress();
+  const byAddr = functionForAddress(ep);
+  if(byAddr) return byAddr.name;
+  const names = ['start','_start','WinMain','wWinMain','main','__tmainCRTStartup','_tmainCRTStartup'];
+  for(const n of names){ const f=getFunctionByName(n); if(f) return f.name; }
+  return (current.functions||[])[0]?.name || (current.instructions||[])[0]?.function || null;
+}
+function pushFunctionCrumb(fn){
+  if(!fn) return;
+  if(functionNavStack[functionNavStack.length-1]===fn) return;
+  const idx=functionNavStack.indexOf(fn);
+  if(idx>=0) functionNavStack=functionNavStack.slice(0,idx+1);
+  else functionNavStack.push(fn);
+  if(functionNavStack.length>12) functionNavStack=functionNavStack.slice(-12);
+}
+function renderFunctionBreadcrumb(active){
+  const stack = functionNavStack.length ? functionNavStack : [active].filter(Boolean);
+  return `<div class="graph-breadcrumb"><span class="small muted">Entry Flow</span>` +
+    stack.map((fn,i)=>`<span class="crumb ${fn===active?'active':''}" onclick="navigateFunctionGraph('${esc(fn)}',true)">${i===0?'Entry → ':''}${esc(fn)}</span>`).join('<span class="muted">›</span>') +
+    `</div>`;
 }
 
 // ── Data entry point ──────────────────────────────────────────────────────────
 function setData(data){
   current = data;
-  selectedFunction = (data.analyst_workflow||{}).top_function || null;
-  viewMode.value   = 'guided';
+  selectedFunction = getEntryFunction() || (data.analyst_workflow||{}).top_function || null;
+  selectedAddress  = getEntryAddress() || (fnDetails(selectedFunction)||{}).entry || null;
+  functionNavStack = [];
+  pushFunctionCrumb(selectedFunction);
+  activeWorkspaceTab = 'graph';
+  viewMode.value   = 'function';
   renderAll();
   switchToWorkspace();
-  renderWorkspaceTab();
+  showWorkspaceTab('graph');
+  setTimeout(()=>graphFit(),120);
 }
 
 // ── Render helpers ────────────────────────────────────────────────────────────
@@ -1169,6 +1235,116 @@ function renderExportsTab(el){
     `<table class="data-table"><thead><tr><th>Name</th><th>Address</th><th>Signature</th><th>Type</th><th></th></tr></thead><tbody>` +
     rows.map(r=>`<tr><td>${esc(r.name||'')}</td><td class="mono warn">${esc(r.address||'')}</td><td class="mono small">${esc(r.signature||'')}</td><td>${esc(r.symbol_type||'')}</td><td><button onclick="gotoAddress('${esc(r.address||'')}')">goto</button></td></tr>`).join('') + `</tbody></table>`;
 }
+
+function buildFallbackBasicBlocks(fn){
+  const ins=(current?.instructions||[]).filter(x=>x.function===fn);
+  if(!ins.length) return {nodes:[],edges:[]};
+  const leaders=new Set([normalizeAddr(ins[0].address)]);
+  const addrIndex=Object.fromEntries(ins.map((x,i)=>[normalizeAddr(x.address),i]));
+  ins.forEach((x,i)=>{
+    const m=String(x.mnemonic||'').toLowerCase();
+    const tgt=extractInstructionTarget(x);
+    if(tgt && addrIndex[normalizeAddr(tgt)]!==undefined) leaders.add(normalizeAddr(tgt));
+    if((m.startsWith('j')||m==='ret'||m==='call') && ins[i+1]) leaders.add(normalizeAddr(ins[i+1].address));
+  });
+  const leaderIdx=[...leaders].map(a=>addrIndex[a]).filter(i=>i!==undefined).sort((a,b)=>a-b);
+  const nodes=[];
+  for(let k=0;k<leaderIdx.length;k++){
+    const start=leaderIdx[k], end=(leaderIdx[k+1]??ins.length)-1;
+    const chunk=ins.slice(start,end+1);
+    if(chunk.length) nodes.push({id:`bb_${normalizeAddr(chunk[0].address)}`,start:chunk[0].address,end:chunk[chunk.length-1].address,section:chunk[0].section||'.text',instructions:chunk});
+  }
+  const nodeByAddr={}; nodes.forEach(n=>(n.instructions||[]).forEach(i=>nodeByAddr[normalizeAddr(i.address)]=n.id));
+  const edges=[];
+  nodes.forEach((n,idx)=>{
+    const last=(n.instructions||[]).slice(-1)[0]; if(!last) return;
+    const m=String(last.mnemonic||'').toLowerCase();
+    const tgt=extractInstructionTarget(last);
+    if(tgt && nodeByAddr[normalizeAddr(tgt)]) edges.push({from:n.id,to:nodeByAddr[normalizeAddr(tgt)],type:m==='jmp'?'jump':(m.startsWith('j')?'true':'jump')});
+    if(m.startsWith('j') && m!=='jmp' && nodes[idx+1]) edges.push({from:n.id,to:nodes[idx+1].id,type:'false/fallthrough'});
+    if(!m.startsWith('j') && m!=='ret' && nodes[idx+1]) edges.push({from:n.id,to:nodes[idx+1].id,type:'fallthrough'});
+  });
+  return {nodes,edges};
+}
+function getFunctionGraph(fn){
+  const g=(current?.basic_blocks||{})[fn];
+  if(g && (g.nodes||[]).length) return g;
+  return buildFallbackBasicBlocks(fn);
+}
+function extractInstructionTarget(ins){
+  if(!ins) return '';
+  const vals=[ins.target, ins.to, ins.destination, ins.branch_target, ins.jump_target, ins.call_target, ins.resolved_target, ...(ins.refs_to||[])];
+  for(const v of vals){
+    const s=String(v||'');
+    const m=s.match(/0x[0-9a-fA-F]+|\b[0-9a-fA-F]{6,}\b/);
+    if(m) return normalizeAddr(m[0]);
+  }
+  const op=String(ins.operands||ins.text||'');
+  let m=op.match(/(?:loc_|sub_)?([0-9A-Fa-f]{8,16})\b/);
+  if(m) return normalizeAddr(m[1]);
+  m=op.match(/\b([A-Za-z_][A-Za-z0-9_@?$]*)\b(?=\s*(?:;|$))/);
+  if(m){ const f=getFunctionByName(m[1]); if(f) return f.entry||f.start||f.name; }
+  return '';
+}
+function instructionTargetFunction(ins){
+  const names=[ins?.target_function, ins?.function_target, ins?.call_target_name, ins?.resolved_target, ins?.resolved_api];
+  for(const n of names){ const f=getFunctionByName(String(n||'').replace(/^.*!/,'').trim()); if(f) return f.name; }
+  const op=String(ins?.operands||ins?.text||'');
+  const tokens=op.match(/[A-Za-z_][A-Za-z0-9_@?$]*/g)||[];
+  for(const t of tokens){ const f=getFunctionByName(t); if(f) return f.name; }
+  const addr=extractInstructionTarget(ins); if(addr){ const f=functionForAddress(addr); if(f) return f.name; }
+  return '';
+}
+function isCallOrJump(ins){ const m=String(ins?.mnemonic||'').toLowerCase(); return m==='call'||m==='jmp'||m.startsWith('j'); }
+function isConditionalJump(ins){ const m=String(ins?.mnemonic||'').toLowerCase(); return m.startsWith('j') && m!=='jmp'; }
+function navigateFunctionGraph(fn, preserveStack=false){
+  if(!fn) return;
+  const f=getFunctionByName(fn) || {name:fn};
+  selectedFunction=f.name;
+  selectedAddress=(f.entry||f.start||selectedAddress);
+  if(!preserveStack) pushFunctionCrumb(f.name);
+  viewMode.value='function';
+  activeWorkspaceTab='graph';
+  renderListing(current);
+  renderFunctionNav(current);
+  showWorkspaceTab('graph');
+  renderPseudoForFunction(f.name);
+  setTimeout(()=>graphFit(),80);
+}
+function explainBlock(n, edges){
+  const ins=n.instructions||[];
+  const last=ins[ins.length-1]||{};
+  const prev=ins.slice(-3,-1);
+  const m=String(last.mnemonic||'').toLowerCase();
+  const joined=ins.map(x=>`${x.mnemonic||''} ${x.operands||''} ${x.resolved_api||''}`).join(' ').toLowerCase();
+  let lines=[];
+  if(/isdebuggerpresent|checkremotedebuggerpresent|ntqueryinformationprocess/.test(joined)) lines.push('<b>Anti-debug check:</b> debugger state is being queried. Follow the conditional branch after the return value is tested.');
+  if(/getstartupinfow|getstartupinfoa/.test(joined)) lines.push('<b>Runtime startup:</b> reads process startup parameters used by CRT/WinMain initialization.');
+  if(/5a4d|\bmz\b/.test(joined)) lines.push('<b>PE header check:</b> 0x5A4D is the MZ signature. The branch decides whether the loaded image header looks valid.');
+  const cmp=prev.concat(ins.slice(-2)).find(x=>/^(cmp|test)$/i.test(x.mnemonic||''));
+  if(isConditionalJump(last) && cmp){
+    const target=extractInstructionTarget(last)||'target block';
+    const op=String(cmp.operands||'');
+    if(/^test$/i.test(cmp.mnemonic||'')) lines.push(`<b>Condition:</b> ${esc(op)} is tested. If the condition for <span class="mono">${esc(last.mnemonic)}</span> is met, execution jumps to <span class="mono">${esc(target)}</span>; otherwise it continues to the fallthrough block.`);
+    else lines.push(`<b>Comparison:</b> ${esc(op)}. If <span class="mono">${esc(last.mnemonic)}</span> condition is true, execution jumps to <span class="mono">${esc(target)}</span>; otherwise it continues to the next block.`);
+  }
+  if(String(last.mnemonic||'').toLowerCase()==='jmp'){
+    const tf=instructionTargetFunction(last); const target=extractInstructionTarget(last)||tf||String(last.operands||'');
+    lines.push(`<b>Unconditional transfer:</b> execution continues at <span class="mono">${esc(target)}</span>${tf?` (${esc(tf)})`:''}.`);
+  }
+  if(!lines.length && edges.filter(e=>e.from===n.id).length>1) lines.push('<b>Branch point:</b> this block splits execution into multiple paths. Inspect the final compare/test and jump instruction.');
+  return lines.join('<br>');
+}
+function renderInstructionLine(ins){
+  const clickable=isCallOrJump(ins);
+  const tf=instructionTargetFunction(ins);
+  const target=extractInstructionTarget(ins);
+  const cls=[clickable?'callish':'', isConditionalJump(ins)?'branchish jumpish':'', selectedAddress===ins.address?'selected':''].join(' ');
+  const action=tf ? `navigateFunctionGraph('${esc(tf)}')` : (target ? `gotoAddress('${esc(target)}')` : `inspectByAddress('${esc(ins.address)}')`);
+  const opHtml=clickable ? `<span class="bb-op" onclick="event.stopPropagation();${action}" title="Open target">${esc(ins.operands||'')}</span>` : `<span>${esc(ins.operands||'')}</span>`;
+  return `<div class="bb-line ${cls}" onclick="event.stopPropagation();inspectByAddress('${esc(ins.address)}')"><span class="muted">${esc(ins.address||'')}</span><span class="bb-mn">${esc(ins.mnemonic||'')}</span>${opHtml}</div>`;
+}
+function inspectByAddress(addr){ const ins=findInstructionByAddress(addr); if(ins) inspect(ins); }
 let graphState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null};
 function edgeKind(e){
   const t=String(e.type||e.flow_type||e.kind||'').toLowerCase();
@@ -1234,31 +1410,50 @@ function branchExplainHtml(ex){
 }
 function renderGraphView(el){
   const fn=selectedFnName();
-  const g=(current.basic_blocks||{})[fn];
-  if(!fn||!g){ el.innerHTML=`<div class="empty-state"><h3>Function Control Flow Explainer</h3><p class="small muted">Select one function that has Ghidra BasicBlockModel export. This view must show only the selected function, not the whole binary.</p></div>`; return; }
+  // getFunctionGraph falls back to synthesised basic blocks when Ghidra exported none.
+  const g=getFunctionGraph(fn);
+  if(!fn||!g||(g.nodes||[]).length===0){ el.innerHTML=`<div class="empty-state"><h3>Function Graph</h3><p class="small muted">No basic-block graph or function instructions exported for the selected function.</p></div>`; return; }
+  if(lastGraphFn!==fn){ graphState={...graphState,scale:1,x:24,y:24,selected:null}; lastGraphFn=fn; }
   let nodes=g.nodes||[], edges=g.edges||[];
   const q=(document.getElementById('graphSearch')?.value||'').trim().toLowerCase();
+  if(q){
+    const hitIds=new Set(nodes.filter(n=>JSON.stringify(n).toLowerCase().includes(q)).map(n=>n.id));
+    edges.forEach(e=>{ if(hitIds.has(e.from)) hitIds.add(e.to); if(hitIds.has(e.to)) hitIds.add(e.from); });
+    if(hitIds.size) nodes=nodes.filter(n=>hitIds.has(n.id));
+  }
+  const nodeIds=new Set(nodes.map(n=>n.id));
+  edges=edges.filter(e=>nodeIds.has(e.from)&&nodeIds.has(e.to));
   const layout=layoutBasicBlocks(nodes, edges);
   const {pos,width,height,nodeW,nodeH}=layout;
-  const paths=edges.map((e,i)=>{const a=pos[e.from], b=pos[e.to]; if(!a||!b) return ''; const kind=edgeKind(e); const d=graphPath(a,b,nodeW,nodeH,kind); const lx=(a.x+b.x+nodeW)/2, ly=(a.y+b.y+nodeH)/2; return `<path class="cfg-edge ${kind}" d="${d}" marker-end="url(#arrow-${kind})"/><text x="${lx}" y="${ly}" class="cfg-edge-label ${kind}">${esc((e.type||kind).toString().slice(0,18))}</text>`;}).join('');
+  const paths=edges.map((e,i)=>{const a=pos[e.from], b=pos[e.to]; if(!a||!b) return ''; const kind=edgeKind(e); const d=graphPath(a,b,nodeW,nodeH,kind); const lx=(a.x+b.x+nodeW)/2, ly=(a.y+b.y+nodeH)/2; const label=kind==='true'?'TRUE':kind==='false'?'FALSE':(e.type||kind); return `<path class="cfg-edge ${kind}" d="${d}" marker-end="url(#arrow-${kind})"/><text x="${lx}" y="${ly}" class="cfg-edge-label ${kind}">${esc(String(label).slice(0,18))}</text>`;}).join('');
   const htmlNodes=nodes.map((n,i)=>{
-    const p=pos[n.id]; const instr=(n.instructions||[]).slice(0,6);
-    const txt=instr.map(x=>`${x.address||''}  ${x.mnemonic||''} ${x.operands||''}`.trim()).join('\n');
-    const flags=nodeFlags(n,i,edges); const codeClass=n.code_class||((n.instructions||[])[0]||{}).code_class||'user_code';
-    const selected=graphState.selected===n.id?'selected':''; const hit=q && JSON.stringify(n).toLowerCase().includes(q);
-    const ex=n.branch_explanation; const alert=ex?'branch-alert':'';
-    return `<div class="cfg-node ${flags} ${esc(codeClass)} ${selected} ${alert}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;min-height:${nodeH-18}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')">
+    const p=pos[n.id];
+    const instr=(n.instructions||[]);
+    const flags=nodeFlags(n,i,edges);
+    const codeClass=n.code_class||((n.instructions||[])[0]||{}).code_class||'user_code';
+    const selected=graphState.selected===n.id?'selected':'';
+    const hit=q && JSON.stringify(n).toLowerCase().includes(q);
+    // Backend-computed branch semantics win; the frontend heuristic fills the gaps.
+    const ex=n.branch_explanation;
+    const explanation=ex?null:explainBlock(n,edges);
+    const alert=ex?'branch-alert':'';
+    const targets=[...new Set(instr.map(instructionTargetFunction).filter(Boolean))].slice(0,4);
+    const targetHtml=targets.length?`<div class="bb-meta"><span class="small muted">Targets:</span> ${targets.map(t=>`<span class="target-pill" onclick="event.stopPropagation();navigateFunctionGraph('${esc(t)}')">${esc(t)}</span>`).join('')}</div>`:'';
+    return `<div class="cfg-node ${flags} ${esc(codeClass)} ${selected} ${alert}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;min-height:${nodeH-22}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')">
       <h4 class="mono"><span>${sectionBadge(n.section||((n.instructions||[])[0]||{}).section)} ${esc(n.start)} → ${esc(n.end||'')}</span>${i===0?'<span class="tag action">entry</span>':''}${codeBadge(codeClass)}</h4>
       ${ex?`<div class="node-role">${esc(ex.category||'Decision point')}</div>`:''}
-      <pre>${esc(txt || 'No instructions exported')}</pre>
-      <div class="small muted">${(n.instructions||[]).length} instructions ${instr.length<(n.instructions||[]).length?'· trimmed':''}</div>
-      ${ex?branchExplainHtml(ex):''}
+      <div class="bb-instructions">${instr.length?instr.map(renderInstructionLine).join(''):'<span class="muted small">No instructions exported</span>'}</div>
+      ${ex?branchExplainHtml(ex):(explanation?`<div class="bb-explain">${explanation}</div>`:'')}
+      ${targetHtml}
     </div>`;
   }).join('');
   const miniScale=Math.min(0.20, 150/Math.max(width,1), 100/Math.max(height,1));
   const mini=nodes.map(n=>{const p=pos[n.id];return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(8,nodeW*miniScale)}px;height:${Math.max(5,nodeH*miniScale)}px"></div>`;}).join('');
   const cf=g.control_flow_summary||{};
-  el.innerHTML=`<div class="graph-toolbar"><div><h3>Function Control Flow Explainer</h3><span class="muted small mono">${esc(fn)} | ${nodes.length} blocks, ${edges.length} edges · ${cf.branch_explanation_count||0} explained branch(es), ${cf.anti_analysis_gate_count||0} anti-analysis gate(s)</span></div><div class="graph-controls"><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'This Block Graph is scoped to the selected function. Click branch nodes to inspect taken/not-taken logic and dynamic debugging guidance.')}</div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
+  const d=fnDetails(fn)||{};
+  // analyst-path exports these counters only when Ghidra gave real basic blocks.
+  const cfStats=cf.branch_explanation_count?` · ${cf.branch_explanation_count} explained branch(es), ${cf.anti_analysis_gate_count||0} anti-analysis gate(s)`:'';
+  el.innerHTML=`${renderFunctionBreadcrumb(fn)}<div class="graph-toolbar"><div><h3>Function Graph <span class="subtitle">IDA-like single-function CFG</span></h3><span class="muted small mono">${esc(fn)} ${esc(d.entry||'')} | ${nodes.length} blocks, ${edges.length} edges${cfStats}</span></div><div class="graph-controls"><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'Scoped to the selected function. Click call/jmp targets to navigate; branch nodes explain taken/not-taken logic.')}</div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
   bindGraphPanZoom();
 }
 function applyGraphTransform(){ const st=document.getElementById('graphStage'); if(st) st.style.transform=`translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})`; }
@@ -1424,7 +1619,7 @@ function renderCallGraphView(el){
 }
 
 function selectCallGraphNode(id){ cgState.selected = (cgState.selected===id) ? null : id; renderWorkspaceTab(); }
-function openFunctionFromGraph(id){ showWorkspaceTab('disasm'); openFunction(id); }
+function openFunctionFromGraph(id){ navigateFunctionGraph(id); }
 function cgApplyTransform(){ const st=document.getElementById('cgStage'); if(st) st.style.transform=`translate(${cgState.x}px,${cgState.y}px) scale(${cgState.scale})`; }
 function cgZoom(f){ cgState.scale=Math.max(.25,Math.min(2.5,cgState.scale*f)); cgApplyTransform(); }
 function cgReset(){ cgState={...cgState,scale:1,x:24,y:24}; cgApplyTransform(); }
@@ -1749,6 +1944,22 @@ function rowContext(ev, fn, addr){
   showContextMenu(fn, addr, ev.clientX, ev.clientY);
 }
 
+function renderInstructionExplanation(ins){
+  if(!ins) return '<span class="muted small">No instruction selected.</span>';
+  const m=String(ins.mnemonic||'').toLowerCase();
+  const api=ins.resolved_api||String(ins.resolved_target||'').replace(/^.*!/,'');
+  let out=[];
+  if(api){ out.push(`<div class="param"><b>API:</b> ${esc(api)}<br><span class="muted">${esc(ins.api_purpose||'Known external/runtime call.')}</span></div>`); }
+  if(/isdebuggerpresent/i.test(api)) out.push('<div class="param"><b>Anti technique:</b> IsDebuggerPresent returns non-zero in EAX/RAX when a debugger is present. The following test/cmp + conditional jump decides bypass or exit path.</div>');
+  if(/getstartupinfo/i.test(api)) out.push('<div class="param"><b>Runtime startup:</b> GetStartupInfo retrieves startup window/process parameters. In CRT startup this is usually context, not malware behavior by itself.</div>');
+  if(m==='cmp'||m==='test') out.push(`<div class="param"><b>Decision input:</b> ${esc(ins.text||`${ins.mnemonic} ${ins.operands}`)}<br><span class="muted">The next conditional jump uses flags produced here.</span></div>`);
+  if(m.startsWith('j')){
+    const target=extractInstructionTarget(ins)||String(ins.operands||'');
+    out.push(`<div class="param"><b>Branch:</b> ${esc(ins.mnemonic)} → <span class="mono warn">${esc(target)}</span><br><span class="muted">If the condition is met, execution jumps to this target. Otherwise it continues to the fallthrough block.</span></div>`);
+  }
+  if(!out.length) out.push('<span class="muted small">No special branch/API explanation matched. Inspect surrounding compare/test/call instructions.</span>');
+  return out.join('');
+}
 function inspect(ins){
   selectedFunction = ins.function||selectedFunction;
   selectedAddress  = ins.address||selectedAddress;
@@ -1776,6 +1987,7 @@ function inspect(ins){
     <details open><summary>Parameter / return value tracking</summary>
       <b>Parameters</b>${paramHtml}<b>Return value</b>${retHtml}
     </details>
+    <details open><summary>Instruction / branch explanation</summary>${renderInstructionExplanation(ins)}</details>
     <details><summary>Raw instruction JSON</summary><pre>${esc(JSON.stringify(ins,null,2))}</pre></details>`;
   showTab('inspectorTab', document.getElementById('tab-insp'));
 }
@@ -1784,10 +1996,11 @@ function openFunction(fn, addr=null){
   if(!fn) return;
   selectedFunction = fn;
   selectedAddress  = addr || (fnDetails(fn)||{}).entry || null;
+  pushFunctionCrumb(fn);
   viewMode.value   = 'function';
   renderListing(current);
   const target = selectedAddress || (fnDetails(fn)||{}).start;
-  if(target) setTimeout(()=>scrollToAddr(target), 60);
+  if(target && activeWorkspaceTab==='disasm') setTimeout(()=>scrollToAddr(target), 60);
   renderPseudoForFunction(fn);
   renderFunctionNav(current);
   renderSectionsNav(current);
