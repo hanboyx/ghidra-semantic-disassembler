@@ -24,10 +24,13 @@ class SemanticDisasmResult(BaseModel):
     schema_version: str
     engine: Dict[str, Any]
     sample: SampleInfo
+    sections: List[Dict[str, Any]] = Field(default_factory=list)
     functions: List[Dict[str, Any]] = Field(default_factory=list)
     function_summaries: List[Dict[str, Any]] = Field(default_factory=list)
     instructions: List[Dict[str, Any]] = Field(default_factory=list)
     imports: List[Dict[str, Any]] = Field(default_factory=list)
+    exports: List[Dict[str, Any]] = Field(default_factory=list)
+    basic_blocks: Dict[str, Any] = Field(default_factory=dict)
     strings: List[Dict[str, Any]] = Field(default_factory=list)
     xrefs: List[Dict[str, Any]] = Field(default_factory=list)
     findings: List[Finding] = Field(default_factory=list)

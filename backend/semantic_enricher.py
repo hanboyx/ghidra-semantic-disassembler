@@ -54,6 +54,66 @@ API_ALIASES = {
 }
 API_SCAN_RE = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(API_ALIASES.keys(), key=len, reverse=True)) + r")\b", re.I)
 
+SYSTEM_LIBRARY_NAMES = {
+    "kernel32", "kernelbase", "ntdll", "advapi32", "user32", "gdi32", "ws2_32",
+    "wininet", "winhttp", "crypt32", "bcrypt", "ole32", "oleaut32", "shell32",
+    "msvcrt", "ucrtbase", "vcruntime", "api-ms-win-core", "sechost", "rpcrt4",
+}
+RUNTIME_NAME_PATTERNS = re.compile(
+    r"(?i)^(?:__security_|__scrt|__cxx|_initterm|_crt|_guard_|_except_handler|"
+    r"_seh_|__GSHandler|__chkstk|memcpy|memset|memmove|strcpy|strlen|strcmp|operator new|operator delete)"
+)
+
+def classify_code_object(obj: Dict[str, Any]) -> str:
+    name = str(obj.get("name") or obj.get("function") or "")
+    section = str(obj.get("section") or obj.get("section_info", {}).get("name") or "").lower()
+    section_class = str(obj.get("section_class") or "").lower()
+    imports = obj.get("imports") or []
+    is_external = bool(obj.get("is_external"))
+    is_thunk = bool(obj.get("is_thunk"))
+
+    lname = name.lower()
+    if is_external or "external" in section:
+        return "system_api"
+    if is_thunk or section_class == "import" or section in {".idata", "idata"}:
+        return "import_thunk"
+    if RUNTIME_NAME_PATTERNS.search(name):
+        return "compiler_runtime"
+    if any(lib in lname for lib in SYSTEM_LIBRARY_NAMES):
+        return "system_api"
+    if imports and len(imports) <= 2 and (lname.startswith("thunk_") or lname.startswith("jmp_")):
+        return "import_thunk"
+    if section_class == "code" or section in {".text", "text", "code"}:
+        return "user_code"
+    return "unknown"
+
+def classify_instruction_code(ins: Dict[str, Any], fn_map: Dict[str, Dict[str, Any]]) -> str:
+    fname = ins.get("function")
+    if fname and fname in fn_map:
+        return fn_map[fname].get("code_class") or classify_code_object(fn_map[fname])
+    if ins.get("resolved_api") or ins.get("resolved_target"):
+        rt = str(ins.get("resolved_api") or ins.get("resolved_target") or "").lower()
+        if "!" in rt or any(lib in rt for lib in SYSTEM_LIBRARY_NAMES):
+            return "system_api"
+    section_class = str(ins.get("section_class") or "").lower()
+    if section_class == "code":
+        return "user_code"
+    if section_class == "import":
+        return "import_thunk"
+    return "unknown"
+
+def enrich_code_classes(raw: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    enriched_functions: List[Dict[str, Any]] = []
+    fn_map: Dict[str, Dict[str, Any]] = {}
+    for fn in raw.get("functions", []):
+        item = dict(fn)
+        item["code_class"] = classify_code_object(item)
+        item["is_user_code"] = item["code_class"] == "user_code"
+        if item.get("name"):
+            fn_map[item["name"]] = item
+        enriched_functions.append(item)
+    return enriched_functions, fn_map
+
 RULES = [
     {"id": "dynamic_api_resolution", "behavior": "Dynamic API Resolution", "severity": "medium", "confidence": 84,
      "groups": [["LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "LdrLoadDll"], ["GetProcAddress", "LdrGetProcedureAddress"]],
@@ -881,6 +941,7 @@ def build_function_summaries(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]
             confidence = 30
         summaries.append({
             "name": fname, "entry": fn.get("entry"), "end": fn.get("end"), "size": fn.get("size"),
+            "section": fn.get("section"), "section_class": fn.get("section_class"), "code_class": fn.get("code_class") or classify_code_object(fn),
             "behavior_tags": behavior_tags, "imports": imports, "strings": strings[:30], "summary": analyst_summary,
             "severity": severity, "confidence": confidence,
             "score": function_score(severity, confidence, len(imports), len(strings), len(chains_by_fn.get(fname, []))),
@@ -1163,13 +1224,52 @@ def build_analyst_workflow(findings: List[Dict[str, Any]], chains: List[Dict[str
         "current_iocs": iocs,
     }
 
+
+def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]], fn_class_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    by_addr = {i.get("address"): i for i in instructions if i.get("address")}
+    out: Dict[str, Any] = {}
+    for fname, graph in (raw.get("basic_blocks") or {}).items():
+        g = dict(graph)
+        nodes = []
+        for n in g.get("nodes", []) or []:
+            node = dict(n)
+            enriched_instr = []
+            node_tags: Set[str] = set()
+            node_code_class = fn_class_map.get(fname, {}).get("code_class", "unknown")
+            for bi in node.get("instructions", []) or []:
+                ii = by_addr.get(bi.get("address"))
+                item = dict(bi)
+                if ii:
+                    item.update({k: ii.get(k) for k in ("section", "section_class", "code_class", "resolved_api", "resolved_target", "behavior", "severity", "semantic_tags") if k in ii})
+                    node_tags.update(ii.get("semantic_tags") or [])
+                    node_code_class = ii.get("code_class") or node_code_class
+                enriched_instr.append(item)
+            node["instructions"] = enriched_instr
+            node["semantic_tags"] = sorted(node_tags)
+            node["code_class"] = node_code_class
+            if not node.get("section") and enriched_instr:
+                node["section"] = enriched_instr[0].get("section")
+            nodes.append(node)
+        g["nodes"] = nodes
+        out[fname] = g
+    return out
+
 def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
+    enriched_functions, fn_class_map = enrich_code_classes(raw)
+    raw = {**raw, "functions": enriched_functions}
     ctx = collect_function_context(raw)
     findings = build_findings(raw, ctx)
     behavior_chains = build_behavior_chains(raw, ctx, findings)
     function_summaries = build_function_summaries(raw, ctx, findings, behavior_chains)
     function_details = build_function_details(raw, ctx, findings, behavior_chains)
     instructions = annotate_instructions(raw, findings)
+    for item in instructions:
+        item["code_class"] = classify_instruction_code(item, fn_class_map)
+        if item["code_class"] in {"compiler_runtime", "import_thunk", "system_api"}:
+            tags = set(item.get("semantic_tags") or [])
+            tags.add(item["code_class"])
+            item["semantic_tags"] = sorted(tags)
+    basic_blocks = enrich_basic_blocks(raw, instructions, fn_class_map)
     breakpoint_candidates = build_breakpoint_candidates({**raw, "instructions": instructions}, findings)
     api_counter = Counter()
     for c in ctx.values():
@@ -1190,11 +1290,14 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "top_behaviors": [f.get("behavior") for f in findings[:6]],
             "top_functions": [{"name": f.get("name"), "entry": f.get("entry"), "severity": f.get("severity"), "summary": f.get("summary")} for f in function_summaries[:8]],
         },
+        "sections": raw.get("sections", []),
         "functions": raw.get("functions", []),
         "function_details": function_details,
         "function_summaries": function_summaries,
         "instructions": instructions,
         "imports": raw.get("imports", []),
+        "exports": raw.get("exports", []),
+        "basic_blocks": basic_blocks,
         "api_index": [{"api": k, "function_count": v} for k, v in api_counter.most_common()],
         "strings": raw.get("strings", []),
         "iocs": iocs,
@@ -1205,7 +1308,11 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "breakpoint_candidates": breakpoint_candidates,
         "raw_stats": {
             "function_count": len(raw.get("functions", [])), "instruction_count": len(raw.get("instructions", [])),
-            "import_count": len(raw.get("imports", [])), "string_count": len(raw.get("strings", [])),
+            "section_count": len(raw.get("sections", [])),
+            "user_code_function_count": sum(1 for f in raw.get("functions", []) if f.get("code_class") == "user_code"),
+            "runtime_helper_function_count": sum(1 for f in raw.get("functions", []) if f.get("code_class") == "compiler_runtime"),
+            "import_thunk_function_count": sum(1 for f in raw.get("functions", []) if f.get("code_class") == "import_thunk"),
+            "import_count": len(raw.get("imports", [])), "export_count": len(raw.get("exports", [])), "basic_block_function_count": len(raw.get("basic_blocks", {})), "string_count": len(raw.get("strings", [])),
             "xref_count": len(raw.get("xrefs", [])), "finding_count": len(findings),
             "behavior_chain_count": len(behavior_chains),
             "breakpoint_candidate_count": len(breakpoint_candidates), "ioc_count": sum(len(v) for v in iocs.values()),

@@ -5,6 +5,7 @@
 #     -scriptPath ghidra_scripts -postScript ExportSemanticDisasm.py /tmp/ghidra_raw.json -deleteProject
 
 from ghidra.app.decompiler import DecompInterface
+from ghidra.program.model.block import BasicBlockModel
 from ghidra.program.model.address import Address
 import json
 import os
@@ -114,6 +115,82 @@ def operand_text(ins):
         pass
     return ", ".join(ops)
 
+
+
+def section_name(address):
+    if address is None:
+        return "unknown"
+    try:
+        block = currentProgram.getMemory().getBlock(address)
+        if block is not None:
+            return safe(block.getName()) or "unknown"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def section_info_for_address(address):
+    if address is None:
+        return {"name": "unknown"}
+    try:
+        block = currentProgram.getMemory().getBlock(address)
+        if block is not None:
+            return {
+                "name": safe(block.getName()) or "unknown",
+                "start": addr(block.getStart()),
+                "end": addr(block.getEnd()),
+                "read": bool(block.isRead()),
+                "write": bool(block.isWrite()),
+                "execute": bool(block.isExecute()),
+                "initialized": bool(block.isInitialized()),
+            }
+    except Exception:
+        pass
+    return {"name": "unknown"}
+
+
+def export_sections():
+    out = []
+    try:
+        blocks = currentProgram.getMemory().getBlocks()
+        for b in blocks:
+            try:
+                size = int(b.getSize())
+            except Exception:
+                size = 0
+            out.append({
+                "name": safe(b.getName()),
+                "start": addr(b.getStart()),
+                "end": addr(b.getEnd()),
+                "size": size,
+                "read": bool(b.isRead()),
+                "write": bool(b.isWrite()),
+                "execute": bool(b.isExecute()),
+                "initialized": bool(b.isInitialized()),
+                "volatile": bool(b.isVolatile()),
+                "overlay": bool(b.isOverlay()),
+            })
+    except Exception as e:
+        println("WARN export_sections failed: %s" % e)
+    return out
+
+
+def classify_section(address):
+    name = section_name(address).lower()
+    info = section_info_for_address(address)
+    if name in (".idata", "idata", "external") or "import" in name:
+        return "import"
+    if name in (".rdata", "rdata", ".rodata", "rodata"):
+        return "readonly_data"
+    if name in (".data", "data", ".bss", "bss"):
+        return "data"
+    if name in (".rsrc", "rsrc"):
+        return "resource"
+    if name in (".reloc", "reloc"):
+        return "relocation"
+    if info.get("execute"):
+        return "code"
+    return "unknown"
 
 def symbol_name_at(address, allow_bad=False):
     if address is None:
@@ -279,7 +356,7 @@ def refs_from(address):
     try:
         refs = currentProgram.getReferenceManager().getReferencesFrom(address)
         for r in refs:
-            out.append({"to": addr(r.getToAddress()), "type": safe(r.getReferenceType()), "resolved": resolve_reference_target(r)})
+            out.append({"to": addr(r.getToAddress()), "type": safe(r.getReferenceType()), "from_section": section_name(address), "to_section": section_name(r.getToAddress()), "resolved": resolve_reference_target(r)})
     except Exception:
         pass
     return out
@@ -291,7 +368,7 @@ def refs_to(address):
         it = currentProgram.getReferenceManager().getReferencesTo(address)
         while it.hasNext():
             r = it.next()
-            out.append({"from": addr(r.getFromAddress()), "type": safe(r.getReferenceType())})
+            out.append({"from": addr(r.getFromAddress()), "type": safe(r.getReferenceType()), "from_section": section_name(r.getFromAddress()), "to_section": section_name(address)})
     except Exception:
         pass
     return out
@@ -445,17 +522,119 @@ def export_imports():
             if key in seen:
                 continue
             seen.add(key)
+            call_sites = []
+            try:
+                rit = currentProgram.getReferenceManager().getReferencesTo(s.getAddress())
+                while rit.hasNext() and len(call_sites) < 200:
+                    rr = rit.next()
+                    ff = currentProgram.getFunctionManager().getFunctionContaining(rr.getFromAddress())
+                    call_sites.append({"address": addr(rr.getFromAddress()), "function": safe(ff.getName()) if ff is not None else None, "type": safe(rr.getReferenceType())})
+            except Exception:
+                pass
             out.append({
                 "name": name,
                 "library": lib,
                 "address": addr(s.getAddress()),
                 "symbol_type": safe(s.getSymbolType()),
                 "full_name": full,
+                "call_sites": call_sites,
             })
     except Exception as e:
         println("WARN export_imports failed: %s" % e)
     return out
 
+
+
+def export_exports():
+    """Export real PE/DLL exports as marked by Ghidra external entry points.
+
+    For ordinary EXE files this usually returns an empty list. Do not synthesize
+    exports from ordinary functions; that would mislead the analyst.
+    """
+    out = []
+    seen = set()
+    try:
+        st = currentProgram.getSymbolTable()
+        it = st.getExternalEntryPointIterator()
+        while it.hasNext() and not monitor.isCancelled():
+            a = it.next()
+            f = currentProgram.getFunctionManager().getFunctionAt(a)
+            sym = st.getPrimarySymbol(a)
+            name = safe(f.getName()) if f is not None else (safe(sym.getName(True)) if sym is not None else addr(a))
+            key = addr(a)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "address": addr(a),
+                "name": clean_external_name(name) or name,
+                "signature": safe(f.getSignature()) if f is not None else None,
+                "is_function": f is not None,
+                "symbol_type": safe(sym.getSymbolType()) if sym is not None else None,
+            })
+    except Exception as e:
+        println("WARN export_exports failed: %s" % e)
+    return out
+
+
+def export_basic_blocks():
+    """Export Ghidra BasicBlockModel graph per function.
+
+    Nodes are real Ghidra basic blocks; edges are destination references emitted
+    by the block model. This intentionally avoids guessed/synthetic CFG data.
+    """
+    graphs = {}
+    try:
+        model = BasicBlockModel(currentProgram)
+        fm = currentProgram.getFunctionManager()
+        fit = fm.getFunctions(True)
+        while fit.hasNext() and not monitor.isCancelled():
+            f = fit.next()
+            if f.isExternal():
+                continue
+            nodes = []
+            edges = []
+            seen_nodes = set()
+            try:
+                bit = model.getCodeBlocksContaining(f.getBody(), monitor)
+                while bit.hasNext() and not monitor.isCancelled():
+                    b = bit.next()
+                    start = addr(b.getFirstStartAddress())
+                    end = addr(b.getMaxAddress())
+                    if not start or start in seen_nodes:
+                        continue
+                    seen_nodes.add(start)
+                    text_lines = []
+                    try:
+                        iit = currentProgram.getListing().getInstructions(b, True)
+                        while iit.hasNext() and len(text_lines) < 18:
+                            ins = iit.next()
+                            text_lines.append({
+                                "address": addr(ins.getAddress()),
+                                "section": section_name(ins.getAddress()),
+                                "section_class": classify_section(ins.getAddress()),
+                                "mnemonic": safe(ins.getMnemonicString()),
+                                "operands": operand_text(ins),
+                            })
+                    except Exception:
+                        pass
+                    nodes.append({"id": start, "start": start, "end": end, "section": section_name(b.getFirstStartAddress()), "section_class": classify_section(b.getFirstStartAddress()), "instructions": text_lines})
+                    try:
+                        dit = b.getDestinations(monitor)
+                        while dit.hasNext() and not monitor.isCancelled():
+                            ref = dit.next()
+                            dst = addr(ref.getDestinationAddress())
+                            if dst:
+                                edges.append({"from": start, "to": dst, "type": safe(ref.getFlowType())})
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            if nodes:
+                graphs[safe(f.getName())] = {"function": safe(f.getName()), "entry": addr(f.getEntryPoint()), "nodes": nodes, "edges": edges}
+    except Exception as e:
+        println("WARN export_basic_blocks failed: %s" % e)
+    return graphs
 
 def export_functions(decompiler):
     out = []
@@ -466,6 +645,9 @@ def export_functions(decompiler):
             out.append({
                 "name": safe(f.getName()),
                 "entry": addr(f.getEntryPoint()),
+                "section": section_name(f.getEntryPoint()),
+                "section_info": section_info_for_address(f.getEntryPoint()),
+                "section_class": classify_section(f.getEntryPoint()),
                 "signature": safe(f.getSignature()),
                 "is_thunk": bool(f.isThunk()),
                 "is_external": bool(f.isExternal()),
@@ -495,6 +677,9 @@ def export_instructions(function_entries):
             resolved = resolve_instruction_target(ins)
             out.append({
                 "address": a,
+                "section": section_name(ins.getAddress()),
+                "section_info": section_info_for_address(ins.getAddress()),
+                "section_class": classify_section(ins.getAddress()),
                 "bytes": bytes_hex(ins),
                 "mnemonic": safe(ins.getMnemonicString()),
                 "operands": operand_text(ins),
@@ -525,6 +710,8 @@ def export_xrefs():
             out.append({
                 "from": addr(r.getFromAddress()),
                 "to": addr(r.getToAddress()),
+                "from_section": section_name(r.getFromAddress()),
+                "to_section": section_name(r.getToAddress()),
                 "type": safe(r.getReferenceType()),
                 "operand_index": int(r.getOperandIndex()),
                 "from_function": safe(from_fn.getName()) if from_fn is not None else None,
@@ -546,11 +733,25 @@ def export_strings():
             if not s:
                 continue
             f = nearest_referencing_function(d.getAddress())
+            xrefs = []
+            try:
+                rit = currentProgram.getReferenceManager().getReferencesTo(d.getAddress())
+                while rit.hasNext() and len(xrefs) < 80:
+                    rr = rit.next()
+                    ff = currentProgram.getFunctionManager().getFunctionContaining(rr.getFromAddress())
+                    xrefs.append({"from": addr(rr.getFromAddress()), "function": safe(ff.getName()) if ff is not None else None, "type": safe(rr.getReferenceType())})
+            except Exception:
+                pass
             out.append({
                 "address": addr(d.getAddress()),
+                "section": section_name(d.getAddress()),
+                "section_info": section_info_for_address(d.getAddress()),
+                "section_class": classify_section(d.getAddress()),
                 "value": s,
                 "length": len(s),
+                "data_type": safe(d.getDataType()),
                 "function": safe(f.getName()) if f is not None else None,
+                "xrefs": xrefs,
             })
     except Exception as e:
         println("WARN export_strings failed: %s" % e)
@@ -581,7 +782,10 @@ root = {
     "exporter": "ExportSemanticDisasm.py",
     "sample": export_sample(),
 }
+root["sections"] = export_sections()
 root["imports"] = export_imports()
+root["exports"] = export_exports()
+root["basic_blocks"] = export_basic_blocks()
 root["functions"] = export_functions(decompiler)
 root["instructions"] = export_instructions(function_entries)
 root["xrefs"] = export_xrefs()
@@ -589,7 +793,10 @@ root["strings"] = export_strings()
 root["stats"] = {
     "function_count": len(root["functions"]),
     "instruction_count": len(root["instructions"]),
+    "section_count": len(root.get("sections", [])),
     "import_count": len(root["imports"]),
+    "export_count": len(root.get("exports", [])),
+    "basic_block_function_count": len(root.get("basic_blocks", {})),
     "xref_count": len(root["xrefs"]),
     "string_count": len(root["strings"]),
 }

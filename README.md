@@ -146,3 +146,17 @@ This version adds an analyst-facing evidence model:
 - `CTRL+E` jumps to the entry point/best initial function address.
 - `CTRL+G` jumps to the address typed in the search field.
 - `ESC` still clears active function filters and closes the function context popup.
+
+## v0.10 Section-aware / IDA-like Graph Update
+
+Bu sürüm REDasm benzeri analiz-workspace yaklaşımından faydalanarak üç ana eksiği kapatır:
+
+- **Section-aware export:** Ghidra memory block bilgileri `sections[]`, `instructions[].section`, `functions[].section`, `strings[].section`, `xrefs[].from_section/to_section` ve basic block node alanlarına eklendi.
+- **User/system ayrımı:** Fonksiyonlar ve instruction satırları `code_class` ile `user_code`, `system_api`, `import_thunk`, `compiler_runtime` veya `unknown` olarak sınıflandırılır. Sol filtre panelinden user code, system/API thunk ve runtime helper görünürlüğü ayrı yönetilir.
+- **IDA-like Graph View:** Graph node'ları section/code-class badge, suspicious semantic tag, entry işareti, pan/zoom/fit ve mini-map ile güçlendirildi. Listing ↔ Graph senkronizasyonu korunur.
+
+Ek UI geliştirmeleri:
+
+- Listing satırları artık `section | address | code_class | bytes | mnemonic | operands` düzeninde gösterilir.
+- Sol tarafta **Sections** paneli eklendi; section seçimi listing aramasına bağlanır.
+- Hex View artık Ghidra instruction byte alanlarından section-aware tablo üretir. Bu tam raw file hex dump değil, analiz doğruluğunu koruyan instruction-byte görünümüdür.

@@ -99,92 +99,530 @@
     /* Shortcut hints */
     .shortcut-bar { font-size:11px; color:var(--muted); padding:4px 0; }
     .shortcut-bar kbd { background:#17223a; border:1px solid #31415f; border-radius:3px; padding:1px 4px; font-size:10px; }
+
+    /* ── FridaScope v2 IDA-like modular shell + theme support ─────────────── */
+    body.theme-light {
+      --bg:#f5f7fb; --panel:#ffffff; --muted:#667085; --text:#111827;
+      --line:#d7dce7; --hi:#b7791f; --red:#c53030; --blue:#2563eb;
+      --green:#16a34a; --purple:#7c3aed; --card:#ffffff;
+    }
+    body.theme-dark {
+      --bg:#07111f; --panel:#0d1726; --muted:#9aa7bb; --text:#dbe7ff;
+      --line:#263650; --hi:#f6c453; --red:#ff5d5d; --blue:#55a7ff;
+      --green:#5ee787; --purple:#b88cff; --card:#111d30;
+    }
+    .app-header { height:50px; display:grid; grid-template-columns:230px 1fr 180px; gap:10px; align-items:center; padding:0 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+    .brand { display:flex; gap:8px; align-items:center; font-size:16px; }
+    .brand span:last-child { color:var(--muted); font-size:12px; }
+    .brand-icon { color:var(--blue); }
+    .module-nav { display:flex; justify-content:center; gap:4px; height:100%; align-items:center; }
+    .module { border:0; border-radius:0; background:transparent; height:100%; padding:0 14px; color:var(--text); border-bottom:2px solid transparent; }
+    .module:hover,.module.active-module { background:rgba(87,166,255,.10); border-bottom-color:var(--blue); color:var(--blue); }
+    .header-actions { display:flex; justify-content:flex-end; gap:8px; }
+    .ida-layout { display:grid; grid-template-columns:240px minmax(620px,1fr) 320px; height:calc(100vh - 50px); background:var(--bg); }
+    .left-pane,.right-pane,.center-pane { min-height:0; overflow:auto; border-right:1px solid var(--line); }
+    .right-pane { border-right:0; border-left:1px solid var(--line); background:var(--panel); }
+    .center-pane { background:var(--bg); }
+    .pane-card { background:var(--panel); border:1px solid var(--line); border-radius:7px; margin:8px; padding:10px; }
+    .pane-title { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+    .upload-card input[type=file], .json-loader input, #functionSearch { width:100%; margin:5px 0; }
+    .action-row { margin:6px 0; }
+    .sample-box { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); word-break:break-all; }
+    .functions-nav { max-height:46vh; overflow:auto; margin-top:6px; }
+    .fn-item { display:grid; grid-template-columns:22px 1fr; align-items:center; gap:5px; padding:5px 7px; border-radius:5px; cursor:pointer; color:var(--text); }
+    .fn-item:hover,.fn-item.active { background:rgba(87,166,255,.15); color:var(--blue); }
+    .fn-icon { color:var(--blue); font-weight:700; }
+    .quick-filter label { display:block; margin:7px 0; color:var(--muted); font-size:12px; }
+    .module-page { display:none; height:100%; overflow:auto; padding:8px; }
+    .module-page.active-page { display:block; }
+    .page-head { display:flex; justify-content:space-between; align-items:flex-end; gap:10px; padding:6px 10px; }
+    .page-head h2 { margin:0; font-size:18px; }
+    .kpi-grid { display:grid; grid-template-columns:repeat(6,minmax(90px,1fr)); gap:8px; margin:8px; }
+    .workspace-split { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+    .workspace-toolbar { position:sticky; top:0; z-index:8; background:var(--bg); border-bottom:1px solid var(--line); padding:0 8px 8px; }
+    .subtabs { display:flex; gap:0; border-bottom:1px solid var(--line); margin-bottom:8px; }
+    .subtabs button { border:0; border-right:1px solid var(--line); border-radius:0; background:transparent; padding:9px 16px; }
+    .subtabs .active-subtab { color:var(--blue); border-bottom:2px solid var(--blue); background:rgba(87,166,255,.10); }
+    .search-row { margin:6px 0; }
+    .re-workspace { display:grid; grid-template-columns:1.25fr .95fr; grid-template-rows:minmax(360px,1fr); gap:8px; padding:8px; height:calc(100vh - 154px); }
+    .disasm-panel,.pseudo-panel,.output-panel { background:var(--panel); border:1px solid var(--line); border-radius:7px; overflow:auto; }
+    .pseudo-panel { padding:10px; }
+    .output-panel { grid-column:1 / span 2; padding:8px; }
+    .output-panel pre { margin:0; height:80px; overflow:auto; background:transparent; border:0; }
+    .right-tabs { position:sticky; top:0; background:var(--panel); padding:8px; }
+    .right-tabs button { min-width:70px; }
+    .cards-list { max-width:1100px; }
+    .listing .row { grid-template-columns:105px 86px 70px 1fr; }
+    body.theme-light .row:hover { background:#eef4ff; }
+    body.theme-light .row.current_function { background:#edf5ff; }
+    body.theme-light pre, body.theme-light .pseudo-code { background:#f7f9fc; color:#0f172a; }
+    body.theme-light .card, body.theme-light .finding, body.theme-light .guide, body.theme-light details { background:#ffffff; }
+    .module-page,.center-pane section,.right-pane .tab { border-right:0; }
+    @media (max-width:1200px){ .ida-layout{grid-template-columns:220px 1fr 280px}.module{padding:0 8px}.workspace-split{grid-template-columns:1fr}.kpi-grid{grid-template-columns:repeat(3,1fr)} }
+
+    /* Requested white theme palette + cleaner badges */
+    body.theme-light {
+      --bg:#F8F6F2; --panel:#ffffff; --muted:#6f6255; --text:#1f2933;
+      --line:#D8C7B0; --hi:#A67C52; --red:#B85C50; --blue:#A67C52;
+      --green:#5F8A67; --purple:#8E6C9A; --card:#ffffff;
+      --accent-primary:#A67C52; --accent-secondary:#C9B08A; --soft-beige:#E8DCCB;
+      --badge-bg:#E8DCCB; --badge-text:#5F4630; --badge-border:#D8C7B0;
+    }
+    body.theme-dark {
+      --accent-primary:#55a7ff; --accent-secondary:#263650; --soft-beige:#111d30;
+      --badge-bg:#263a61; --badge-text:#dbe5ff; --badge-border:#31415f;
+    }
+    body.theme-light .tag,
+    body.theme-light .tag.high,
+    body.theme-light .tag.medium,
+    body.theme-light .tag.low,
+    body.theme-light .tag.action,
+    body.theme-light .tag.watch,
+    body.theme-light .tag.dump,
+    body.theme-light .tag.api,
+    body.theme-light .tag.internal,
+    body.theme-light .tag.finding,
+    body.theme-light .tag.ioc-high,
+    body.theme-light .tag.ioc-med,
+    body.theme-light .tag.ioc-low {
+      background:var(--badge-bg); color:var(--badge-text); border:1px solid var(--badge-border);
+    }
+    body.theme-light input, body.theme-light select, body.theme-light button, body.theme-light textarea {
+      background:#fffdfa; color:var(--text); border-color:var(--line);
+    }
+    body.theme-light button:hover { border-color:var(--accent-primary); background:#F2ECE3; }
+    body.theme-light .module:hover, body.theme-light .module.active-module,
+    body.theme-light .subtabs .active-subtab,
+    body.theme-light .tabs button.active-tab { background:#F0E6D8; color:#5F4630; border-bottom-color:var(--accent-primary); }
+    body.theme-light .kpi { background:#fffdfa; border-color:var(--line); }
+    body.theme-light .banner { background:#fffdfa; border-color:var(--line); }
+    body.theme-light .finding,.guide.medium { border-left-color:var(--accent-primary); }
+    .output-log-card { padding-bottom:8px; }
+    .log-body { max-height:180px; overflow:auto; }
+    .log-body.collapsed { display:none; }
+    .log-badge { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:var(--red); color:#fff; font-size:11px; margin-left:4px; }
+    .executive-brief { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:8px; }
+    .executive-card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
+    .executive-card.full { grid-column:1 / -1; }
+    .analysis-step { display:grid; grid-template-columns:28px 1fr; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+    .analysis-step:last-child { border-bottom:0; }
+    .guide h3.guide-title { font-size:15px; line-height:1.25; margin:0 0 6px; font-weight:700; }
+    .guide .guide-meta { font-size:12px; margin:0 0 8px; }
+    .guide .guide-row { margin:7px 0; font-size:13px; line-height:1.4; }
+    .guide .guide-row b { display:inline-block; min-width:132px; font-weight:650; color:var(--text); }
+    .guide .guide-section-title { font-size:12px; font-weight:700; margin-top:8px; color:var(--muted); text-transform:none; }
+    @media (max-width:1200px){ .executive-brief{grid-template-columns:1fr} }
+  
+
+    /* ── v2.1 Overview + resizable panes + white mode readability ─────────── */
+    body.theme-light {
+      --bg:#F7F5F2; --panel:#FFFFFF; --card:#FFFFFF; --line:#D9CCBA;
+      --text:#2E251E; --muted:#6F675F; --hi:#A67C52; --red:#B84E45;
+      --blue:#3E6D94; --green:#3F7A55; --purple:#7B5E8E;
+      --accent-primary:#A67C52; --accent-secondary:#C9B08A; --soft-beige:#E8DCCB;
+      --badge-bg:#E8DCCB; --badge-text:#5F4630; --badge-border:#D8C7B0;
+    }
+    body.theme-light header.app-header { background:#FFFFFF; color:var(--text); }
+    body.theme-light .brand-icon { color:var(--accent-primary); }
+    body.theme-light .brand b { color:#4B3324; }
+    body.theme-light .module:hover, body.theme-light .module.active-module,
+    body.theme-light .subtabs .active-subtab, body.theme-light .tabs button.active-tab {
+      background:#F1E8DB; color:#5F4630; border-bottom-color:#A67C52;
+    }
+    body.theme-light .row { border-bottom-color:#E7DED2; color:#28313A; }
+    body.theme-light .row:hover, body.theme-light .row.current_function { background:#EEF4FA; }
+    body.theme-light .row.suspicious_behavior { background:#FFF0ED; }
+    body.theme-light .row.resolved_import_call { border-left-color:#A67C52; }
+    body.theme-light .warn { color:#9A6A24; } body.theme-light .ok { color:#3F7A55; } body.theme-light .danger { color:#B84E45; }
+    body.theme-light .tag { background:#E8DCCB; color:#5F4630; border:1px solid #D8C7B0; }
+    body.theme-light .tag.api { background:#EAF3FA; color:#315F83; border-color:#C9DCEB; }
+    body.theme-light .tag.watch { background:#EDE4D8; color:#5F4630; border-color:#D8C7B0; }
+    body.theme-light .tag.dump { background:#F3E4D2; color:#684525; border-color:#DABF9E; }
+    body.theme-light .tag.action { background:#FFF1D8; color:#7A5200; border-color:#E7C897; }
+    body.theme-light .tag.high,.theme-light .tag.ioc-high { background:#FBE6E3; color:#9D413A; border-color:#E3B8B1; }
+    body.theme-light .tag.medium,.theme-light .tag.ioc-med { background:#FFF1D8; color:#7A5200; border-color:#E7C897; }
+    body.theme-light .tag.low,.theme-light .tag.ioc-low { background:#EAF4EC; color:#3F7A55; border-color:#BFD9C7; }
+    body.theme-light .param, body.theme-light details .param { background:#F2F5F8; border-left-color:#D6DEE7; color:#34495E; }
+    body.theme-light details { background:#FFFFFF; border-color:#D9CCBA; }
+    body.theme-light pre, body.theme-light .pseudo-code { background:#F2F5F8; color:#253341; border-color:#D6DEE7; }
+    body.theme-light input, body.theme-light select, body.theme-light button, body.theme-light textarea { background:#FFFFFF; color:#2E251E; border-color:#D9CCBA; }
+    body.theme-light button:hover { background:#F1E8DB; border-color:#A67C52; }
+
+    .ida-layout { grid-template-columns:var(--left-w,240px) 6px minmax(520px,1fr) 6px var(--right-w,320px); }
+    .splitter { background:transparent; cursor:col-resize; border-right:1px solid var(--line); border-left:1px solid var(--line); }
+    .splitter:hover, .splitter.dragging { background:rgba(166,124,82,.22); }
+    .left-pane,.right-pane,.center-pane { min-width:0; }
+    .pane-card,.executive-card,.disasm-panel,.pseudo-panel,.output-panel,.finding,.card,.guide { overflow:auto; }
+    .pane-card,.executive-card,.disasm-panel,.pseudo-panel { resize:both; min-height:70px; }
+    .re-workspace { grid-template-columns:minmax(340px,1.25fr) minmax(300px,.95fr); }
+    .listing .row { min-width:820px; }
+    .pseudo-code { min-width:320px; }
+
+    .overview-grid { display:grid; grid-template-columns:1.05fr 1.25fr 1.45fr; gap:10px; margin:8px; }
+    .overview-card { background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:12px; min-height:120px; overflow:auto; resize:both; }
+    .overview-card h3 { font-size:14px; margin:0 0 10px; color:var(--text); }
+    .overview-kv { display:grid; grid-template-columns:118px minmax(0,1fr); gap:6px 10px; font-size:12px; }
+    .overview-kv b { color:var(--muted); font-weight:600; }
+    .overview-kv span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .risk-pill { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:999px; font-weight:700; border:1px solid var(--line); }
+    .risk-high { background:#FBE6E3; color:#9D413A; border-color:#E3B8B1; }
+    .risk-medium { background:#FFF1D8; color:#7A5200; border-color:#E7C897; }
+    .risk-low { background:#EAF4EC; color:#3F7A55; border-color:#BFD9C7; }
+    body.theme-dark .risk-high { background:#4a1e24; color:#ffd0d0; border-color:#7d3038; }
+    body.theme-dark .risk-medium { background:#4d3914; color:#ffe2a3; border-color:#7d5b21; }
+    body.theme-dark .risk-low { background:#173a28; color:#c5f6d5; border-color:#285b3f; }
+    .capability-list { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+    .cap-item { border:1px solid var(--line); border-radius:7px; padding:7px; font-size:12px; background:rgba(166,124,82,.06); }
+    .plan-step { display:grid; grid-template-columns:22px 1fr auto; gap:8px; align-items:start; padding:8px 0; border-bottom:1px solid var(--line); }
+    .plan-step:last-child { border-bottom:0; }
+    .status-pill { font-size:11px; padding:3px 7px; border-radius:999px; border:1px solid var(--line); background:#F2F5F8; color:#425466; white-space:nowrap; }
+    body.theme-dark .status-pill { background:#101a31; color:#b6d4ff; }
+    .compact-table { width:100%; border-collapse:collapse; font-size:12px; }
+    .compact-table th,.compact-table td { border-bottom:1px solid var(--line); padding:7px; text-align:left; vertical-align:top; }
+    .compact-table td { word-break:break-word; }
+    .overview-wide { grid-column:1 / -1; }
+    .overview-2col { display:grid; grid-template-columns:1.35fr .9fr; gap:10px; margin:8px; }
+    .live-trace { max-height:320px; overflow:auto; }
+    .live-row { display:grid; grid-template-columns:96px 92px 1fr; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); font-size:12px; }
+    .live-row:last-child { border-bottom:0; }
+    @media (max-width:1350px){ .overview-grid,.overview-2col{grid-template-columns:1fr}.overview-wide{grid-column:auto}.capability-list{grid-template-columns:1fr}.ida-layout{grid-template-columns:220px 6px minmax(460px,1fr) 6px 280px} }
+
+
+    /* ── v2.2 Clean Overview + professional light theme + usable resize ───── */
+    body.theme-light {
+      --bg:#F7F5F2; --panel:#FFFFFF; --card:#FFFFFF; --line:#D9CCBA;
+      --text:#2F2A25; --muted:#6B6258; --hi:#A67C52; --red:#B84E45;
+      --blue:#3E6D94; --green:#3F7A55; --purple:#7B5E8E;
+      --accent-primary:#A67C52; --accent-secondary:#C9B08A; --soft-beige:#E8DCCB;
+      --api-bg:#EAF3FA; --api-text:#315F83; --api-border:#C9DCEB;
+      --amber-bg:#FFF1D8; --amber-text:#7A5200; --amber-border:#E7C897;
+      --red-bg:#FBE6E3; --red-text:#9D413A; --red-border:#E3B8B1;
+      --grayblue-bg:#F2F5F8; --grayblue-border:#D6DEE7;
+    }
+    body.theme-light .app-header, body.theme-light .right-pane, body.theme-light .left-pane { background:#FFFFFF; }
+    body.theme-light .center-pane, body.theme-light .ida-layout { background:#F7F5F2; }
+    body.theme-light .module:hover, body.theme-light .module.active-module,
+    body.theme-light .subtabs .active-subtab, body.theme-light .tabs button.active-tab {
+      background:#F1E8DB; color:#5F4630; border-bottom-color:#A67C52;
+    }
+    body.theme-light .page-head, body.theme-light .workspace-toolbar { background:#F7F5F2; border-color:#D9CCBA; }
+    body.theme-light .pane-card, body.theme-light .overview-card, body.theme-light .card,
+    body.theme-light .finding, body.theme-light .guide, body.theme-light .executive-card,
+    body.theme-light .disasm-panel, body.theme-light .pseudo-panel { background:#FFFFFF; border-color:#D9CCBA; color:#2F2A25; }
+    body.theme-light .tag { background:#E8DCCB; color:#5F4630; border:1px solid #D8C7B0; }
+    body.theme-light .tag.api { background:var(--api-bg); color:var(--api-text); border-color:var(--api-border); }
+    body.theme-light .tag.action, body.theme-light .tag.medium, body.theme-light .tag.ioc-med { background:var(--amber-bg); color:var(--amber-text); border-color:var(--amber-border); }
+    body.theme-light .tag.high, body.theme-light .tag.ioc-high { background:var(--red-bg); color:var(--red-text); border-color:var(--red-border); }
+    body.theme-light .tag.low, body.theme-light .tag.ioc-low { background:#EAF4EC; color:#3F7A55; border-color:#BFD9C7; }
+    body.theme-light .tag.watch, body.theme-light .tag.dump, body.theme-light .tag.internal, body.theme-light .tag.finding { background:#E8DCCB; color:#5F4630; border-color:#D8C7B0; }
+    body.theme-light input, body.theme-light select, body.theme-light button, body.theme-light textarea {
+      background:#FFFFFF; color:#2F2A25; border:1px solid #D9CCBA;
+    }
+    body.theme-light button:hover { background:#F1E8DB; border-color:#A67C52; }
+    body.theme-light .param { background:var(--grayblue-bg); border-left-color:var(--grayblue-border); color:#425466; }
+    body.theme-light details { background:#FFFFFF; border-color:#D9CCBA; }
+    body.theme-light pre, body.theme-light .pseudo-code { background:#F2F5F8; color:#253341; border-color:#D6DEE7; }
+    body.theme-light .row { background:#FFFFFF; color:#28313A; border-bottom-color:#E7DED2; }
+    body.theme-light .row:hover, body.theme-light .row.current_function { background:#EEF4FA; }
+    body.theme-light .row.suspicious_behavior { background:#FFF0ED; }
+    body.theme-light .warn, body.theme-light .mono.warn { color:#8A5A00; }
+    body.theme-light .ok { color:#3F7A55; }
+    body.theme-light .danger { color:#B84E45; }
+
+    /* popup/context: no dark overlay in white mode */
+    body.theme-light .function-popup { background:#FFFFFF; border:1px solid #D9CCBA; box-shadow:0 18px 44px rgba(95,70,48,.22); color:#2F2A25; }
+    body.theme-light .popup-title { background:#F1E8DB; border-bottom:1px solid #D9CCBA; color:#4B3324; }
+    body.theme-light .popup-body { background:#FFFFFF; }
+    body.theme-light .context-menu { background:#FFFFFF; border-color:#D9CCBA; box-shadow:0 12px 28px rgba(95,70,48,.18); }
+    body.theme-light .context-menu button:hover { background:#F1E8DB; }
+    body.theme-light .banner { background:#FFFDFC; border-color:#D9CCBA; color:#2F2A25; }
+
+    /* professional numbering instead of dark blue circles */
+    .num { background:#E8DCCB; color:#5F4630; border:1px solid #D8C7B0; border-radius:6px; font-weight:700; }
+    body.theme-dark .num { background:#1c2a42; color:#dbe7ff; border-color:#31415f; }
+
+    /* Clean Overview: fewer nested boxes, scrollable panels, no overlap */
+    .overview-clean { display:grid; grid-template-columns:minmax(280px,.9fr) minmax(360px,1.2fr) minmax(300px,.9fr); gap:12px; padding:8px; align-items:start; }
+    .overview-card.clean { min-height:170px; max-height:360px; resize:both; overflow:auto; }
+    .overview-card.clean h3 { border-bottom:1px solid var(--line); padding-bottom:8px; margin-bottom:10px; }
+    .overview-kv { grid-template-columns:110px minmax(0,1fr); }
+    .overview-kv span { white-space:normal; overflow-wrap:anywhere; }
+    .risk-box { border:1px solid var(--line); background:#FFFDFC; border-radius:12px; padding:12px; }
+    body.theme-dark .risk-box { background:#101a31; }
+    .risk-title { font-size:20px; font-weight:800; color:#7A5200; }
+    body.theme-dark .risk-title { color:#f6c453; }
+    .metric-row { display:grid; grid-template-columns:repeat(4,minmax(72px,1fr)); gap:8px; margin-top:10px; }
+    .metric { border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; background:#FFFFFF; }
+    body.theme-dark .metric { background:#0e1628; }
+    .metric b { display:block; font-size:20px; }
+    .capability-clean { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+    .cap-item { background:#FFFFFF; }
+    body.theme-light .cap-item { background:#FFFDFC; border-color:#D9CCBA; }
+    .workflow-list { display:flex; flex-direction:column; gap:0; }
+    .workflow-item { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:10px; padding:10px 0; border-bottom:1px solid var(--line); }
+    .workflow-item:last-child { border-bottom:0; }
+    .workflow-item h4 { margin:0 0 3px; font-size:14px; }
+    .workflow-item p { margin:0; }
+    .bp-list-row { display:grid; grid-template-columns:112px minmax(82px,110px) minmax(0,1fr) 34px; gap:8px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); font-size:12px; }
+    .bp-list-row:last-child { border-bottom:0; }
+    .bp-list-row .mono { overflow-wrap:anywhere; }
+    .overview-bottom { display:grid; grid-template-columns:1.1fr .9fr; gap:12px; padding:0 8px 8px; }
+    @media (max-width:1400px){ .overview-clean,.overview-bottom{grid-template-columns:1fr;} }
+
+
+    /* ── v2.6 Section-aware listing + code provenance filters ─────────────── */
+    .section-badge,.code-badge{display:inline-flex;align-items:center;justify-content:center;border-radius:999px;border:1px solid var(--line);padding:2px 7px;font-size:10px;line-height:1.25;white-space:nowrap;}
+    .section-badge{min-width:58px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;}
+    .section-text,.section-code{background:#E8F1EA;color:#315B3A;border-color:#BBD4C1;}
+    .section-rdata,.section-rodata{background:#EFEAF7;color:#5E4770;border-color:#D6C5E3;}
+    .section-idata,.section-import{background:#F6E9D7;color:#6E4A1E;border-color:#E3C89E;}
+    .section-data{background:#E9F0F7;color:#365575;border-color:#BFD2E2;}
+    .section-rsrc,.section-resource{background:#F7E8E8;color:#7A3838;border-color:#E1BDBD;}
+    .section-unknown{background:#F1F1F1;color:#626262;border-color:#D6D6D6;}
+    body.theme-dark .section-badge,body.theme-dark .code-badge{background:#111d30;color:#dbe7ff;border-color:#31415f;}
+    .code-user_code{background:#E8F1EA;color:#315B3A;border-color:#BBD4C1;}
+    .code-system_api,.code-import_thunk{background:#F6E9D7;color:#6E4A1E;border-color:#E3C89E;}
+    .code-compiler_runtime{background:#F1F1F1;color:#5D5D5D;border-color:#D6D6D6;}
+    .listing .row{grid-template-columns:74px 112px 78px 86px 72px 1fr;}
+    .sections-nav{max-height:220px;overflow:auto;margin-top:6px;}
+    .section-item{display:grid;grid-template-columns:76px 1fr auto;gap:6px;align-items:center;padding:6px;border-bottom:1px solid var(--line);cursor:pointer;}
+    .section-item:hover{background:rgba(166,124,82,.10);}
+    .section-meta{font-size:10px;color:var(--muted);}
+    .fn-item .meta-line{display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;}
+    .cfg-node.user_code{border-left-color:#5F8A67;}
+    .cfg-node.system_api,.cfg-node.import_thunk{border-left-color:#A67C52;}
+    .cfg-node.compiler_runtime{opacity:.78;border-left-color:#999;}
+    .cfg-node.suspicious_behavior{box-shadow:0 0 0 2px rgba(184,78,69,.18),0 8px 18px rgba(0,0,0,.10);}
+
+    /* every major inner window can be resized and scrolled */
+    .pane-card, .overview-card, .card, .finding, .guide, .disasm-panel, .pseudo-panel, .output-log-card, .function-popup, .tab > .card, .tab > .finding {
+      overflow:auto;
+      min-width:120px;
+      min-height:70px;
+    }
+    .pane-card, .overview-card, .disasm-panel, .pseudo-panel, .output-log-card, .card.resizable, .finding, .guide { resize:both; }
+    .cards-list { overflow:auto; min-height:120px; }
+    .right-pane .tab { overflow:auto; }
+
+
+    /* v2.4 Ghidra-backed workspace tabs: no Overview, real data tables */
+    .workspace-data-view{display:none;background:var(--panel);border:1px solid var(--line);border-radius:7px;overflow:auto;resize:both;min-height:520px;padding:10px;}
+    .workspace-data-view.active{display:block;}
+    .re-workspace.hidden{display:none;}
+    .data-toolbar{display:flex;gap:8px;align-items:center;margin-bottom:8px;}
+    .data-toolbar input{max-width:420px;}
+    .data-table{width:100%;border-collapse:collapse;font-size:12px;}
+    .data-table th,.data-table td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top;}
+    .data-table th{position:sticky;top:0;background:var(--panel);z-index:2;color:var(--muted);font-weight:700;}
+    .data-table td{word-break:break-word;}
+    .empty-state{border:1px dashed var(--line);border-radius:8px;padding:18px;background:rgba(127,127,127,.04);}
+    .graph-canvas{position:relative;min-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:rgba(127,127,127,.035);}
+    .cfg-node{position:absolute;min-width:250px;max-width:340px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent-primary, var(--blue));border-radius:8px;padding:8px;box-shadow:0 6px 14px rgba(0,0,0,.08);}
+    .cfg-node h4{margin:0 0 6px 0;font-size:12px;color:var(--text);}
+    .cfg-node pre{margin:0;white-space:pre-wrap;max-height:160px;overflow:auto;font-size:11px;}
+    .cfg-svg{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;}
+    body.theme-light .workspace-data-view, body.theme-light .data-table th, body.theme-light .cfg-node{background:#FFFFFF;color:#2F2A25;border-color:#D9CCBA;}
+    body.theme-light .graph-canvas{background:#F7F5F2;border-color:#D9CCBA;}
+    body.theme-light .data-table th, body.theme-light .data-table td{border-color:#D9CCBA;}
+
+  
+
+    /* ── v2.5 Workspace polish: readable shortcut badges, split panes, IDA-like graph ── */
+    .shortcut-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:6px 0; }
+    .shortcut-hint { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border-radius:999px; border:1px solid var(--line); background:rgba(127,127,127,.08); color:var(--muted); }
+    .shortcut-bar kbd { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-weight:700; }
+    body.theme-light .shortcut-hint { background:#E8DCCB; color:#5F4630; border-color:#D8C7B0; }
+    body.theme-light .shortcut-hint kbd { background:#F7F2EA; color:#5F4630; border:1px solid #D8C7B0; }
+    body.theme-dark .shortcut-hint { background:#111d30; color:#b6c7df; border-color:#31415f; }
+
+    .re-workspace { grid-template-columns:var(--disasm-w, minmax(360px, 1.15fr)) 7px minmax(320px, .95fr); gap:0; }
+    .workspace-mid-splitter { cursor:col-resize; background:transparent; border-left:1px solid var(--line); border-right:1px solid var(--line); min-width:7px; }
+    .workspace-mid-splitter:hover,.workspace-mid-splitter.dragging { background:rgba(166,124,82,.22); }
+    .disasm-panel { border-radius:7px 0 0 7px; }
+    .pseudo-panel { border-radius:0 7px 7px 0; border-left:0; }
+
+    .data-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; position:sticky; top:0; z-index:5; background:var(--panel); border-bottom:1px solid var(--line); padding:8px; margin:-10px -10px 10px; }
+    .data-toolbar .toolbar-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .data-table { table-layout:auto; min-width:900px; }
+    .data-table th { resize:horizontal; overflow:auto; min-width:80px; }
+
+    .graph-toolbar { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; position:sticky; top:0; z-index:10; background:var(--panel); border-bottom:1px solid var(--line); padding:8px; margin:-10px -10px 10px; }
+    .graph-controls { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+    .graph-shell { position:relative; height:calc(100vh - 230px); min-height:560px; border:1px solid var(--line); border-radius:8px; background:rgba(127,127,127,.035); overflow:hidden; }
+    .graph-viewport { position:absolute; inset:0; overflow:hidden; cursor:grab; }
+    .graph-viewport.dragging { cursor:grabbing; }
+    .graph-stage { position:absolute; left:0; top:0; transform-origin:0 0; }
+    .cfg-svg { position:absolute; left:0; top:0; overflow:visible; color:var(--muted); }
+    .cfg-edge { stroke:currentColor; fill:none; opacity:.7; stroke-width:1.6; }
+    .cfg-edge.true { color:#3F7A55; }
+    .cfg-edge.false { color:#B84E45; }
+    .cfg-edge.fallthrough { color:#3E6D94; }
+    .cfg-edge.jump { color:#A67C52; }
+    .cfg-edge.loop { color:#9D413A; stroke-dasharray:6 4; }
+    .cfg-edge-label { font-size:10px; fill:currentColor; opacity:.75; pointer-events:none; }
+    .cfg-node { cursor:pointer; transition:box-shadow .12s,border-color .12s,transform .12s; }
+    .cfg-node:hover { box-shadow:0 10px 24px rgba(0,0,0,.16); transform:translateY(-1px); }
+    .cfg-node.selected { border-color:#A67C52; box-shadow:0 0 0 2px rgba(166,124,82,.25),0 10px 24px rgba(0,0,0,.16); }
+    .cfg-node.entry { border-left-color:#A67C52; }
+    .cfg-node.branch { border-left-color:#D59A3A; }
+    .cfg-node.suspicious { border-left-color:#B84E45; }
+    .cfg-node h4 { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+    .cfg-node pre { max-height:132px; }
+    .graph-minimap { position:absolute; right:10px; bottom:10px; width:170px; height:120px; border:1px solid var(--line); background:var(--panel); border-radius:8px; opacity:.92; overflow:hidden; }
+    .graph-minimap-inner { position:relative; transform-origin:0 0; }
+    .graph-mininode { position:absolute; background:#C9B08A; border:1px solid #A67C52; border-radius:2px; }
+    .graph-search { min-width:190px; }
+    body.theme-light .graph-shell { background:#F7F5F2; border-color:#D9CCBA; }
+    body.theme-light .graph-toolbar, body.theme-light .data-toolbar { background:#FFFFFF; border-color:#D9CCBA; }
+    body.theme-light .cfg-node.selected { background:#FFFDFC; }
+
   </style>
 </head>
-<body>
-<header>
-  <h1>🔍 Ghidra Semantic Disassembler <span style="font-size:12px;color:#7a8ab0;font-weight:400">v1.0-beta</span></h1>
-  <span class="small muted">Fonksiyon → API → breakpoint → Frida watcher → buffer/IOC</span>
-  <button id="exportBtn" style="font-size:11px;padding:4px 8px" title="Export analysis">⬇ Export</button>
+<body class="theme-dark">
+<header class="app-header">
+  <div class="brand"><span class="brand-icon">◆</span><b>FridaScope</b><span>v2.0</span></div>
+  <nav class="module-nav">
+    <button class="module active-module" onclick="showPage('workspacePage',this)">Workspace (RE)</button>
+    <button class="module" onclick="showPage('analystPage',this)">Analyst Plan</button>
+    <button class="module" onclick="showPage('findingsPage',this)">Findings</button>
+    <button class="module" onclick="showPage('breakpointsPage',this)">Possible Breakpoints</button>
+    <button class="module" onclick="showPage('chainsPage',this)">Behavior Chains</button>
+    <button class="module" onclick="showPage('iocsPage',this)">IOCs</button>
+  </nav>
+  <div class="header-actions">
+    <button id="exportBtn" title="Export analysis">⇩ Export</button>
+    <button id="themeToggle" title="Dark / White mode">☀</button>
+  </div>
 </header>
-<main>
-  <!-- LEFT PANEL -->
-  <aside class="panel">
-    <h3>Analyze PE Sample</h3>
-    <form id="form">
-      <input type="file" id="file" name="file" required style="width:100%;margin-bottom:4px" />
-      <div class="grid2" style="margin-bottom:4px">
-        <button type="submit" id="analyzeBtn">▶ Analyze</button>
-        <button type="button" id="cancelBtn" disabled>✕ Cancel</button>
+
+<main class="ida-layout" id="mainLayout">
+  <aside class="left-pane">
+    <section class="pane-card upload-card">
+      <h3>Analyze PE Sample</h3>
+      <form id="form">
+        <input type="file" id="file" name="file" required />
+        <div class="grid2 action-row">
+          <button type="submit" id="analyzeBtn">▶ Analyze</button>
+          <button type="button" id="cancelBtn" disabled>✕ Cancel</button>
+        </div>
+        <div id="progressBox" class="progressBox">
+          <div class="progressTrack"><div id="progressFill" class="progressFill"></div></div>
+          <div class="progressText"><span id="progressMsg">Idle</span><b id="progressPct">0%</b></div>
+        </div>
+      </form>
+      <details class="json-loader">
+        <summary>Load existing JSON</summary>
+        <input type="file" id="jsonFile" accept="application/json,.json" />
+        <button id="loadJson">Load JSON</button>
+      </details>
+      <div id="sampleBox" class="sample-box small muted">Sample yüklenmedi.</div>
+    </section>
+
+    <section class="pane-card output-log-card" id="leftOutputCard">
+      <div class="pane-title">
+        <h3>Output / Log <span id="logBadge" class="log-badge hide">0</span></h3>
+        <button type="button" id="logCollapseBtn" class="small" onclick="toggleLogPanel()">−</button>
       </div>
-      <div id="progressBox" class="progressBox">
-        <div class="progressTrack"><div id="progressFill" class="progressFill"></div></div>
-        <div class="progressText"><span id="progressMsg">Idle</span><b id="progressPct">0%</b></div>
+      <div id="logBody" class="log-body">
+        <pre id="outputLog">Analysis output will appear here.</pre>
       </div>
-    </form>
-    <details style="margin-top:4px">
-      <summary>Load existing JSON</summary>
-      <input type="file" id="jsonFile" accept="application/json,.json" style="width:100%;margin:4px 0" />
-      <button id="loadJson">Load JSON</button>
-    </details>
-    <hr />
-    <div id="sampleBox" class="small muted">Sample yüklenmedi.</div>
-    <hr />
-    <h3>⚡ Analyst Priority Plan</h3>
-    <div id="workflow"></div>
-    <hr />
-    <h3>Findings</h3>
-    <div id="findings"></div>
+    </section>
+
+    <section class="pane-card functions-box">
+      <div class="pane-title"><h3>Functions</h3><span id="stats" class="small muted"></span></div>
+      <input id="functionSearch" placeholder="Search function..." />
+      <div id="functionsNav" class="functions-nav small muted">Load analysis to list functions.</div>
+    </section>
+
+    <section class="pane-card quick-filter">
+      <h3>Quick Filter</h3>
+      <label><input type="checkbox" id="quickMatched" checked> Show only matched</label>
+      <label><input type="checkbox" id="quickCallers"> Show only callers</label>
+      <label><input type="checkbox" id="quickStrings"> Show only strings</label>
+      <hr>
+      <label><input type="checkbox" id="filterUserCode" checked> User code</label>
+      <label><input type="checkbox" id="filterSystemApi"> System/API thunks</label>
+      <label><input type="checkbox" id="filterRuntime"> Runtime/compiler helpers</label>
+      <label><input type="checkbox" id="filterUnknown" checked> Unknown/unclassified</label>
+    </section>
+
+    <section class="pane-card sections-box">
+      <div class="pane-title"><h3>Sections</h3><span id="sectionStats" class="small muted"></span></div>
+      <div id="sectionsNav" class="sections-nav small muted">Load analysis to list sections.</div>
+    </section>
   </aside>
+  <div class="splitter splitter-left" data-splitter="left" title="Sürükleyerek sol paneli yeniden boyutlandır"></div>
 
-  <!-- CENTER: LISTING -->
-  <section>
-    <div class="panel toolbar">
-      <h3>Semantic Listing</h3>
-      <div id="stats" class="small muted"></div>
-      <div class="grid2" style="margin:4px 0">
-        <input id="search" placeholder="Address / API / string / function…" />
-        <select id="viewMode">
-          <option value="guided">Guided (suspicious+API first)</option>
-          <option value="suspicious">Suspicious/API only</option>
-          <option value="function">Selected function only</option>
-          <option value="all">All instructions</option>
-        </select>
+  <section class="center-pane">
+    <section id="summaryPage" class="module-page" style="display:none">
+      <div class="page-head"><h2>Overview</h2><p class="muted small">Modern malware analysis / reverse engineering dashboard.</p></div>
+      <div id="dashboard" class="kpi-grid"></div>
+      <div id="executiveBrief" class="executive-brief"></div>
+    </section>
+
+    <section id="findingsPage" class="module-page">
+      <div class="page-head"><h2>Findings</h2><p class="muted small">False positive kontrolü için kanıt modeliyle birlikte tespit edilen bulgular.</p></div>
+      <div id="findings" class="cards-list"></div>
+    </section>
+
+    <section id="analystPage" class="module-page">
+      <div class="page-head"><h2>Analyst Priority Plan</h2><p class="muted small">Debugger/IDA/Ghidra incelemesine nereden başlanacağını gösterir.</p></div>
+      <div class="pane-card"><div id="analystMirror" class="small muted">Analiz yüklendiğinde birleşik analiz planı burada özetlenir.</div></div>
+      <div class="pane-card"><h3>Technical Guide</h3><div id="guideTab"></div></div>
+    </section>
+
+    <section id="breakpointsPage" class="module-page">
+      <div class="page-head"><h2>Possible Breakpoints</h2><p class="muted small">Debugger, IDA/x64dbg ve Frida için ayrı doğrulama noktaları.</p></div>
+      <div id="bpTab" class="cards-list"></div>
+    </section>
+
+    <section id="chainsPage" class="module-page">
+      <div class="page-head"><h2>Behavior Chains</h2><p class="muted small">API'leri tek tek değil, davranış zinciri olarak gösterir.</p></div>
+      <div id="chainsTab"></div>
+    </section>
+
+    <section id="iocsPage" class="module-page">
+      <div class="page-head"><h2>IOCs</h2><p class="muted small">Threat hunting ve raporlamaya taşınabilir IOC listesi.</p></div>
+      <div id="iocTab"></div>
+    </section>
+
+    <section id="workspacePage" class="module-page active-page">
+      <div class="workspace-toolbar">
+        <div class="subtabs">
+          <button class="active-subtab" data-worktab="disasm" onclick="showWorkspaceTab('disasm',this)">Disassembly</button><button data-worktab="graph" onclick="showWorkspaceTab('graph',this)">Graph View</button><button data-worktab="pseudo" onclick="showWorkspaceTab('pseudo',this)">Pseudocode</button><button data-worktab="strings" onclick="showWorkspaceTab('strings',this)">Strings</button><button data-worktab="imports" onclick="showWorkspaceTab('imports',this)">Imports</button><button data-worktab="exports" onclick="showWorkspaceTab('exports',this)">Exports</button><button data-worktab="hex" onclick="showWorkspaceTab('hex',this)">Hex View</button>
+        </div>
+        <div class="grid2 search-row">
+          <input id="search" placeholder="Address / API / string / function…" />
+          <select id="viewMode">
+            <option value="guided">Guided (suspicious+API first)</option>
+            <option value="suspicious">Suspicious/API only</option>
+            <option value="function">Selected function only</option>
+            <option value="all">All instructions</option>
+          </select>
+        </div>
+        <div class="shortcut-bar"><span class="shortcut-hint"><kbd>Ctrl+E</kbd> entry point</span><span class="shortcut-hint"><kbd>Ctrl+G</kbd> go to address</span><span class="shortcut-hint"><kbd>Shift+Click</kbd> filter to function</span><span class="shortcut-hint"><kbd>ESC</kbd> clear filter</span></div>
+        <div id="filterStatus" class="small muted"></div>
       </div>
-      <div class="shortcut-bar">
-        <kbd>Ctrl+E</kbd> entry point &nbsp;
-        <kbd>Ctrl+G</kbd> go to address in search &nbsp;
-        <kbd>Shift+Click</kbd> filter to function &nbsp;
-        <kbd>ESC</kbd> clear filter &nbsp;
-        Right-click → function context
+      <div class="re-workspace" id="disasmWorkspace">
+        <div class="disasm-panel"><div id="listing" class="listing"></div></div>
+        <div class="workspace-mid-splitter" id="workspaceMidSplitter" title="Disassembly / Pseudocode genişliğini ayarla"></div>
+        <div class="pseudo-panel"><h3>Pseudocode</h3><div id="pseudoContent"><p class="muted small">Select a function to view pseudo-code / decompiler output.</p></div></div>
       </div>
-      <div id="filterStatus" class="small muted" style="margin-top:3px"></div>
-    </div>
-    <div id="listing" class="listing"></div>
+      <div class="workspace-data-view" id="workspaceDataView"></div>
+    </section>
   </section>
+  <div class="splitter splitter-right" data-splitter="right" title="Sürükleyerek sağ paneli yeniden boyutlandır"></div>
 
-  <!-- RIGHT PANEL -->
-  <aside class="panel">
-    <h3>Dashboard</h3>
-    <div id="dashboard" class="grid3" style="margin-bottom:8px"></div>
-    <div class="tabs">
-      <button id="tab-guide" onclick="showTab('guideTab',this)">Guide</button>
-      <button id="tab-chains" onclick="showTab('chainsTab',this)">Chains</button>
-      <button id="tab-bp" onclick="showTab('bpTab',this)">Breakpoints</button>
+  <aside class="right-pane">
+    <div class="right-tabs tabs">
+      <button id="tab-insp" class="active-tab" onclick="showTab('inspectorTab',this)">Inspector</button>
       <button id="tab-fns" onclick="showTab('functionsTab',this)">Functions</button>
       <button id="tab-apis" onclick="showTab('apiTab',this)">APIs</button>
-      <button id="tab-ioc" onclick="showTab('iocTab',this)">IOCs</button>
-      <button id="tab-pseudo" onclick="showTab('pseudoTab',this)">Pseudo</button>
       <button id="tab-export" onclick="showTab('exportTab',this)">Export</button>
-      <button id="tab-insp" onclick="showTab('inspectorTab',this)">Inspector</button>
     </div>
-    <div id="guideTab" class="tab"></div>
-    <div id="chainsTab" class="tab hide"></div>
-    <div id="bpTab" class="tab hide"></div>
+    <div id="inspectorTab" class="tab"><div id="inspector" class="small muted">Select an instruction.</div></div>
     <div id="functionsTab" class="tab hide"></div>
     <div id="apiTab" class="tab hide"></div>
-    <div id="iocTab" class="tab hide"></div>
-    <div id="pseudoTab" class="tab hide"><div id="pseudoContent"><p class="muted small">Select a function to view pseudo-code / decompiler output.</p></div></div>
     <div id="exportTab" class="tab hide">
       <h3>Export Analysis</h3>
       <p class="small muted">Export findings, breakpoints and IOCs for use in other tools.</p>
@@ -193,12 +631,8 @@
       <button class="export-btn" onclick="exportFrida()">🔌 Export Frida Watcher List (.json)</button>
       <button class="export-btn" onclick="exportIOCs()">🔎 Export IOCs (.json)</button>
       <button class="export-btn" onclick="exportFull()">💾 Export Full Enriched JSON</button>
-      <hr />
-      <h3>FridaScope Integration</h3>
       <button class="export-btn" onclick="exportFridaScope()">🔗 Export FridaScope Session (.json)</button>
-      <p class="small muted">Schema: fridascope.semantic_disasm.v6 – includes findings, chains, breakpoints and IOC function map.</p>
     </div>
-    <div id="inspectorTab" class="tab hide"><div id="inspector" class="small muted">Select an instruction.</div></div>
   </aside>
 </main>
 
@@ -215,9 +649,7 @@
   <div id="popupBody" class="popup-body"></div>
 </div>
 
-<!-- Right-click context menu -->
 <div id="ctxMenu" class="context-menu"></div>
-
 <script>
 // ── DOM references ────────────────────────────────────────────────────────────
 const form          = document.getElementById('form');
@@ -234,6 +666,9 @@ const statsEl       = document.getElementById('stats');
 const sampleBox     = document.getElementById('sampleBox');
 const dashboard     = document.getElementById('dashboard');
 const workflowEl    = document.getElementById('workflow');
+const executiveBrief= document.getElementById('executiveBrief');
+const outputLogEl   = document.getElementById('outputLog');
+const logBadgeEl    = document.getElementById('logBadge');
 const filterStatus  = document.getElementById('filterStatus');
 const functionPopup = document.getElementById('functionPopup');
 const popupBody     = document.getElementById('popupBody');
@@ -241,6 +676,12 @@ const popupTitleText= document.getElementById('popupTitleText');
 const ctxMenu       = document.getElementById('ctxMenu');
 const search        = document.getElementById('search');
 const viewMode      = document.getElementById('viewMode');
+const sectionsNav   = document.getElementById('sectionsNav');
+const sectionStats  = document.getElementById('sectionStats');
+const filterUserCode= document.getElementById('filterUserCode');
+const filterSystemApi=document.getElementById('filterSystemApi');
+const filterRuntime = document.getElementById('filterRuntime');
+const filterUnknown = document.getElementById('filterUnknown');
 
 let popupPinned     = false;
 let current         = null;
@@ -249,6 +690,7 @@ let selectedAddress = null;
 let cancelRequested = false;
 let currentJobId    = null;
 let activeTab       = 'guideTab';
+let activeWorkspaceTab = 'disasm';
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
 function esc(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -258,6 +700,34 @@ function list(items){return `<ul style="margin:4px 0;padding-left:18px">${(items
 function copyText(t){navigator.clipboard?.writeText(t);}
 function normalizeAddr(v){ v=String(v||'').trim(); if(!v)return''; v=v.split(/\s+/)[0].replace(/[,;]$/,''); if(/^0x/i.test(v))return'0x'+v.slice(2).toLowerCase(); if(/^[0-9a-fA-F]+$/.test(v))return'0x'+v.toLowerCase(); return v; }
 function hexInt(v){ try{return parseInt(String(v||'0'),16)||0;}catch{return 0;} }
+function sectionClassName(sec){
+  const s=String(sec||'unknown').replace(/^\./,'').toLowerCase();
+  if(['text','code'].includes(s)) return 'section-text';
+  if(['rdata','rodata'].includes(s)) return 'section-rdata';
+  if(['idata','import'].includes(s)) return 'section-idata';
+  if(['data','bss'].includes(s)) return 'section-data';
+  if(['rsrc','resource'].includes(s)) return 'section-rsrc';
+  return 'section-unknown';
+}
+function sectionBadge(sec){ return `<span class="section-badge ${sectionClassName(sec)}">${esc(sec||'unknown')}</span>`; }
+function codeClassLabel(c){ return ({user_code:'user',system_api:'system',import_thunk:'thunk',compiler_runtime:'runtime',unknown:'unknown'}[c]||c||'unknown'); }
+function codeBadge(c){ return `<span class="code-badge code-${esc(c||'unknown')}">${esc(codeClassLabel(c))}</span>`; }
+function classAllowed(c){
+  c=String(c||'unknown');
+  if(c==='user_code') return filterUserCode?.checked !== false;
+  if(c==='system_api' || c==='import_thunk') return filterSystemApi?.checked === true;
+  if(c==='compiler_runtime') return filterRuntime?.checked === true;
+  return filterUnknown?.checked !== false;
+}
+function selectSection(sec){
+  if(!current) return;
+  search.value = sec || '';
+  viewMode.value = 'all';
+  selectedFunction = null;
+  switchToWorkspace();
+  renderListing(current);
+}
+
 
 // ── Tabs ──────────────────────────────────────────────────────────────────────
 function showTab(id, btn){
@@ -266,6 +736,102 @@ function showTab(id, btn){
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active-tab'));
   if(btn) btn.classList.add('active-tab');
   activeTab = id;
+}
+
+
+function showPage(id, btn){
+  document.querySelectorAll('.module-page').forEach(x=>x.classList.remove('active-page'));
+  const page = document.getElementById(id);
+  if(page) page.classList.add('active-page');
+  document.querySelectorAll('.module-nav .module').forEach(b=>b.classList.remove('active-module'));
+  if(btn) btn.classList.add('active-module');
+  if(id==='workspacePage') renderWorkspaceTab();
+}
+function switchToWorkspace(){
+  const btn = [...document.querySelectorAll('.module-nav .module')].find(b=>b.textContent.includes('Workspace'));
+  showPage('workspacePage', btn);
+}
+function applyTheme(theme){
+  document.body.classList.toggle('theme-light', theme==='light');
+  document.body.classList.toggle('theme-dark', theme!=='light');
+  localStorage.setItem('fridascope_theme', theme);
+  const t=document.getElementById('themeToggle');
+  if(t) t.textContent = theme==='light' ? '☾' : '☀';
+}
+function toggleTheme(){
+  const isLight = document.body.classList.contains('theme-light');
+  applyTheme(isLight ? 'dark' : 'light');
+}
+
+
+
+// ── Resizable shell panes ────────────────────────────────────────────────────
+function initResizablePanes(){
+  const layout = document.getElementById('mainLayout');
+  if(!layout) return;
+  const savedLeft = localStorage.getItem('fridascope_left_w');
+  const savedRight = localStorage.getItem('fridascope_right_w');
+  if(savedLeft) layout.style.setProperty('--left-w', savedLeft);
+  if(savedRight) layout.style.setProperty('--right-w', savedRight);
+  document.querySelectorAll('.splitter').forEach(splitter=>{
+    splitter.addEventListener('pointerdown', ev=>{
+      ev.preventDefault();
+      splitter.classList.add('dragging');
+      document.body.style.userSelect='none';
+      const side = splitter.dataset.splitter;
+      const startX = ev.clientX;
+      const startLeft = parseInt(getComputedStyle(layout).getPropertyValue('--left-w')) || 240;
+      const startRight = parseInt(getComputedStyle(layout).getPropertyValue('--right-w')) || 320;
+      function move(e){
+        if(side==='left'){
+          const w = Math.max(180, Math.min(520, startLeft + (e.clientX - startX)));
+          layout.style.setProperty('--left-w', w+'px');
+          localStorage.setItem('fridascope_left_w', w+'px');
+        } else {
+          const w = Math.max(240, Math.min(620, startRight - (e.clientX - startX)));
+          layout.style.setProperty('--right-w', w+'px');
+          localStorage.setItem('fridascope_right_w', w+'px');
+        }
+      }
+      function up(){
+        splitter.classList.remove('dragging');
+        document.body.style.userSelect='';
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+      }
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    });
+  });
+}
+
+function initWorkspaceSplitter(){
+  const ws = document.getElementById('disasmWorkspace');
+  const sp = document.getElementById('workspaceMidSplitter');
+  if(!ws || !sp) return;
+  const saved = localStorage.getItem('fridascope_disasm_w');
+  if(saved) ws.style.setProperty('--disasm-w', saved);
+  sp.addEventListener('pointerdown', ev=>{
+    ev.preventDefault();
+    sp.classList.add('dragging');
+    document.body.style.userSelect='none';
+    const startX = ev.clientX;
+    const rect = ws.getBoundingClientRect();
+    const currentW = parseInt(getComputedStyle(ws).getPropertyValue('--disasm-w')) || Math.round(rect.width*0.56);
+    function move(e){
+      const next = Math.max(320, Math.min(rect.width-320, currentW + (e.clientX-startX)));
+      ws.style.setProperty('--disasm-w', next+'px');
+      localStorage.setItem('fridascope_disasm_w', next+'px');
+    }
+    function up(){
+      sp.classList.remove('dragging');
+      document.body.style.userSelect='';
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    }
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
 }
 
 // ── Progress ──────────────────────────────────────────────────────────────────
@@ -291,6 +857,8 @@ function scrollToAddr(addr){
 
 function gotoAddress(addr){
   if(!current) return;
+  showWorkspaceTab('disasm');
+  switchToWorkspace();
   const ins = findInstructionByAddress(addr);
   if(!ins){ alert('Address not found: ' + addr); return; }
   selectedFunction = ins.function || selectedFunction;
@@ -314,6 +882,8 @@ function setData(data){
   selectedFunction = (data.analyst_workflow||{}).top_function || null;
   viewMode.value   = 'guided';
   renderAll();
+  switchToWorkspace();
+  renderWorkspaceTab();
 }
 
 // ── Render helpers ────────────────────────────────────────────────────────────
@@ -371,10 +941,16 @@ function renderEvidenceBlock(f){
 function renderAll(){
   if(!current) return;
   renderSummary(current);
+  renderExecutiveBrief(current);
   renderWorkflow(current);
   renderFindings(current);
   renderListing(current);
   renderRight(current);
+  renderFunctionNav(current);
+  renderSectionsNav(current);
+  renderAnalystMirror(current);
+  renderWorkspaceTab();
+  updateOutputLog(current);
 }
 
 function fnDetails(fn){ return (current?.function_details||{})[fn]||null; }
@@ -499,6 +1075,250 @@ function actionForApi(api){
   return bp?.analyst_action || '';
 }
 
+
+// ── Workspace Ghidra-backed subtabs ───────────────────────────────────────────
+function showWorkspaceTab(tab, btn=null){
+  activeWorkspaceTab = tab || 'disasm';
+  document.querySelectorAll('.subtabs button').forEach(b=>b.classList.remove('active-subtab'));
+  const b = btn || document.querySelector(`.subtabs button[data-worktab="${activeWorkspaceTab}"]`);
+  if(b) b.classList.add('active-subtab');
+  const dis = document.getElementById('disasmWorkspace');
+  const dataView = document.getElementById('workspaceDataView');
+  if(activeWorkspaceTab==='disasm'){
+    dis?.classList.remove('hidden');
+    dataView?.classList.remove('active');
+  } else {
+    dis?.classList.add('hidden');
+    dataView?.classList.add('active');
+  }
+  renderWorkspaceTab();
+}
+function wsFilterRows(rows){
+  const q=(search?.value||'').trim().toLowerCase();
+  if(!q) return rows;
+  return rows.filter(r=>JSON.stringify(r).toLowerCase().includes(q));
+}
+function gotoFunctionOrAddress(fn, addr){
+  if(fn) openFunction(fn, addr||null);
+  if(addr) gotoAddress(addr);
+  else switchToWorkspace();
+}
+function renderWorkspaceTab(){
+  const el=document.getElementById('workspaceDataView');
+  if(!el||!current||activeWorkspaceTab==='disasm') return;
+  if(activeWorkspaceTab==='graph') return renderGraphView(el);
+  if(activeWorkspaceTab==='pseudo') return renderPseudoTab(el);
+  if(activeWorkspaceTab==='strings') return renderStringsTab(el);
+  if(activeWorkspaceTab==='imports') return renderImportsTab(el);
+  if(activeWorkspaceTab==='exports') return renderExportsTab(el);
+  if(activeWorkspaceTab==='hex') return renderHexNotice(el);
+}
+function selectedFnName(){ return selectedFunction || (current?.analyst_workflow||{}).top_function || (current?.functions||[])[0]?.name || null; }
+function renderPseudoTab(el){
+  const fn=selectedFnName();
+  const details=fnDetails(fn)||{};
+  const fnObj=(current.functions||[]).find(x=>x.name===fn)||{};
+  const code=fnObj.decompiled || (current.function_summaries||[]).find(x=>x.name===fn)?.decompiled || '';
+  el.innerHTML = `<div class="data-toolbar"><h3>Ghidra Pseudocode</h3><span class="muted small mono">${esc(fn||'No function selected')}</span>${fn?`<button onclick="openFunction('${esc(fn)}')">Sync Disassembly</button>`:''}</div>` +
+    (code ? `<div class="pseudo-code">${highlightPseudo(code)}</div>` : `<div class="empty-state"><b>No Ghidra decompiler output for this function.</b><p class="small muted">This tab does not synthesize pseudocode. Re-run Ghidra analysis or inspect whether the function failed to decompile.</p></div>`);
+}
+function renderStringsTab(el){
+  let rows=wsFilterRows(current.strings||[]).slice(0,5000);
+  el.innerHTML = `<div class="data-toolbar"><h3>Strings</h3><span class="muted small">${rows.length} shown / ${(current.strings||[]).length} total</span></div>` +
+    `<table class="data-table"><thead><tr><th>Address</th><th>String</th><th>Type</th><th>Referenced function</th><th>Xrefs</th><th></th></tr></thead><tbody>` +
+    rows.map(r=>`<tr><td class="mono warn">${esc(r.address||'')}</td><td>${esc(r.value||'')}</td><td>${esc(r.data_type||'string')}</td><td class="mono">${esc(r.function||'—')}</td><td>${(r.xrefs||[]).slice(0,4).map(x=>`<span class="mono small">${esc(x.from||'')}</span>`).join('<br>')}</td><td><button onclick="gotoFunctionOrAddress('${esc(r.function||'')}','${esc((r.xrefs||[])[0]?.from||r.address||'')}')">goto</button></td></tr>`).join('') +
+    `</tbody></table>`;
+}
+function renderImportsTab(el){
+  let rows=wsFilterRows(current.imports||[]).slice(0,5000);
+  el.innerHTML = `<div class="data-toolbar"><h3>Imports</h3><span class="muted small">${rows.length} shown / ${(current.imports||[]).length} total</span></div>` +
+    `<table class="data-table"><thead><tr><th>DLL</th><th>API</th><th>Address</th><th>Call sites</th><th></th></tr></thead><tbody>` +
+    rows.map(r=>{ const sites=(r.call_sites||[]); const first=sites[0]||{}; return `<tr><td>${esc(r.library||'')}</td><td>${tag(r.name||r.full_name||'','api')}</td><td class="mono">${esc(r.address||'')}</td><td>${sites.slice(0,6).map(x=>`<div><span class="mono warn">${esc(x.address||'')}</span> <span class="muted">${esc(x.function||'')}</span></div>`).join('')||'<span class="muted">No xref/call site exported</span>'}</td><td>${first.address?`<button onclick="gotoFunctionOrAddress('${esc(first.function||'')}','${esc(first.address)}')">goto</button>`:''}</td></tr>`;}).join('') +
+    `</tbody></table>`;
+}
+function renderExportsTab(el){
+  let rows=wsFilterRows(current.exports||[]).slice(0,2000);
+  if(!(current.exports||[]).length){ el.innerHTML=`<div class="empty-state"><h3>Exports</h3><p>This sample has no Ghidra-marked exported entry points. This is normal for most EXE samples.</p></div>`; return; }
+  el.innerHTML = `<div class="data-toolbar"><h3>Exports</h3><span class="muted small">${rows.length} shown / ${(current.exports||[]).length} total</span></div>` +
+    `<table class="data-table"><thead><tr><th>Name</th><th>Address</th><th>Signature</th><th>Type</th><th></th></tr></thead><tbody>` +
+    rows.map(r=>`<tr><td>${esc(r.name||'')}</td><td class="mono warn">${esc(r.address||'')}</td><td class="mono small">${esc(r.signature||'')}</td><td>${esc(r.symbol_type||'')}</td><td><button onclick="gotoAddress('${esc(r.address||'')}')">goto</button></td></tr>`).join('') + `</tbody></table>`;
+}
+let graphState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null};
+function edgeKind(e){
+  const t=String(e.type||e.flow_type||e.kind||'').toLowerCase();
+  if(t.includes('true')) return 'true';
+  if(t.includes('false')) return 'false';
+  if(t.includes('fall')) return 'fallthrough';
+  if(t.includes('jump')||t.includes('branch')) return 'jump';
+  if(t.includes('loop')||t.includes('back')) return 'loop';
+  return 'jump';
+}
+function nodeFlags(n, i, edges){
+  const ins=(n.instructions||[]).map(x=>`${x.mnemonic||''} ${x.operands||''}`).join(' ').toLowerCase();
+  const out=edges.filter(e=>e.from===n.id).length;
+  return [i===0?'entry':'', out>1?'branch':'', /(virtualalloc|writeprocess|createremotethread|regsetvalue|internet|winhttp|isdebugger|crypt|bcrypt)/.test(ins)?'suspicious':''].filter(Boolean).join(' ');
+}
+function layoutBasicBlocks(nodes, edges){
+  const idset=new Set(nodes.map(n=>n.id));
+  const indeg=Object.fromEntries(nodes.map(n=>[n.id,0]));
+  const adj=Object.fromEntries(nodes.map(n=>[n.id,[]]));
+  edges.forEach(e=>{ if(idset.has(e.from)&&idset.has(e.to)){ adj[e.from].push(e.to); indeg[e.to]++; }});
+  const entry=nodes[0]?.id;
+  const depth={};
+  if(entry){
+    const q=[entry]; depth[entry]=0;
+    for(let qi=0; qi<q.length && qi<10000; qi++){
+      const id=q[qi];
+      (adj[id]||[]).forEach(to=>{ if(depth[to]===undefined || depth[to]>depth[id]+1){ depth[to]=depth[id]+1; q.push(to); }});
+    }
+  }
+  nodes.forEach((n,i)=>{ if(depth[n.id]===undefined) depth[n.id]=Math.floor(i/3); });
+  const levels={};
+  nodes.forEach(n=>{ (levels[depth[n.id]] ||= []).push(n); });
+  const pos={}; const nodeW=340,nodeH=170,gapX=70,gapY=90;
+  Object.keys(levels).map(Number).sort((a,b)=>a-b).forEach(l=>{
+    const arr=levels[l];
+    arr.forEach((n,i)=>{ pos[n.id]={x:40+i*(nodeW+gapX), y:40+l*(nodeH+gapY)}; });
+  });
+  const maxPer=Math.max(1,...Object.values(levels).map(a=>a.length));
+  const maxLevel=Math.max(0,...Object.keys(levels).map(Number));
+  return {pos,width:120+maxPer*(nodeW+gapX),height:120+(maxLevel+1)*(nodeH+gapY),nodeW,nodeH};
+}
+function graphPath(a,b,nodeW,nodeH,kind){
+  const x1=a.x+nodeW/2, y1=a.y+nodeH;
+  const x2=b.x+nodeW/2, y2=b.y;
+  if(kind==='loop' || b.y <= a.y){
+    const ox=Math.max(a.x,b.x)+nodeW+50;
+    return `M${a.x+nodeW},${a.y+nodeH/2} C${ox},${a.y+nodeH/2} ${ox},${b.y+nodeH/2} ${b.x+nodeW},${b.y+nodeH/2}`;
+  }
+  const mid=(y1+y2)/2;
+  return `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`;
+}
+function renderGraphView(el){
+  const fn=selectedFnName();
+  const g=(current.basic_blocks||{})[fn];
+  if(!fn||!g){ el.innerHTML=`<div class="empty-state"><h3>Graph View</h3><p class="small muted">No Ghidra BasicBlockModel graph exported for the selected function.</p></div>`; return; }
+  let nodes=g.nodes||[], edges=g.edges||[];
+  const q=(document.getElementById('graphSearch')?.value||'').trim().toLowerCase();
+  const layout=layoutBasicBlocks(nodes, edges);
+  const {pos,width,height,nodeW,nodeH}=layout;
+  const paths=edges.map((e,i)=>{const a=pos[e.from], b=pos[e.to]; if(!a||!b) return ''; const kind=edgeKind(e); const d=graphPath(a,b,nodeW,nodeH,kind); const lx=(a.x+b.x+nodeW)/2, ly=(a.y+b.y+nodeH)/2; return `<path class="cfg-edge ${kind}" d="${d}" marker-end="url(#arrow-${kind})"/><text x="${lx}" y="${ly}" class="cfg-edge-label ${kind}">${esc((e.type||kind).toString().slice(0,18))}</text>`;}).join('');
+  const htmlNodes=nodes.map((n,i)=>{const p=pos[n.id]; const instr=(n.instructions||[]).slice(0,7); const txt=instr.map(x=>`${x.address||''}  ${x.mnemonic||''} ${x.operands||''}`.trim()).join('\n'); const flags=nodeFlags(n,i,edges); const codeClass=n.code_class||((n.instructions||[])[0]||{}).code_class||'user_code'; const selected=graphState.selected===n.id?'selected':''; const hit=q && JSON.stringify(n).toLowerCase().includes(q); return `<div class="cfg-node ${flags} ${esc(codeClass)} ${selected}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH-18}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')"><h4 class="mono"><span>${sectionBadge(n.section||((n.instructions||[])[0]||{}).section)} ${esc(n.start)} → ${esc(n.end||'')}</span>${i===0?'<span class="tag action">entry</span>':''}${codeBadge(codeClass)}</h4><pre>${esc(txt || 'No instructions exported')}</pre><div class="small muted">${(n.instructions||[]).length} instructions ${instr.length<(n.instructions||[]).length?'· trimmed':''}</div></div>`;}).join('');
+  const miniScale=Math.min(0.20, 150/Math.max(width,1), 100/Math.max(height,1));
+  const mini=nodes.map(n=>{const p=pos[n.id];return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(8,nodeW*miniScale)}px;height:${Math.max(5,nodeH*miniScale)}px"></div>`;}).join('');
+  el.innerHTML=`<div class="graph-toolbar"><div><h3>IDA-style Basic Block Graph</h3><span class="muted small mono">${esc(fn)} | ${nodes.length} blocks, ${edges.length} edges</span></div><div class="graph-controls"><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
+  bindGraphPanZoom();
+}
+function applyGraphTransform(){ const st=document.getElementById('graphStage'); if(st) st.style.transform=`translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})`; }
+function graphZoom(f){ graphState.scale=Math.max(.25,Math.min(2.5,graphState.scale*f)); applyGraphTransform(); }
+function graphReset(){ graphState={...graphState,scale:1,x:24,y:24}; applyGraphTransform(); }
+function graphFit(){ const shell=document.querySelector('.graph-shell'); const stage=document.getElementById('graphStage'); if(!shell||!stage)return; const w=parseFloat(stage.style.width)||1000,h=parseFloat(stage.style.height)||700; const sc=Math.max(.25,Math.min(1.6,Math.min((shell.clientWidth-40)/w,(shell.clientHeight-40)/h))); graphState.scale=sc; graphState.x=20; graphState.y=20; applyGraphTransform(); }
+function selectGraphBlock(id, addr){ graphState.selected=id; if(addr){ const ins=findInstructionByAddress(addr); if(ins){ selectedFunction=ins.function||selectedFunction; selectedAddress=ins.address; inspect(ins); renderListing(current); } } renderWorkspaceTab(); }
+function bindGraphPanZoom(){
+  const vp=document.getElementById('graphViewport'); if(!vp) return;
+  vp.onmousedown=e=>{ if(e.target.closest('.cfg-node,button,input')) return; graphState.dragging=true; graphState.sx=e.clientX; graphState.sy=e.clientY; graphState.ox=graphState.x; graphState.oy=graphState.y; vp.classList.add('dragging'); };
+  window.onmousemove=e=>{ if(!graphState.dragging) return; graphState.x=graphState.ox+(e.clientX-graphState.sx); graphState.y=graphState.oy+(e.clientY-graphState.sy); applyGraphTransform(); };
+  window.onmouseup=()=>{ graphState.dragging=false; vp.classList.remove('dragging'); };
+  vp.onwheel=e=>{ e.preventDefault(); graphZoom(e.deltaY<0?1.1:.9); };
+}
+function renderHexNotice(el){
+  const rows=(current?.instructions||[]).filter(instructionVisible).slice(0,3000);
+  if(!rows.length){ el.innerHTML=`<div class="empty-state"><h3>Hex View</h3><p>No instruction bytes are available for the current filter.</p></div>`; return; }
+  el.innerHTML=`<div class="data-toolbar"><div><h3>Hex View</h3><span class="small muted">Ghidra instruction bytes, section-aware. Not a full raw file hex dump.</span></div></div><table class="data-table"><thead><tr><th>Section</th><th>Address</th><th>Hex</th><th>ASCII</th></tr></thead><tbody>${rows.map(r=>{const hx=String(r.bytes||''); const ascii=(hx.match(/../g)||[]).map(b=>{const n=parseInt(b,16);return n>=32&&n<127?String.fromCharCode(n):'.';}).join(''); return `<tr><td>${sectionBadge(r.section)}</td><td class="mono">${esc(r.address)}</td><td class="mono">${esc(hx.match(/../g)?.join(' ')||'')}</td><td class="mono">${esc(ascii)}</td></tr>`;}).join('')}</tbody></table>`;
+}
+
+
+function renderSectionsNav(data){
+  if(!sectionsNav) return;
+  const sections = data.sections || [];
+  if(sectionStats) sectionStats.textContent = sections.length ? `${sections.length}` : '';
+  const counts = {};
+  (data.instructions||[]).forEach(i=>{ const k=i.section||'unknown'; counts[k]=(counts[k]||0)+1; });
+  sectionsNav.innerHTML = sections.map(s=>{
+    const perms=[s.read?'R':'-',s.write?'W':'-',s.execute?'X':'-'].join('');
+    const sec=s.name||'unknown';
+    return `<div class="section-item" onclick="selectSection('${esc(sec)}')">${sectionBadge(sec)}<span><b class="mono">${esc(s.start||'')}</b><br><span class="section-meta">${esc(s.end||'')} · ${esc(s.size||0)} bytes · ${esc(perms)}</span></span><span class="section-meta">${esc(counts[sec]||0)} ins</span></div>`;
+  }).join('') || '<span class="muted small">No section metadata exported.</span>';
+}
+
+function renderFunctionNav(data){
+  const nav = document.getElementById('functionsNav');
+  if(!nav) return;
+  const qEl = document.getElementById('functionSearch');
+  const q = (qEl?.value||'').toLowerCase();
+  const details = data.function_details || {};
+  let funcs = data.functions || Object.keys(details).map(name=>({name, entry:details[name]?.start||details[name]?.entry||''}));
+  funcs = funcs.filter(f=>classAllowed(f.code_class||details[f.name]?.code_class||'unknown')).filter(f=>JSON.stringify(f).toLowerCase().includes(q)).slice(0,600);
+  nav.innerHTML = funcs.map(f=>{
+    const name = f.name || f.function || f;
+    const entry = f.entry || f.start || details[name]?.start || '';
+    const active = selectedFunction===name ? 'active' : '';
+    return `<div class="fn-item ${active}" onclick="openFunction('${esc(name)}','${esc(entry)}');switchToWorkspace();renderFunctionNav(current)"><span class="fn-icon">ƒ</span><span><b>${esc(name)}</b><br><span class="mono muted">${esc(entry)}</span><span class="meta-line">${sectionBadge(f.section||details[name]?.section||'')} ${codeBadge(f.code_class||details[name]?.code_class||'unknown')}</span></span></div>`;
+  }).join('') || '<span class="muted small">No functions match.</span>';
+}
+function renderAnalystMirror(data){
+  const el = document.getElementById('analystMirror');
+  if(!el) return;
+  const findings = data.findings || [];
+  const chains = data.behavior_chains || [];
+  const w = data.analyst_workflow || {};
+  const ordered = findings.slice().sort((a,b)=>{
+    const sev = {high:3, medium:2, low:1, info:0};
+    return (sev[b.severity]||0)-(sev[a.severity]||0) || (b.confidence||0)-(a.confidence||0);
+  }).slice(0,10);
+  el.innerHTML = `<div class="banner">
+    <h3>Unified Analyst Plan</h3>
+    ${w.priority?`<p><b>Primary focus:</b> ${esc(w.priority)}</p>`:''}
+    ${w.why?`<p><b>Reason:</b> ${esc(w.why)}</p>`:''}
+  </div>
+  <div class="grid2">
+    <div class="card"><b>Evidence model</b><p class="small muted">Direct evidence yüksek önceliklidir. Inferred evidence false positive azaltmak için caller/callee ve string eşleşmesiyle doğrulanmalıdır.</p></div>
+    <div class="card"><b>Chain context</b><p class="small muted">${esc(chains.length)} davranış zinciri bulundu. Zincirler tekil API bulgularından daha güçlü analiz sinyali üretir.</p></div>
+  </div>
+  <details open><summary>Ordered verification plan</summary>
+    ${ordered.map((f,i)=>{const g=f.analyst_guidance||{}; const bp=g.primary_breakpoint||(f.addresses||[])[0]||f.function_entry||''; return `<div class="analysis-step"><div class="num">${i+1}</div><div>
+      <b>${esc(f.behavior)}</b> <span class="tag ${esc(f.severity)}">${esc(f.severity)}</span> <span class="muted small">conf:${esc(f.confidence)}</span><br>
+      <span class="mono small">${esc(f.function)}</span> ${bp?`<button class="small" onclick="gotoAddress('${esc(bp)}');switchToWorkspace()">→ goto</button>`:''}
+      <p class="small"><b>Verify:</b> ${esc(g.what_to_verify||'API call site, strings, return values and caller/callee relation.')}</p>
+      <p class="small"><b>Why:</b> ${esc(g.why_important||f.summary||'')}</p>
+    </div></div>`}).join('') || '<p class="muted small">No findings to prioritize.</p>'}
+  </details>`;
+}
+
+function toggleLogPanel(){
+  const body = document.getElementById('logBody');
+  const btn = document.getElementById('logCollapseBtn');
+  if(!body) return;
+  body.classList.toggle('collapsed');
+  if(btn) btn.textContent = body.classList.contains('collapsed') ? '+' : '−';
+  if(!body.classList.contains('collapsed') && logBadgeEl){ logBadgeEl.classList.add('hide'); logBadgeEl.textContent='0'; }
+}
+function setLogText(lines){
+  const el = outputLogEl || document.getElementById('outputLog');
+  if(!el) return;
+  const maxLines = 500;
+  const arr = Array.isArray(lines) ? lines : String(lines||'').split('\n');
+  el.textContent = arr.slice(-maxLines).join('\n');
+  const body = document.getElementById('logBody');
+  requestAnimationFrame(()=>{ if(body && !body.classList.contains('collapsed')) body.scrollTop = body.scrollHeight; });
+  if(body && body.classList.contains('collapsed') && logBadgeEl){
+    const n = Number(logBadgeEl.textContent||0)+1;
+    logBadgeEl.textContent = String(n); logBadgeEl.classList.remove('hide');
+  }
+}
+function updateOutputLog(data){
+  const st = data.raw_stats || {};
+  setLogText([
+    `[+] Analysis completed`,
+    `[+] Functions discovered: ${st.function_count||0}`,
+    `[+] Instructions exported: ${st.instruction_count||0}`,
+    `[+] APIs discovered: ${st.api_count||0}`,
+    `[+] IOCs discovered: ${st.ioc_count||0}`,
+    `[+] Findings generated: ${st.finding_count||0}`
+  ]);
+}
+
+
 function renderSummary(data){
   const st = data.raw_stats||{};
   const es = data.executive_summary||{};
@@ -515,18 +1335,100 @@ function renderSummary(data){
 }
 
 function renderWorkflow(data){
+  // Legacy container may not exist in the new layout. Keep this function safe.
+  if(!workflowEl) return;
   const w = data.analyst_workflow||{};
   workflowEl.innerHTML = `<div class="banner">
     <b>${esc(w.priority||'No analysis plan available.')}</b>
     ${w.why ? `<p class="small">${esc(w.why)}</p>` : ''}
-    ${w.break_here_first ? `<p class="small"><b class="warn">First breakpoint:</b> <span class="mono">${esc(w.break_here_first)}</span> <button class="small" onclick="gotoAddress('${esc(w.break_here_first)}')">→</button></p>` : ''}
-    <div style="margin:4px 0">${(w.run_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
-    <div>${(w.dump_these||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
-    <div>${(w.expect_iocs||[]).map(x=>tag('expect: '+x,'action')).join('')}</div>
+    ${w.break_here_first ? `<p class="small"><b class="warn">First breakpoint:</b> <span class="mono">${esc(w.break_here_first)}</span> <button class="small" onclick="gotoAddress('${esc(w.break_here_first)}')">→ goto</button></p>`:''}
     ${list(w.next_steps||[])}
   </div>`;
 }
 
+function sevRank(s){ return ({critical:4,high:3,medium:2,low:1,info:0}[String(s||'').toLowerCase()]||0); }
+function riskLabel(findings){
+  if(findings.some(f=>['critical','high'].includes(String(f.severity||'').toLowerCase()))) return 'HIGH';
+  if(findings.some(f=>String(f.severity||'').toLowerCase()==='medium')) return 'MEDIUM';
+  return findings.length ? 'LOW' : 'CLEAN';
+}
+function renderExecutiveBrief(data){
+  if(!executiveBrief) return;
+  const s = data.sample || {};
+  const findings = data.findings || [];
+  const chains = data.behavior_chains || [];
+  const bps = data.breakpoint_candidates || [];
+  const summaries = data.function_summaries || [];
+  const topFindings = findings.slice().sort((a,b)=>sevRank(b.severity)-sevRank(a.severity) || (b.confidence||0)-(a.confidence||0)).slice(0,5);
+  const topFuncs = summaries.slice().sort((a,b)=>(b.score||0)-(a.score||0) || (b.confidence||0)-(a.confidence||0)).slice(0,8);
+  const topBp = bps.slice(0,8);
+  const risk = riskLabel(findings);
+  const riskCls = risk==='HIGH'?'risk-high':risk==='MEDIUM'?'risk-medium':'risk-low';
+  const caps = ['Persistence','Dynamic API Resolution','String / Config Decode','Anti Debug','Network Activity','Process Injection','File Activity','Registry Activity'];
+  const blob = JSON.stringify({findings,chains}).toLowerCase();
+  const capHit = c => c.toLowerCase().replace('/',' ').split(/\s+/).filter(Boolean).some(x=>blob.includes(x));
+  const live = (data.instructions||[]).filter(x=>x.resolved_api||x.resolved_target||x.behavior).slice(0,14);
+  const plan = topFindings.map((f,i)=>{
+    const g=f.analyst_guidance||{};
+    const bp=g.primary_breakpoint||(f.addresses||[])[0]||f.function_entry||'';
+    return `<div class="workflow-item">
+      <span class="num">${i+1}</span>
+      <div><h4>${esc(f.behavior||'Finding')}</h4><p class="small muted">${esc(g.what_to_verify||g.why_important||f.summary||'Verify call sites, parameters, strings and caller/callee relation.')}</p></div>
+      ${bp?`<button class="small" onclick="gotoAddress('${esc(bp)}');switchToWorkspace()">Open</button>`:'<span></span>'}
+    </div>`;
+  }).join('') || '<p class="muted small">Analiz planı üretmek için yeterli bulgu yok.</p>';
+  executiveBrief.innerHTML = `
+    <div class="overview-clean">
+      <div class="overview-card clean">
+        <h3>Sample Information</h3>
+        <div class="overview-kv">
+          <b>File</b><span title="${esc(s.filename||'')}">${esc(s.filename||'sample')}</span>
+          <b>MD5</b><span class="mono" title="${esc(s.md5||'')}">${esc(s.md5||'—')}</span>
+          <b>SHA256</b><span class="mono" title="${esc(s.sha256||'')}">${esc(s.sha256||'—')}</span>
+          <b>Type</b><span>${esc(s.executable_format||s.language||'PE')}</span>
+          <b>Arch</b><span>${esc(s.architecture||s.compiler||'x86/x64')}</span>
+          <b>Entry</b><span class="mono">${esc(s.entry_point||s.entry||'—')}</span>
+        </div>
+      </div>
+      <div class="overview-card clean">
+        <h3>Risk & Evidence</h3>
+        <div class="risk-box">
+          <div class="risk-title ${riskCls}">Overall Risk: ${risk}</div>
+          <p class="small muted">Direct/inferred kanıt ayrımı Findings ve Analyst Plan içinde doğrulanır. Bu ekran yalnızca hızlı karar özetidir.</p>
+          <div class="metric-row">
+            <div class="metric"><b>${esc(findings.length)}</b><span class="muted small">Findings</span></div>
+            <div class="metric"><b>${esc(chains.length)}</b><span class="muted small">Chains</span></div>
+            <div class="metric"><b>${esc(bps.length)}</b><span class="muted small">BPs</span></div>
+            <div class="metric"><b>${esc((data.ioc_function_map||data.iocs||[]).length||0)}</b><span class="muted small">IOCs</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="overview-card clean">
+        <h3>Capability Matrix</h3>
+        <div class="capability-clean">${caps.map(c=>`<div class="cap-item">${capHit(c)?'✓':'○'} ${esc(c)}</div>`).join('')}</div>
+      </div>
+    </div>
+    <div class="overview-bottom">
+      <div class="overview-card clean">
+        <h3>Analyst Workflow</h3>
+        <div class="workflow-list">${plan}</div>
+      </div>
+      <div class="overview-card clean">
+        <h3>Possible Breakpoints</h3>
+        ${topBp.map(bp=>`<div class="bp-list-row"><span class="mono">${esc(bp.address||'')}</span><span>${tag(bp.api||bp.reason||'API','api')}</span><span class="muted">${esc(bp.function||'')}</span><button class="small" onclick="gotoAddress('${esc(bp.address||'')}');switchToWorkspace()">→</button></div>`).join('') || '<p class="muted small">No breakpoint candidates.</p>'}
+      </div>
+      <div class="overview-card clean">
+        <h3>Suspicious Functions</h3>
+        <table class="compact-table"><thead><tr><th>Function</th><th>Behavior / Tags</th><th>Score</th><th></th></tr></thead><tbody>
+          ${topFuncs.map(fn=>`<tr><td class="mono">${esc(fn.name||'')}</td><td>${(fn.behavior_tags||fn.imports||[]).slice(0,3).map(x=>tag(x,fn.severity||'')).join(' ')}</td><td>${esc(fn.score||fn.confidence||'')}</td><td><button class="small" onclick="openFunction('${esc(fn.name||'')}','${esc(fn.entry||'')}');switchToWorkspace()">Open</button></td></tr>`).join('') || '<tr><td class="muted small">No suspicious function summaries.</td></tr>'}
+        </tbody></table>
+      </div>
+      <div class="overview-card clean live-trace">
+        <h3>Static Trace Preview</h3>
+        ${live.map(x=>`<div class="live-row"><span class="mono muted">${esc(x.address||'')}</span><span>${tag(x.resolved_api||x.resolved_target||x.mnemonic||'call','api')}</span><span>${esc(x.behavior||x.analyst_action||x.operands||'')}</span></div>`).join('') || '<p class="muted small">Runtime/live trace yok. Static suspicious call preview burada gösterilir.</p>'}
+      </div>
+    </div>`;
+}
 function renderFindings(data){
   findingsEl.innerHTML = (data.findings||[]).map(f=>{
     const g = f.analyst_guidance||{};
@@ -550,6 +1452,7 @@ function instructionVisible(ins){
   const q    = search.value.trim().toLowerCase();
   const mode = viewMode.value;
   const tags = ins.semantic_tags||[];
+  if(!classAllowed(ins.code_class)) return false;
   if(mode==='guided'){
     const isSuspicious = tags.includes('suspicious_behavior') || tags.includes('resolved_import_call');
     if(selectedFunction){
@@ -587,8 +1490,10 @@ function renderListing(data){
       onclick='rowClick(event,"${esc(ins.address)}")'
       oncontextmenu='rowContext(event,"${esc(ins.function||'')}","${esc(ins.address)}")'
       title="${esc(ins.function||'')}">
-      <span class="muted">${esc(ins.address)}</span>
-      <span class="muted">${esc((ins.bytes||'').slice(0,14))}</span>
+      <span>${sectionBadge(ins.section||ins.section_info?.name||'unknown')}</span>
+      <span class="muted mono">${esc(ins.address)}</span>
+      <span>${codeBadge(ins.code_class||'unknown')}</span>
+      <span class="muted mono">${esc((ins.bytes||'').slice(0,14))}</span>
       <span>${esc(ins.mnemonic)}</span>
       <span>${esc(ins.operands)} ${note?'<span class="muted">'+esc(note)+'</span>':''}</span>
     </div>`;
@@ -602,7 +1507,7 @@ function showContextMenu(fn, addr, x, y){
     <button onclick="openFunction('${esc(fn)}','${esc(addr||'')}');hideContextMenu()">Filter listing → ${esc(fn)}</button>
     <button onclick="clearFunctionFilter();hideContextMenu()">Clear filter / ESC</button>
     <button onclick="openFunctionPanel('${esc(fn)}',${Number(x)},${Number(y)});hideContextMenu()">Open Function Context popup</button>
-    <button onclick="openFunction('${esc(fn)}');renderPseudoForFunction('${esc(fn)}');showTab('pseudoTab',document.getElementById('tab-pseudo'));hideContextMenu()">Show Pseudo-code</button>
+    <button onclick="openFunction('${esc(fn)}');renderPseudoForFunction('${esc(fn)}');switchToWorkspace();hideContextMenu()">Show Pseudo-code</button>
     ${addr?`<button onclick="gotoAddress('${esc(addr)}');hideContextMenu()">→ Go to ${esc(addr)}</button>`:''}
     <button onclick="copyText('${esc(addr||fn)}');hideContextMenu()">Copy ${addr?'address':'name'}</button>
     <button onclick="copyText('${esc(fn)}');hideContextMenu()">Copy function name</button>`;
@@ -639,7 +1544,7 @@ function inspect(ins){
     <h3>Instruction Inspector</h3>
     <p><b>Function:</b> <span class="mono">${esc(ins.function)}</span>
        <button class="small" onclick="openFunctionPanel('${esc(ins.function)}')">Context</button>
-       <button class="small" onclick="renderPseudoForFunction('${esc(ins.function)}');showTab('pseudoTab',document.getElementById('tab-pseudo'))">Pseudo</button>
+       <button class="small" onclick="renderPseudoForFunction('${esc(ins.function)}');switchToWorkspace()">Pseudo</button>
     </p>
     <p><b>Address:</b> <span class="mono warn">${esc(ins.address)}</span></p>
     <p><b>API:</b> ${ins.resolved_api?tag(ins.resolved_api,'api'):(ins.resolved_target?tag(ins.resolved_target,'api'):'—')}</p>
@@ -666,7 +1571,12 @@ function openFunction(fn, addr=null){
   renderListing(current);
   const target = selectedAddress || (fnDetails(fn)||{}).start;
   if(target) setTimeout(()=>scrollToAddr(target), 60);
+  renderPseudoForFunction(fn);
+  renderFunctionNav(current);
+  renderSectionsNav(current);
+  renderWorkspaceTab();
 }
+
 function clearFunctionFilter(){
   selectedFunction = null;
   selectedAddress  = null;
@@ -683,17 +1593,17 @@ function renderGuide(data){
     const g = f.analyst_guidance||{};
     const bp0 = g.primary_breakpoint||(f.addresses||[])[0]||f.function_entry||'';
     return `<div class="guide ${esc(f.severity)}">
-      <h3>${esc(f.behavior)} <span class="tag ${esc(f.severity)}">${esc(f.severity)}</span></h3>
-      <p class="mono muted">${esc(f.function)} / entry:${esc(f.function_entry||'')} / conf:${esc(f.confidence)}</p>
-      <p><b>APIs matched:</b> ${(g.because_apis||f.evidence||[]).map(x=>tag(x,f.severity)).join('')}</p>
-      <p><b>Primary breakpoint:</b> <span class="mono warn">${esc(bp0)}</span>
-         ${bp0?`<button class="small" onclick="gotoAddress('${esc(bp0)}')">→ goto</button>`:''}
-      </p>
-      <p><b>Why important:</b> ${esc(g.why_important||f.summary)}</p>
-      <p><b>What to verify:</b> ${esc(g.what_to_verify||'')}</p>
-      <div style="margin:4px 0"><b>Frida watchers:</b> ${(g.frida_watchers||[]).map(x=>tag(x,'watch')).join('')||'<span class="muted">none</span>'}</div>
-      <div><b>Buffers to dump:</b> ${(g.buffers_to_dump||[]).map(x=>tag(x,'dump')).join('')}</div>
-      <div><b>Expected IOCs:</b> ${(g.expected_iocs||[]).map(x=>tag(x,'action')).join('')}</div>
+      <h3 class="guide-title">${esc(f.behavior)} <span class="tag ${esc(f.severity)}">${esc(f.severity)}</span></h3>
+      <p class="guide-meta mono muted">${esc(f.function)} / entry:${esc(f.function_entry||'')} / conf:${esc(f.confidence)}</p>
+      <div class="guide-row"><b>APIs matched</b> ${(g.because_apis||f.evidence||[]).map(x=>tag(x,f.severity)).join('') || '<span class="muted small">none</span>'}</div>
+      <div class="guide-row"><b>Primary breakpoint</b> <span class="mono warn">${esc(bp0||'—')}</span>
+         ${bp0?`<button class="small" onclick="gotoAddress('${esc(bp0)}')">→ goto</button>`:''}</div>
+      <div class="guide-row"><b>Why important</b> ${esc(g.why_important||f.summary||'')}</div>
+      <div class="guide-row"><b>What to verify</b> ${esc(g.what_to_verify||'')}</div>
+      <div class="guide-section-title">Runtime collection hints</div>
+      <div class="guide-row"><b>Frida watchers</b> ${(g.frida_watchers||[]).map(x=>tag(x,'watch')).join('')||'<span class="muted small">none</span>'}</div>
+      <div class="guide-row"><b>Buffers to dump</b> ${(g.buffers_to_dump||[]).map(x=>tag(x,'dump')).join('')||'<span class="muted small">none</span>'}</div>
+      <div class="guide-row"><b>Expected IOCs</b> ${(g.expected_iocs||[]).map(x=>tag(x,'action')).join('')||'<span class="muted small">none</span>'}</div>
       <details open><summary>Evidence detail (direct / inferred)</summary>${renderEvidenceBlock(f)}</details>
       <details><summary>Next actions</summary>${list(g.next_actions||[])}</details>
       <details><summary>x64dbg / IDA breakpoint commands</summary>
@@ -703,6 +1613,7 @@ function renderGuide(data){
     </div>`;
   }).join('')||'<p class="muted">No findings. Check APIs tab and function summaries.</p>';
 }
+
 
 function renderChains(data){
   chainsTab.innerHTML = (data.behavior_chains||[]).slice(0,25).map(ch=>`
@@ -955,7 +1866,7 @@ document.getElementById('popupPin').addEventListener('click',()=>{ popupPinned=!
 document.getElementById('popupPseudo').addEventListener('click',()=>{
   const fn = popupTitleText.textContent.replace('Function: ','');
   renderPseudoForFunction(fn);
-  showTab('pseudoTab',document.getElementById('tab-pseudo'));
+  switchToWorkspace();
   closeFunctionPanel();
 });
 
@@ -965,7 +1876,8 @@ document.getElementById('exportBtn').addEventListener('click',()=>{
 });
 
 // ── Search + viewMode ─────────────────────────────────────────────────────────
-search.addEventListener('input',()=>renderListing(current));
+search.addEventListener('input',()=>{renderListing(current); renderWorkspaceTab();});
+[filterUserCode,filterSystemApi,filterRuntime,filterUnknown].forEach(x=>x&&x.addEventListener('change',()=>{renderListing(current);renderFunctionNav(current||{});renderWorkspaceTab();}));
 viewMode.addEventListener('change',()=>renderListing(current));
 
 // ── Async analysis with job polling ──────────────────────────────────────────
@@ -1030,8 +1942,13 @@ document.getElementById('loadJson').addEventListener('click',async()=>{
   catch(e){ alert('Failed to parse JSON: '+e.message); }
 });
 
+document.getElementById('themeToggle')?.addEventListener('click', toggleTheme);
+applyTheme(localStorage.getItem('fridascope_theme') || 'light');
+initResizablePanes();
+initWorkspaceSplitter();
+document.getElementById('functionSearch')?.addEventListener('input',()=>renderFunctionNav(current||{}));
 // Initialize first tab
-showTab('guideTab', document.getElementById('tab-guide'));
+showTab('inspectorTab', document.getElementById('tab-insp'));
 </script>
 </body>
 </html>
