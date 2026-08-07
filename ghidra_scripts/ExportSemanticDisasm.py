@@ -496,6 +496,15 @@ def export_sample():
     m["min_address"] = addr(currentProgram.getMinAddress())
     m["max_address"] = addr(currentProgram.getMaxAddress())
     try:
+        eit = currentProgram.getSymbolTable().getExternalEntryPointIterator()
+        if eit.hasNext():
+            ep = eit.next()
+            m["entry_point"] = addr(ep)
+            f = currentProgram.getFunctionManager().getFunctionContaining(ep)
+            m["entry_function"] = safe(f.getName()) if f is not None else None
+    except Exception:
+        pass
+    try:
         p = currentProgram.getExecutablePath()
         if p and os.path.exists(p):
             m["sha256"] = sha256_file(p)

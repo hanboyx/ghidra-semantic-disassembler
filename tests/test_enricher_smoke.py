@@ -19,4 +19,6 @@ assert any(n["kind"] == "function" for n in graph["nodes"]), "expected at least 
 assert any(n["kind"] == "api" for n in graph["nodes"]), "expected at least one api node"
 assert any(e["kind"] == "call_api" and e["addresses"] for e in graph["edges"]), \
     "expected at least one call_api edge with a call-site address"
+assert "entry_node" in graph, "expected entry_node to be resolved"
+assert "exit_api_count" in graph["stats"] and "exit_reachable_count" in graph["stats"]
 print("ok")

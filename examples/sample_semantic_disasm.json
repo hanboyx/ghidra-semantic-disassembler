@@ -612,11 +612,11 @@
   "basic_blocks": {},
   "api_index": [
     {
-      "api": "GetProcAddress",
+      "api": "LoadLibraryA",
       "function_count": 1
     },
     {
-      "api": "LoadLibraryA",
+      "api": "GetProcAddress",
       "function_count": 1
     }
   ],
@@ -945,10 +945,15 @@
           "Dynamic API Resolution"
         ],
         "finding_count": 1,
+        "preview": [
+          "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }"
+        ],
         "out_degree": 2,
         "in_degree": 0,
         "is_root": true,
-        "is_leaf": false
+        "is_leaf": false,
+        "is_exit_api": false,
+        "reaches_exit": false
       },
       {
         "id": "GetProcAddress",
@@ -959,10 +964,13 @@
         "score": 0,
         "behavior_tags": [],
         "finding_count": 0,
+        "is_exit_api": false,
+        "preview": [],
         "out_degree": 0,
         "in_degree": 1,
         "is_root": false,
-        "is_leaf": true
+        "is_leaf": true,
+        "reaches_exit": false
       },
       {
         "id": "LoadLibraryA",
@@ -973,10 +981,13 @@
         "score": 0,
         "behavior_tags": [],
         "finding_count": 0,
+        "is_exit_api": false,
+        "preview": [],
         "out_degree": 0,
         "in_degree": 1,
         "is_root": false,
-        "is_leaf": true
+        "is_leaf": true,
+        "reaches_exit": false
       }
     ],
     "edges": [
@@ -987,7 +998,8 @@
         "call_count": 1,
         "addresses": [
           "0x00401028"
-        ]
+        ],
+        "leads_to_exit": false
       },
       {
         "from": "sub_401000",
@@ -996,15 +1008,19 @@
         "call_count": 1,
         "addresses": [
           "0x00401010"
-        ]
+        ],
+        "leads_to_exit": false
       }
     ],
+    "entry_node": "sub_401000",
     "stats": {
       "node_count": 3,
       "edge_count": 2,
       "function_node_count": 1,
       "api_node_count": 2,
-      "root_function_count": 1
+      "root_function_count": 1,
+      "exit_api_count": 0,
+      "exit_reachable_count": 0
     }
   },
   "breakpoint_candidates": [

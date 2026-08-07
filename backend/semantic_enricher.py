@@ -29,6 +29,17 @@ from api_knowledge_base import (
 SEVERITY_ORDER = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
 BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$")
 
+# APIs/runtime symbols that terminate the current process/thread or unwind out of it.
+# Used to flag "exit paths" in the interprocedural call graph -- edges/nodes on the
+# way to one of these are the natural place to look for "when does this stop running
+# and why" (kill-switch checks, anti-analysis bailouts, end-of-payload cleanup, etc).
+EXIT_APIS = {
+    "ExitProcess", "TerminateProcess", "ExitThread", "TerminateThread",
+    "RtlExitUserProcess", "RtlExitUserThread", "NtTerminateProcess", "NtTerminateThread",
+    "FatalExit", "FatalAppExitA", "FatalAppExitW", "abort", "exit", "_exit", "quick_exit",
+    "_Exit", "_cexit", "_c_exit", "_amsg_exit", "UnhandledExceptionFilter",
+}
+
 API_ALIASES = {
     "loadlibrarya": "LoadLibraryA", "loadlibraryw": "LoadLibraryW", "loadlibraryexa": "LoadLibraryExA", "loadlibraryexw": "LoadLibraryExW",
     "ldrloaddll": "LdrLoadDll", "getprocaddress": "GetProcAddress", "ldrgetprocedureaddress": "LdrGetProcedureAddress",
@@ -694,6 +705,58 @@ def build_call_graph(raw: Dict[str, Any]) -> Tuple[Dict[str, Set[str]], Dict[str
             callers[dstf].add(srcf)
     return callers, callees
 
+def _function_preview_lines(raw: Dict[str, Any], fname: str, fn: Dict[str, Any], max_lines: int = 4) -> List[str]:
+    """A short "what happens right after entering this function" peek, so an
+    analyst can judge relevance from the call graph without leaving it to open
+    the full disassembly. Prefers the real entry basic block (exact addresses,
+    matches what Ghidra shows); falls back to the first lines of the decompile
+    when no basic-block data was exported for this function.
+    """
+    graph = (raw.get("basic_blocks") or {}).get(fname)
+    entry = fn.get("entry")
+    if graph and graph.get("nodes"):
+        block = next((b for b in graph["nodes"] if b.get("start") == entry), graph["nodes"][0])
+        lines = []
+        for ins in (block.get("instructions") or [])[:max_lines]:
+            mnem = ins.get("mnemonic") or ""
+            ops = ins.get("operands") or ""
+            if mnem:
+                lines.append(f"{mnem} {ops}".strip())
+        if lines:
+            return lines
+    dec = (fn.get("decompiled") or "").strip()
+    if dec:
+        return [ln.strip() for ln in dec.splitlines() if ln.strip()][:max_lines]
+    return []
+
+
+def _resolve_entry_node_id(raw: Dict[str, Any], nodes: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """Best-effort match of the graph's true starting point (PE entry point / main),
+    so the UI can layer and open the graph the same way an analyst would start
+    reading in IDA: from entry outward, not from an arbitrary alphabetical node.
+    """
+    sample = raw.get("sample") or {}
+    for candidate in (sample.get("entry_function"), "entry", "_start", "WinMain", "wWinMain", "main"):
+        if candidate and candidate in nodes and nodes[candidate]["kind"] == "function":
+            return candidate
+    entry_point = sample.get("entry_point")
+    if entry_point:
+        for nid, n in nodes.items():
+            if n["kind"] == "function" and n.get("entry") == entry_point:
+                return nid
+    roots = sorted(
+        (n for n in nodes.values() if n["kind"] == "function" and n.get("is_root")),
+        key=lambda n: hex_int(n.get("entry")),
+    )
+    if roots:
+        return roots[0]["id"]
+    fn_nodes = sorted(
+        (n for n in nodes.values() if n["kind"] == "function"),
+        key=lambda n: hex_int(n.get("entry")),
+    )
+    return fn_nodes[0]["id"] if fn_nodes else None
+
+
 def build_interprocedural_graph(
     raw: Dict[str, Any],
     ctx: Dict[str, Dict[str, Any]],
@@ -739,6 +802,7 @@ def build_interprocedural_graph(
             "score": summ.get("score") if summ else 0,
             "behavior_tags": summ.get("behavior_tags") if summ else [],
             "finding_count": finding_count_by_fn.get(name, 0),
+            "preview": _function_preview_lines(raw, name, fn),
         }
         nodes[name] = node
         return node
@@ -750,6 +814,8 @@ def build_interprocedural_graph(
             "id": api, "kind": "api", "label": api,
             "code_class": "system_api", "severity": "info", "score": 0,
             "behavior_tags": [], "finding_count": 0,
+            "is_exit_api": api in EXIT_APIS,
+            "preview": [],
         }
         nodes[api] = node
         return node
@@ -796,6 +862,30 @@ def build_interprocedural_graph(
         node["in_degree"] = in_degree.get(nid, 0)
         node["is_root"] = node["kind"] == "function" and in_degree.get(nid, 0) == 0 and out_degree.get(nid, 0) > 0
         node["is_leaf"] = out_degree.get(nid, 0) == 0
+        node.setdefault("is_exit_api", False)
+
+    # Exit-path reachability: which nodes can reach a process/thread-terminating
+    # API, via a reverse BFS seeded at every EXIT_APIS node. Lets the UI answer
+    # "why does this branch exist" for kill-switch / anti-analysis bail-outs and
+    # end-of-payload cleanup without the analyst tracing it by hand.
+    reverse_adj: Dict[str, List[str]] = defaultdict(list)
+    for e in edge_list:
+        reverse_adj[e["to"]].append(e["from"])
+    reaches_exit: Set[str] = set()
+    queue = [nid for nid, n in nodes.items() if n.get("is_exit_api")]
+    qi = 0
+    while qi < len(queue):
+        nid = queue[qi]; qi += 1
+        for pred in reverse_adj.get(nid, []):
+            if pred not in reaches_exit:
+                reaches_exit.add(pred)
+                queue.append(pred)
+    for nid, node in nodes.items():
+        node["reaches_exit"] = nid in reaches_exit
+    for e in edge_list:
+        e["leads_to_exit"] = bool(nodes.get(e["to"], {}).get("is_exit_api") or nodes.get(e["to"], {}).get("reaches_exit"))
+
+    entry_node = _resolve_entry_node_id(raw, nodes)
 
     node_list = sorted(
         nodes.values(),
@@ -804,12 +894,15 @@ def build_interprocedural_graph(
     return {
         "nodes": node_list,
         "edges": edge_list,
+        "entry_node": entry_node,
         "stats": {
             "node_count": len(node_list),
             "edge_count": len(edge_list),
             "function_node_count": sum(1 for n in node_list if n["kind"] == "function"),
             "api_node_count": sum(1 for n in node_list if n["kind"] == "api"),
             "root_function_count": sum(1 for n in node_list if n.get("is_root")),
+            "exit_api_count": sum(1 for n in node_list if n.get("is_exit_api")),
+            "exit_reachable_count": sum(1 for n in node_list if n.get("reaches_exit")),
         },
     }
 
