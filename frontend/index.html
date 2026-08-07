@@ -1,0 +1,1037 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ghidra Semantic Disassembler</title>
+  <style>
+    :root {
+      --bg:#0b1020; --panel:#11182b; --muted:#9aa7c7; --text:#dbe5ff;
+      --line:#263553; --hi:#ffd166; --red:#ff6b6b; --blue:#57a6ff;
+      --green:#7ee787; --purple:#c084fc; --card:#17223a;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:ui-sans-serif,system-ui,Segoe UI,Arial; background:var(--bg); color:var(--text); }
+    header { height:48px; display:flex; align-items:center; justify-content:space-between; padding:0 14px; border-bottom:1px solid var(--line); background:#0d1425; }
+    h1 { font-size:17px; margin:0; letter-spacing:.3px; color:#c9d8ff; }
+    h2,h3 { margin:6px 0 8px; font-size:14px; } p { line-height:1.35; margin:4px 0; }
+    main { display:grid; grid-template-columns:320px 1fr 380px; height:calc(100vh - 48px); }
+    aside, section { overflow:auto; border-right:1px solid var(--line); }
+    .panel { padding:10px; }
+    .small { font-size:12px; } .muted { color:var(--muted); }
+    .mono { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; }
+    input,select,button,textarea { background:#17223a; color:var(--text); border:1px solid #31415f; border-radius:5px; padding:6px 8px; font-size:12px; }
+    button { cursor:pointer; transition:border-color .15s; }
+    button:hover { border-color:#6b85b8; }
+    hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
+    .card { background:var(--card); border:1px solid #30405f; border-radius:7px; padding:9px; margin:6px 0; }
+    .finding { background:var(--card); border:1px solid #30405f; border-left:4px solid #6b7280; border-radius:7px; padding:9px; margin:6px 0; cursor:pointer; }
+    .finding:hover { border-color:#52658d; }
+    .finding.high,.guide.high { border-left-color:var(--red); }
+    .finding.medium,.guide.medium { border-left-color:var(--hi); }
+    .finding.low,.guide.low { border-left-color:var(--green); }
+    .finding.info,.guide.info { border-left-color:#8b95a7; }
+    .guide { background:var(--card); border:1px solid #30405f; border-left:4px solid #6b7280; border-radius:7px; padding:9px; margin:6px 0; }
+    .tag { display:inline-block; padding:2px 6px; border-radius:11px; background:#263a61; color:#dbe5ff; margin:2px; font-size:11px; }
+    .tag.high{background:#5a1f2a}.tag.medium{background:#5a4a1f}.tag.low{background:#1d4f36}
+    .tag.action{background:#2c3d63}.tag.watch{background:#3a2a5c}.tag.dump{background:#593b22}
+    .tag.api{background:#23456b}.tag.internal{background:#2a3348}.tag.finding{background:#5a4a1f}
+    .tag.ioc-high{background:#5a1f2a}.tag.ioc-med{background:#5a4a1f}.tag.ioc-low{background:#2a3348}
+    /* Progress */
+    .progressBox { margin:8px 0; background:#0e1628; border:1px solid #30405f; border-radius:7px; padding:8px; display:none; }
+    .progressTrack { width:100%; height:10px; border-radius:999px; background:#090f1e; overflow:hidden; border:1px solid #263553; }
+    .progressFill { height:100%; width:0%; background:linear-gradient(90deg,#57a6ff,#7ee787); transition:width .4s ease; }
+    .progressText { margin-top:5px; font-size:11px; color:var(--muted); display:flex; justify-content:space-between; }
+    /* Listing */
+    .listing { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; }
+    .row { display:grid; grid-template-columns:116px 90px 68px 1fr; gap:6px; padding:6px 8px; border-bottom:1px solid #18233a; white-space:pre; cursor:pointer; }
+    .row:hover { background:#16213a; }
+    .row.resolved_import_call { border-left:3px solid var(--hi); }
+    .row.suspicious_behavior { background:#371a27; }
+    .row.control_flow_branch { color:#9ecbff; }
+    .row.function_entry { border-left:3px solid var(--green); }
+    .row.current_function { background:#121f36; }
+    .row.selected_address { outline:2px solid var(--hi); }
+    .row.context_focus { outline:2px dashed var(--purple); }
+    /* Tabs */
+    .tabs { position:sticky; top:0; background:#0d1425; z-index:5; padding:4px 0 6px; border-bottom:1px solid var(--line); }
+    .tabs button { margin:2px 2px 2px 0; padding:5px 7px; font-size:11px; }
+    .tabs button.active-tab { background:#1a2a4a; border-color:#57a6ff; color:#57a6ff; }
+    .tab { padding:8px 2px; }
+    .hide { display:none; }
+    .toolbar { position:sticky; top:0; z-index:2; background:#0b1020; padding-bottom:6px; border-bottom:1px solid #1f2a44; }
+    .banner { border:1px solid #5b6f99; background:#101a31; border-radius:7px; padding:9px; margin:6px 0; }
+    .danger { color:#ffb4b4; } .ok { color:#b6f3c8; } .warn { color:#ffe29a; }
+    pre { white-space:pre-wrap; word-break:break-word; background:#0a1020; padding:6px 8px; border-radius:5px; font-size:11px; }
+    details { background:#0e1628; border:1px solid #23314d; border-radius:7px; padding:7px; margin:6px 0; }
+    summary { cursor:pointer; font-weight:700; font-size:12px; }
+    .step { display:flex; gap:7px; align-items:flex-start; margin:5px 0; }
+    .num { min-width:20px; height:20px; border-radius:50%; background:#263a61; display:inline-flex; align-items:center; justify-content:center; font-size:11px; flex-shrink:0; }
+    .param { border-left:3px solid #31415f; padding:4px 6px; margin:3px 0; background:#0b1324; font-size:11px; }
+    /* Grid layouts */
+    .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+    .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+    .kpi { background:#0f1828; border:1px solid #30405f; border-radius:7px; padding:8px; text-align:center; }
+    .kpi b { font-size:20px; display:block; }
+    /* Function popup */
+    .function-popup { position:fixed; right:400px; top:70px; width:540px; max-height:80vh; overflow:auto; z-index:1000; background:#101a31; border:1px solid #52658d; box-shadow:0 18px 42px rgba(0,0,0,.6); border-radius:9px; display:none; resize:both; }
+    .function-popup.open { display:block; }
+    .popup-title { position:sticky; top:0; display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:#17223a; border-bottom:1px solid var(--line); cursor:move; }
+    .popup-title b { font-size:13px; }
+    .popup-actions button { padding:4px 7px; margin-left:4px; font-size:11px; }
+    .popup-body { padding:10px; }
+    /* Context menu */
+    .context-menu { position:fixed; display:none; z-index:1100; min-width:220px; background:#11182b; border:1px solid #52658d; border-radius:7px; box-shadow:0 12px 28px rgba(0,0,0,.5); padding:4px; }
+    .context-menu.open { display:block; }
+    .context-menu button { display:block; width:100%; text-align:left; border:0; background:transparent; padding:7px 9px; font-size:12px; }
+    .context-menu button:hover { background:#1d2a45; }
+    /* Pseudo-code panel */
+    .pseudo-code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; background:#090f1e; border:1px solid #23314d; border-radius:6px; padding:10px; white-space:pre-wrap; word-break:break-word; color:#b6d4ff; max-height:500px; overflow:auto; }
+    .pseudo-code .kw { color:#c084fc; }
+    .pseudo-code .api-call { color:#ffd166; }
+    .pseudo-code .addr { color:#7ee787; font-size:10px; }
+    /* Export panel */
+    .export-btn { display:block; width:100%; margin:4px 0; text-align:left; padding:7px 9px; }
+    /* IOC confidence badges */
+    .ioc-high { border-left:3px solid var(--red); }
+    .ioc-med { border-left:3px solid var(--hi); }
+    .ioc-low { border-left:3px solid var(--green); }
+    /* Shortcut hints */
+    .shortcut-bar { font-size:11px; color:var(--muted); padding:4px 0; }
+    .shortcut-bar kbd { background:#17223a; border:1px solid #31415f; border-radius:3px; padding:1px 4px; font-size:10px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>🔍 Ghidra Semantic Disassembler <span style="font-size:12px;color:#7a8ab0;font-weight:400">v1.0-beta</span></h1>
+  <span class="small muted">Fonksiyon → API → breakpoint → Frida watcher → buffer/IOC</span>
+  <button id="exportBtn" style="font-size:11px;padding:4px 8px" title="Export analysis">⬇ Export</button>
+</header>
+<main>
+  <!-- LEFT PANEL -->
+  <aside class="panel">
+    <h3>Analyze PE Sample</h3>
+    <form id="form">
+      <input type="file" id="file" name="file" required style="width:100%;margin-bottom:4px" />
+      <div class="grid2" style="margin-bottom:4px">
+        <button type="submit" id="analyzeBtn">▶ Analyze</button>
+        <button type="button" id="cancelBtn" disabled>✕ Cancel</button>
+      </div>
+      <div id="progressBox" class="progressBox">
+        <div class="progressTrack"><div id="progressFill" class="progressFill"></div></div>
+        <div class="progressText"><span id="progressMsg">Idle</span><b id="progressPct">0%</b></div>
+      </div>
+    </form>
+    <details style="margin-top:4px">
+      <summary>Load existing JSON</summary>
+      <input type="file" id="jsonFile" accept="application/json,.json" style="width:100%;margin:4px 0" />
+      <button id="loadJson">Load JSON</button>
+    </details>
+    <hr />
+    <div id="sampleBox" class="small muted">Sample yüklenmedi.</div>
+    <hr />
+    <h3>⚡ Analyst Priority Plan</h3>
+    <div id="workflow"></div>
+    <hr />
+    <h3>Findings</h3>
+    <div id="findings"></div>
+  </aside>
+
+  <!-- CENTER: LISTING -->
+  <section>
+    <div class="panel toolbar">
+      <h3>Semantic Listing</h3>
+      <div id="stats" class="small muted"></div>
+      <div class="grid2" style="margin:4px 0">
+        <input id="search" placeholder="Address / API / string / function…" />
+        <select id="viewMode">
+          <option value="guided">Guided (suspicious+API first)</option>
+          <option value="suspicious">Suspicious/API only</option>
+          <option value="function">Selected function only</option>
+          <option value="all">All instructions</option>
+        </select>
+      </div>
+      <div class="shortcut-bar">
+        <kbd>Ctrl+E</kbd> entry point &nbsp;
+        <kbd>Ctrl+G</kbd> go to address in search &nbsp;
+        <kbd>Shift+Click</kbd> filter to function &nbsp;
+        <kbd>ESC</kbd> clear filter &nbsp;
+        Right-click → function context
+      </div>
+      <div id="filterStatus" class="small muted" style="margin-top:3px"></div>
+    </div>
+    <div id="listing" class="listing"></div>
+  </section>
+
+  <!-- RIGHT PANEL -->
+  <aside class="panel">
+    <h3>Dashboard</h3>
+    <div id="dashboard" class="grid3" style="margin-bottom:8px"></div>
+    <div class="tabs">
+      <button id="tab-guide" onclick="showTab('guideTab',this)">Guide</button>
+      <button id="tab-chains" onclick="showTab('chainsTab',this)">Chains</button>
+      <button id="tab-bp" onclick="showTab('bpTab',this)">Breakpoints</button>
+      <button id="tab-fns" onclick="showTab('functionsTab',this)">Functions</button>
+      <button id="tab-apis" onclick="showTab('apiTab',this)">APIs</button>
+      <button id="tab-ioc" onclick="showTab('iocTab',this)">IOCs</button>
+      <button id="tab-pseudo" onclick="showTab('pseudoTab',this)">Pseudo</button>
+      <button id="tab-export" onclick="showTab('exportTab',this)">Export</button>
+      <button id="tab-insp" onclick="showTab('inspectorTab',this)">Inspector</button>
+    </div>
+    <div id="guideTab" class="tab"></div>
+    <div id="chainsTab" class="tab hide"></div>
+    <div id="bpTab" class="tab hide"></div>
+    <div id="functionsTab" class="tab hide"></div>
+    <div id="apiTab" class="tab hide"></div>
+    <div id="iocTab" class="tab hide"></div>
+    <div id="pseudoTab" class="tab hide"><div id="pseudoContent"><p class="muted small">Select a function to view pseudo-code / decompiler output.</p></div></div>
+    <div id="exportTab" class="tab hide">
+      <h3>Export Analysis</h3>
+      <p class="small muted">Export findings, breakpoints and IOCs for use in other tools.</p>
+      <button class="export-btn" onclick="exportIDA()">📋 Export IDA Breakpoints (.idc script)</button>
+      <button class="export-btn" onclick="exportX64dbg()">📋 Export x64dbg Breakpoints (.txt script)</button>
+      <button class="export-btn" onclick="exportFrida()">🔌 Export Frida Watcher List (.json)</button>
+      <button class="export-btn" onclick="exportIOCs()">🔎 Export IOCs (.json)</button>
+      <button class="export-btn" onclick="exportFull()">💾 Export Full Enriched JSON</button>
+      <hr />
+      <h3>FridaScope Integration</h3>
+      <button class="export-btn" onclick="exportFridaScope()">🔗 Export FridaScope Session (.json)</button>
+      <p class="small muted">Schema: fridascope.semantic_disasm.v6 – includes findings, chains, breakpoints and IOC function map.</p>
+    </div>
+    <div id="inspectorTab" class="tab hide"><div id="inspector" class="small muted">Select an instruction.</div></div>
+  </aside>
+</main>
+
+<!-- Function context popup (draggable) -->
+<div id="functionPopup" class="function-popup">
+  <div id="popupTitle" class="popup-title">
+    <b id="popupTitleText">Function Context</b>
+    <span class="popup-actions">
+      <button id="popupPseudo" title="Show pseudo-code">Pseudo</button>
+      <button id="popupPin">Pin</button>
+      <button id="popupClose">✕</button>
+    </span>
+  </div>
+  <div id="popupBody" class="popup-body"></div>
+</div>
+
+<!-- Right-click context menu -->
+<div id="ctxMenu" class="context-menu"></div>
+
+<script>
+// ── DOM references ────────────────────────────────────────────────────────────
+const form          = document.getElementById('form');
+const analyzeBtn    = document.getElementById('analyzeBtn');
+const cancelBtn     = document.getElementById('cancelBtn');
+const progressBox   = document.getElementById('progressBox');
+const progressFill  = document.getElementById('progressFill');
+const progressMsg   = document.getElementById('progressMsg');
+const progressPct   = document.getElementById('progressPct');
+const findingsEl    = document.getElementById('findings');
+const listingEl     = document.getElementById('listing');
+const inspectorEl   = document.getElementById('inspector');
+const statsEl       = document.getElementById('stats');
+const sampleBox     = document.getElementById('sampleBox');
+const dashboard     = document.getElementById('dashboard');
+const workflowEl    = document.getElementById('workflow');
+const filterStatus  = document.getElementById('filterStatus');
+const functionPopup = document.getElementById('functionPopup');
+const popupBody     = document.getElementById('popupBody');
+const popupTitleText= document.getElementById('popupTitleText');
+const ctxMenu       = document.getElementById('ctxMenu');
+const search        = document.getElementById('search');
+const viewMode      = document.getElementById('viewMode');
+
+let popupPinned     = false;
+let current         = null;
+let selectedFunction= null;
+let selectedAddress = null;
+let cancelRequested = false;
+let currentJobId    = null;
+let activeTab       = 'guideTab';
+
+// ── Utilities ─────────────────────────────────────────────────────────────────
+function esc(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function clsFor(ins){ return (ins.semantic_tags||[]).join(' '); }
+function tag(x,cls=''){return `<span class="tag ${esc(cls)}">${esc(x)}</span>`;}
+function list(items){return `<ul style="margin:4px 0;padding-left:18px">${(items||[]).map(x=>`<li class="small">${esc(x)}</li>`).join('')}</ul>`;}
+function copyText(t){navigator.clipboard?.writeText(t);}
+function normalizeAddr(v){ v=String(v||'').trim(); if(!v)return''; v=v.split(/\s+/)[0].replace(/[,;]$/,''); if(/^0x/i.test(v))return'0x'+v.slice(2).toLowerCase(); if(/^[0-9a-fA-F]+$/.test(v))return'0x'+v.toLowerCase(); return v; }
+function hexInt(v){ try{return parseInt(String(v||'0'),16)||0;}catch{return 0;} }
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+function showTab(id, btn){
+  document.querySelectorAll('.tab').forEach(x=>x.classList.add('hide'));
+  document.getElementById(id).classList.remove('hide');
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active-tab'));
+  if(btn) btn.classList.add('active-tab');
+  activeTab = id;
+}
+
+// ── Progress ──────────────────────────────────────────────────────────────────
+function setProgress(pct, msg){
+  const p = Math.max(0, Math.min(100, Number(pct)||0));
+  progressBox.style.display = 'block';
+  progressFill.style.width  = p + '%';
+  progressPct.textContent   = Math.round(p) + '%';
+  progressMsg.textContent   = msg || '';
+}
+function hideProgressSoon(){ setTimeout(()=>{ progressBox.style.display='none'; }, 1600); }
+
+// ── Navigation helpers ────────────────────────────────────────────────────────
+function findInstructionByAddress(addr){
+  const n = normalizeAddr(addr);
+  return (current?.instructions||[]).find(x=>normalizeAddr(x.address)===n) || null;
+}
+
+function scrollToAddr(addr){
+  const el = document.getElementById('addr-' + addr);
+  if(el){ el.scrollIntoView({behavior:'smooth',block:'center'}); el.classList.add('selected_address'); setTimeout(()=>el.classList.remove('selected_address'),2000); }
+}
+
+function gotoAddress(addr){
+  if(!current) return;
+  const ins = findInstructionByAddress(addr);
+  if(!ins){ alert('Address not found: ' + addr); return; }
+  selectedFunction = ins.function || selectedFunction;
+  selectedAddress  = ins.address;
+  // If currently in guided/suspicious mode, switch to function so the row is visible
+  if(viewMode.value === 'guided' || viewMode.value === 'suspicious') viewMode.value = 'function';
+  renderListing(current);
+  setTimeout(()=>scrollToAddr(ins.address), 80);
+  inspect(ins);
+}
+
+function getEntryAddress(){
+  return current?.sample?.entry_point || current?.sample?.entry
+      || (current?.functions||[])[0]?.entry
+      || (current?.instructions||[])[0]?.address || '';
+}
+
+// ── Data entry point ──────────────────────────────────────────────────────────
+function setData(data){
+  current = data;
+  selectedFunction = (data.analyst_workflow||{}).top_function || null;
+  viewMode.value   = 'guided';
+  renderAll();
+}
+
+// ── Render helpers ────────────────────────────────────────────────────────────
+function renderParams(params){
+  return (params||[]).map(p=>`<div class="param"><b>${esc(p.name)}</b>: ${esc(p.meaning)}<br><span class="muted">Track: ${esc(p.track)}</span></div>`).join('')
+    || '<span class="muted small">No parameter guidance.</span>';
+}
+function renderReturn(ret){
+  if(!ret||!Object.keys(ret).length) return '<span class="muted small">No return value guidance.</span>';
+  return `<div class="param"><b>${esc(ret.name)}</b>: ${esc(ret.meaning)}<br><span class="muted">Track: ${esc(ret.track)}</span></div>`;
+}
+
+function renderEvidenceBlock(f){
+  const em = f.evidence_model || {};
+  const de = em.direct_evidence || f.direct_evidence || {};
+  const ie = em.inferred_evidence || f.inferred_evidence || {};
+  const pe = em.persistence_evidence || null;
+  const directCalls = de.api_calls || [];
+  const mentions    = de.api_mentions || [];
+  const strings     = de.strings || [];
+  const callee      = ie.from_callees || [];
+  const caller      = ie.from_callers || [];
+  const strength    = em.evidence_strength || 'unknown';
+  const strengthColor = strength==='direct'?'ok':strength==='inferred'?'warn':'muted';
+  return `<div class="small">
+    <p><b>Evidence strength:</b> <span class="${strengthColor}">${esc(strength)}</span></p>
+    <p><b>Confidence reason:</b> ${esc(em.confidence_reason || f.confidence_reason || '')}</p>
+    <details open><summary>Direct evidence (call sites)</summary>
+      ${directCalls.length
+        ? directCalls.map(x=>`<div><span class="mono warn">${esc(x.address||'')}</span> ${tag(x.api,'api')} <span class="muted">${esc(x.operands||'')}</span> <button class="small" onclick="gotoAddress('${esc(x.address||'')}')">→</button></div>`).join('')
+        : '<div class="muted">No instruction-level direct API call site found.</div>'}
+      ${mentions.length ? `<details><summary>Function-level API mentions (weaker)</summary>${mentions.map(x=>`<div>${tag(x.api,'api')} <span class="muted">${esc(x.source||'')} ${esc(x.address||'')}</span></div>`).join('')}</details>` : ''}
+      ${strings.length ? `<b>Matching strings</b>${strings.map(x=>`<div class="mono warn">${esc(x.address||'')}</div><div class="small">${esc(x.value||'')}</div>`).join('')}` : ''}
+    </details>
+    <details><summary>Inferred / related evidence (callers/callees)</summary>
+      ${(!callee.length && !caller.length) ? '<div class="muted">No caller/callee inferred evidence.</div>' : ''}
+      ${callee.map(r=>`<div><b>Callee:</b> <span class="tag internal" style="cursor:pointer" onclick="openFunction('${esc(r.callee)}')">${esc(r.callee)}</span><br>${(r.apis||[]).map(a=>tag(a,'api')).join(' ')} ${(r.api_call_sites||[]).map(x=>`<span class="mono warn small">${esc(x.address||'')}</span>`).join(' ')}</div>`).join('')}
+      ${caller.map(r=>`<div><b>Caller:</b> <span class="tag internal" style="cursor:pointer" onclick="openFunction('${esc(r.caller)}')">${esc(r.caller)}</span><br>${(r.apis||[]).map(a=>tag(a,'api')).join(' ')}</div>`).join('')}
+    </details>
+    ${pe ? `<details open><summary>Persistence-specific evidence</summary>
+      <p>${esc(pe.assessment||'')}</p>
+      <b>Registry write sites:</b>
+      ${(pe.registry_write_sites||[]).length
+        ? pe.registry_write_sites.map(x=>`<div><span class="mono warn">${esc(x.address||'')}</span> ${tag(x.api,'api')} ${x.breakpoint?`<button class="small" onclick="gotoAddress('${esc(x.address||'')}')">→ goto</button>`:''}</div>`).join('')
+        : '<div class="muted">No precise RegSetValueEx/NtSetValueKey call site found.</div>'}
+      <b>Run/RunOnce strings:</b>
+      ${(pe.run_key_strings||[]).length
+        ? pe.run_key_strings.map(x=>`<div class="mono warn small">${esc(x.address||'')} ${esc(x.value||x)}</div>`).join('')
+        : '<div class="muted">No precise Run/RunOnce string location found.</div>'}
+    </details>` : ''}
+  </div>`;
+}
+
+// ── Full render pipeline ──────────────────────────────────────────────────────
+function renderAll(){
+  if(!current) return;
+  renderSummary(current);
+  renderWorkflow(current);
+  renderFindings(current);
+  renderListing(current);
+  renderRight(current);
+}
+
+function fnDetails(fn){ return (current?.function_details||{})[fn]||null; }
+
+function apiCallTable(calls){
+  if(!calls||!calls.length) return '<span class="muted small">No direct API call sites resolved by Ghidra.</span>';
+  return `<div class="small">${calls.slice(0,20).map(c=>`<div>
+    <span class="mono warn">${esc(c.address||'')}</span> ${tag(c.api||'','api')}
+    <span class="muted">${esc(c.operands||'')}</span>
+    <button class="small" onclick="gotoAddress('${esc(c.address||'')}')">→</button>
+  </div>`).join('')}</div>`;
+}
+
+function buildFunctionContextHtml(fn){
+  const d = fnDetails(fn);
+  if(!d) return `<div class="small"><b>Function:</b> <span class="mono">${esc(fn)}</span><br><span class="muted">No function detail available.</span></div>`;
+  const related = (d.related_findings||[]).map(f=>`<div class="card small">
+    ${tag(f.behavior,'finding')} <span class="tag ${esc(f.severity)}">${esc(f.severity)}</span> conf ${esc(f.confidence)} ${tag(f.evidence_strength||'unknown','action')}<br>
+    <b>Why:</b> ${esc(f.why||'')}<br>
+    <b>Confidence reason:</b> <span class="muted">${esc(f.confidence_reason||'')}</span>
+  </div>`).join('') || '<span class="muted small">No findings for this function.</span>';
+  return `<div>
+    <div class="banner">
+      <h3 style="margin:0">📍 ${esc(d.name)}</h3>
+      <div class="small muted mono">range: ${esc(d.start||'')} → ${esc(d.end||'')} &nbsp; instructions: ${esc(d.instruction_count||0)}</div>
+    </div>
+    <div class="grid2">
+      <div class="card"><b>Direct API calls</b><br>${(d.direct_api_names||[]).map(x=>tag(x,'api')).join(' ')||'<span class="muted small">None resolved</span>'}</div>
+      <div class="card"><b>Internal callees</b><br>${(d.internal_callees||[]).map(x=>`<span class="tag internal" style="cursor:pointer" onclick="openFunction('${esc(x)}')">${esc(x)}</span>`).join(' ')||'<span class="muted small">None</span>'}</div>
+    </div>
+    <div class="card"><b>Callers</b><br>${(d.callers||[]).slice(0,14).map(x=>`<span class="tag internal" style="cursor:pointer" onclick="openFunction('${esc(x)}')">${esc(x)}</span>`).join(' ')||'<span class="muted small">None</span>'}</div>
+    <details open><summary>Direct API call sites / breakpoint targets</summary>${apiCallTable(d.direct_api_calls)}</details>
+    <details><summary>Function-level API mentions (no precise site)</summary>${(d.direct_api_mentions||[]).map(m=>`<div class="small">${tag(m.api,'api')} <span class="muted">${esc(m.source)} ${esc(m.address||'')}</span></div>`).join('')||'<span class="muted small">None</span>'}</details>
+    <details><summary>Strings in this function (${(d.direct_strings||[]).length})</summary>${(d.direct_strings||[]).slice(0,40).map(x=>`<div class="small"><span class="mono warn">${esc(x.address||'')}</span> ${esc(x.value||x)}</div>`).join('')||'<span class="muted small">None</span>'}</details>
+    <details open><summary>Related findings &amp; evidence model</summary>${related}</details>
+  </div>`;
+}
+
+function openFunctionPanel(fn, x=null, y=null){
+  if(!current||!fn) return;
+  popupTitleText.textContent = 'Function: ' + fn;
+  popupBody.innerHTML = buildFunctionContextHtml(fn);
+  functionPopup.classList.add('open');
+  if(typeof x==='number'&&typeof y==='number'){
+    const maxX = Math.max(10,window.innerWidth-functionPopup.offsetWidth-10);
+    const maxY = Math.max(60,window.innerHeight-Math.min(functionPopup.offsetHeight,600)-10);
+    functionPopup.style.left = Math.min(Math.max(10,x),maxX)+'px';
+    functionPopup.style.top  = Math.min(Math.max(58,y),maxY)+'px';
+    functionPopup.style.right = 'auto';
+  }
+}
+function closeFunctionPanel(){ functionPopup.classList.remove('open'); }
+
+// Pseudo-code panel for selected function
+function renderPseudoForFunction(fn){
+  if(!current||!fn){ document.getElementById('pseudoContent').innerHTML='<p class="muted small">No function selected.</p>'; return; }
+  const summaries = current.function_summaries || [];
+  const fnSum = summaries.find(x=>x.name===fn);
+  const details = fnDetails(fn) || {};
+  let html = `<div class="small" style="margin-bottom:6px"><b>${esc(fn)}</b> <span class="muted mono">${esc(details.entry||'')}</span></div>`;
+  if(fnSum?.decompiled){
+    html += `<div class="pseudo-code">${highlightPseudo(fnSum.decompiled)}</div>`;
+  } else if(details.direct_api_calls && details.direct_api_calls.length){
+    // Synthetic pseudo-code from API call sequence
+    const calls = details.direct_api_calls.slice(0,30);
+    let pseudo = `// Synthetic pseudo-code for ${fn}\n// (No decompiler output - reconstructed from instruction-level API calls)\n\nvoid ${fn.replace(/[^A-Za-z0-9_]/g,'_')}() {\n`;
+    calls.forEach(c=>{
+      const api = c.api || '???';
+      const addr = c.address ? `/* ${c.address} */` : '';
+      pseudo += `  ${addr}\n  ${api}(/* see parameter tracking in Inspector */);  // ${actionForApi(api)}\n\n`;
+    });
+    pseudo += '}';
+    html += `<div class="pseudo-code">${highlightPseudo(pseudo)}</div>`;
+    html += `<p class="small muted" style="margin-top:6px">⚠ Synthetic pseudo-code from API call sites only. For full decompiler output, use Ghidra's decompiler window.</p>`;
+  } else {
+    html += `<div class="pseudo-code muted">// No decompiler output available for this function.\n// Check:\n//   1. Ghidra DecompileOptions in export script\n//   2. Function has analysed correctly\n//   3. ExportSemanticDisasm.py includes decompiled field</div>`;
+  }
+  // API quick reference
+  if(details.direct_api_names && details.direct_api_names.length){
+    html += `<details style="margin-top:8px"><summary class="small">API call summary (${details.direct_api_names.length} APIs)</summary>
+      ${details.direct_api_calls.slice(0,20).map(c=>`<div class="small card" style="margin:3px 0">
+        <span class="mono warn">${esc(c.address||'')}</span> ${tag(c.api,'api')}<br>
+        <span class="muted">${esc(actionForApi(c.api)||'')}</span>
+      </div>`).join('')}
+    </details>`;
+  }
+  document.getElementById('pseudoContent').innerHTML = html;
+}
+
+function highlightPseudo(code){
+  const keywords = ['void','int','char','DWORD','HANDLE','BOOL','if','else','while','for','return','NULL','TRUE','FALSE','LPCSTR','LPSTR','LPVOID','SIZE_T','HMODULE','HINTERNET'];
+  let h = esc(code);
+  keywords.forEach(kw=>{
+    h = h.replace(new RegExp(`\\b${kw}\\b`,'g'),`<span class="kw">${kw}</span>`);
+  });
+  // Highlight known API calls
+  h = h.replace(/\b([A-Z][a-zA-Z]+(?:A|W|Ex)?)\s*\(/g,(m,name)=>{
+    if(isKnownApi(name)) return `<span class="api-call">${name}</span>(`;
+    return m;
+  });
+  // Highlight hex addresses in comments
+  h = h.replace(/\/\*\s*(0x[0-9a-fA-F]+)\s*\*\//g,`/* <span class="addr">$1</span> */`);
+  return h;
+}
+
+const KNOWN_APIS = new Set([
+  'LoadLibraryA','LoadLibraryW','GetProcAddress','VirtualAlloc','VirtualAllocEx','VirtualProtect',
+  'OpenProcess','WriteProcessMemory','CreateRemoteThread','NtCreateThreadEx','QueueUserAPC',
+  'CreateProcessA','CreateProcessW','NtUnmapViewOfSection','SetThreadContext','ResumeThread',
+  'CryptDecrypt','BCryptDecrypt','RegSetValueExA','RegSetValueExW','InternetOpenA','InternetConnectA',
+  'HttpOpenRequestA','HttpSendRequestA','WinHttpOpen','WinHttpConnect','WinHttpSendRequest',
+  'connect','send','recv','WSASend','WSARecv','getaddrinfo','IsDebuggerPresent',
+  'CheckRemoteDebuggerPresent','NtQueryInformationProcess','CreateFileA','CreateFileW',
+  'ReadFile','WriteFile','GetAsyncKeyState','BitBlt','GetDIBits'
+]);
+function isKnownApi(name){ return KNOWN_APIS.has(name); }
+
+// Lookup action string for API (from breakpoint candidates)
+function actionForApi(api){
+  if(!current||!api) return '';
+  const bp = (current.breakpoint_candidates||[]).find(x=>x.api===api);
+  return bp?.analyst_action || '';
+}
+
+function renderSummary(data){
+  const st = data.raw_stats||{};
+  const es = data.executive_summary||{};
+  statsEl.textContent = `fn=${st.function_count||0} ins=${st.instruction_count||0} findings=${st.finding_count||0} chains=${st.behavior_chain_count||0} bp=${st.breakpoint_candidate_count||0} ioc=${st.ioc_count||0}`;
+  const s = data.sample||{};
+  sampleBox.innerHTML = `<b>${esc(s.filename||'sample')}</b><br><span class="mono">${esc(s.sha256||'sha256 not available')}</span><br><span class="muted">${esc(s.language||'')} ${esc(s.executable_format||'')}</span>`;
+  dashboard.innerHTML = `
+    <div class="kpi"><b class="${es.high_count?'danger':''}">${esc(st.finding_count||0)}</b><span class="muted small">Findings</span></div>
+    <div class="kpi"><b class="${es.high_count?'danger':''}">${esc(es.high_count||0)}</b><span class="muted small">High</span></div>
+    <div class="kpi"><b>${esc(es.medium_count||0)}</b><span class="muted small">Medium</span></div>
+    <div class="kpi"><b>${esc(st.behavior_chain_count||0)}</b><span class="muted small">Chains</span></div>
+    <div class="kpi"><b>${esc(st.breakpoint_candidate_count||0)}</b><span class="muted small">Breakpoints</span></div>
+    <div class="kpi"><b>${esc(st.ioc_count||0)}</b><span class="muted small">IOC</span></div>`;
+}
+
+function renderWorkflow(data){
+  const w = data.analyst_workflow||{};
+  workflowEl.innerHTML = `<div class="banner">
+    <b>${esc(w.priority||'No analysis plan available.')}</b>
+    ${w.why ? `<p class="small">${esc(w.why)}</p>` : ''}
+    ${w.break_here_first ? `<p class="small"><b class="warn">First breakpoint:</b> <span class="mono">${esc(w.break_here_first)}</span> <button class="small" onclick="gotoAddress('${esc(w.break_here_first)}')">→</button></p>` : ''}
+    <div style="margin:4px 0">${(w.run_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+    <div>${(w.dump_these||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
+    <div>${(w.expect_iocs||[]).map(x=>tag('expect: '+x,'action')).join('')}</div>
+    ${list(w.next_steps||[])}
+  </div>`;
+}
+
+function renderFindings(data){
+  findingsEl.innerHTML = (data.findings||[]).map(f=>{
+    const g = f.analyst_guidance||{};
+    const addr0 = (f.addresses||[])[0]||f.function_entry||'';
+    return `<div class="finding ${esc(f.severity)}"
+      onclick="openFunction('${esc(f.function)}','${esc(addr0)}')"
+      oncontextmenu="event.preventDefault();showContextMenu('${esc(f.function)}','${esc(addr0)}',event.clientX,event.clientY)">
+      <b>[${esc(f.severity).toUpperCase()}] ${esc(f.behavior)}</b><br>
+      <span class="muted mono">${esc(f.function)} conf:${esc(f.confidence)}</span><br>
+      <p class="small"><b>Function:</b> <span class="mono">${esc(g.look_at_function||f.function)}</span>${g.primary_breakpoint?` <button class="small" onclick="event.stopPropagation();gotoAddress('${esc(g.primary_breakpoint)}')">bp ${esc(g.primary_breakpoint)}</button>`:''}</p>
+      <p class="small"><b>Why:</b> ${esc(g.why_important||f.summary)}</p>
+      <div style="margin:3px 0">${(f.evidence||[]).slice(0,10).map(x=>tag(x,f.severity)).join('')}</div>
+      <div>${(g.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+      <details><summary>Evidence detail</summary>${renderEvidenceBlock(f)}</details>
+    </div>`;
+  }).join('')||'<p class="muted small">No findings. Check API tab and function summaries; import resolution may be incomplete.</p>';
+}
+
+// ── Listing ───────────────────────────────────────────────────────────────────
+function instructionVisible(ins){
+  const q    = search.value.trim().toLowerCase();
+  const mode = viewMode.value;
+  const tags = ins.semantic_tags||[];
+  if(mode==='guided'){
+    const isSuspicious = tags.includes('suspicious_behavior') || tags.includes('resolved_import_call');
+    if(selectedFunction){
+      if(ins.function!==selectedFunction && !isSuspicious) return false;
+    } else {
+      if(!isSuspicious) return false;
+    }
+  }
+  if(mode==='suspicious'){
+    if(!tags.includes('suspicious_behavior')&&!tags.includes('resolved_import_call')) return false;
+  }
+  if(mode==='function' && selectedFunction && ins.function!==selectedFunction) return false;
+  if(q){ const blob=JSON.stringify(ins).toLowerCase(); if(!blob.includes(q)) return false; }
+  return true;
+}
+
+function renderListing(data){
+  if(filterStatus){
+    filterStatus.innerHTML = selectedFunction
+      ? `Active function filter: <span class="mono warn">${esc(selectedFunction)}</span> <button onclick="clearFunctionFilter()" style="padding:2px 5px;margin-left:5px">Clear / ESC</button>`
+      : '';
+  }
+  if(!data) return;
+  const rows = (data.instructions||[]).filter(instructionVisible).slice(0,10000);
+  listingEl.innerHTML = rows.map(ins=>{
+    const fnCls   = selectedFunction&&ins.function===selectedFunction ? 'current_function' : '';
+    const addrCls = selectedAddress&&ins.address===selectedAddress    ? 'selected_address' : '';
+    const note = [
+      ins.resolved_api ? ins.resolved_api : (ins.resolved_target ? ins.resolved_target : ''),
+      ins.behavior   ? '// '+ins.behavior : '',
+      ins.analyst_action ? '// '+ins.analyst_action : '',
+    ].filter(Boolean).join(' ');
+    return `<div class="row ${clsFor(ins)} ${fnCls} ${addrCls}" id="addr-${esc(ins.address)}"
+      data-fn="${esc(ins.function||'')}"
+      onclick='rowClick(event,"${esc(ins.address)}")'
+      oncontextmenu='rowContext(event,"${esc(ins.function||'')}","${esc(ins.address)}")'
+      title="${esc(ins.function||'')}">
+      <span class="muted">${esc(ins.address)}</span>
+      <span class="muted">${esc((ins.bytes||'').slice(0,14))}</span>
+      <span>${esc(ins.mnemonic)}</span>
+      <span>${esc(ins.operands)} ${note?'<span class="muted">'+esc(note)+'</span>':''}</span>
+    </div>`;
+  }).join('')||'<div class="panel muted small">No instructions match the current filter.</div>';
+}
+
+// ── Context menu ──────────────────────────────────────────────────────────────
+function showContextMenu(fn, addr, x, y){
+  if(!fn) return;
+  ctxMenu.innerHTML = `
+    <button onclick="openFunction('${esc(fn)}','${esc(addr||'')}');hideContextMenu()">Filter listing → ${esc(fn)}</button>
+    <button onclick="clearFunctionFilter();hideContextMenu()">Clear filter / ESC</button>
+    <button onclick="openFunctionPanel('${esc(fn)}',${Number(x)},${Number(y)});hideContextMenu()">Open Function Context popup</button>
+    <button onclick="openFunction('${esc(fn)}');renderPseudoForFunction('${esc(fn)}');showTab('pseudoTab',document.getElementById('tab-pseudo'));hideContextMenu()">Show Pseudo-code</button>
+    ${addr?`<button onclick="gotoAddress('${esc(addr)}');hideContextMenu()">→ Go to ${esc(addr)}</button>`:''}
+    <button onclick="copyText('${esc(addr||fn)}');hideContextMenu()">Copy ${addr?'address':'name'}</button>
+    <button onclick="copyText('${esc(fn)}');hideContextMenu()">Copy function name</button>`;
+  ctxMenu.style.left = Math.min(x,window.innerWidth-240)+'px';
+  ctxMenu.style.top  = Math.min(y,window.innerHeight-220)+'px';
+  ctxMenu.classList.add('open');
+}
+function hideContextMenu(){ ctxMenu.classList.remove('open'); }
+
+// ── Row interactions ──────────────────────────────────────────────────────────
+function rowClick(ev, addr){
+  if(ev.shiftKey){
+    const ins = (current?.instructions||[]).find(x=>x.address===addr);
+    if(ins&&ins.function) openFunction(ins.function, addr);
+    return;
+  }
+  const ins = (current?.instructions||[]).find(x=>x.address===addr);
+  if(ins) inspect(ins);
+}
+function rowContext(ev, fn, addr){
+  ev.preventDefault();
+  selectedFunction = fn||selectedFunction;
+  selectedAddress  = addr||selectedAddress;
+  showContextMenu(fn, addr, ev.clientX, ev.clientY);
+}
+
+function inspect(ins){
+  selectedFunction = ins.function||selectedFunction;
+  selectedAddress  = ins.address||selectedAddress;
+  renderListing(current);
+  const paramHtml = renderParams(ins.parameter_tracking);
+  const retHtml   = renderReturn(ins.return_tracking);
+  inspectorEl.innerHTML = `
+    <h3>Instruction Inspector</h3>
+    <p><b>Function:</b> <span class="mono">${esc(ins.function)}</span>
+       <button class="small" onclick="openFunctionPanel('${esc(ins.function)}')">Context</button>
+       <button class="small" onclick="renderPseudoForFunction('${esc(ins.function)}');showTab('pseudoTab',document.getElementById('tab-pseudo'))">Pseudo</button>
+    </p>
+    <p><b>Address:</b> <span class="mono warn">${esc(ins.address)}</span></p>
+    <p><b>API:</b> ${ins.resolved_api?tag(ins.resolved_api,'api'):(ins.resolved_target?tag(ins.resolved_target,'api'):'—')}</p>
+    <p><b>Behavior:</b> ${esc(ins.behavior||'—')}</p>
+    <p><b>API purpose:</b> ${esc(ins.api_purpose||'—')}</p>
+    <p><b>Analyst question:</b> ${esc(ins.analyst_question||'—')}</p>
+    <p><b>Action:</b> <span class="ok">${esc(ins.analyst_action||'—')}</span></p>
+    <p><b>Why important:</b> ${esc(ins.why_important||'—')}</p>
+    <div style="margin:4px 0">${(ins.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+    <div>${(ins.buffers_to_dump||ins.dump_targets||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
+    <div>${(ins.expected_iocs||[]).map(x=>tag('expect: '+x,'action')).join('')}</div>
+    <details open><summary>Parameter / return value tracking</summary>
+      <b>Parameters</b>${paramHtml}<b>Return value</b>${retHtml}
+    </details>
+    <details><summary>Raw instruction JSON</summary><pre>${esc(JSON.stringify(ins,null,2))}</pre></details>`;
+  showTab('inspectorTab', document.getElementById('tab-insp'));
+}
+
+function openFunction(fn, addr=null){
+  if(!fn) return;
+  selectedFunction = fn;
+  selectedAddress  = addr || (fnDetails(fn)||{}).entry || null;
+  viewMode.value   = 'function';
+  renderListing(current);
+  const target = selectedAddress || (fnDetails(fn)||{}).start;
+  if(target) setTimeout(()=>scrollToAddr(target), 60);
+}
+function clearFunctionFilter(){
+  selectedFunction = null;
+  selectedAddress  = null;
+  if(viewMode.value==='function') viewMode.value='guided';
+  hideContextMenu();
+  renderListing(current);
+}
+
+// ── Right panel tabs ──────────────────────────────────────────────────────────
+function renderRight(data){ renderGuide(data); renderChains(data); renderBreakpoints(data); renderFunctions(data); renderApis(data); renderIocs(data); }
+
+function renderGuide(data){
+  guideTab.innerHTML = (data.findings||[]).slice(0,15).map(f=>{
+    const g = f.analyst_guidance||{};
+    const bp0 = g.primary_breakpoint||(f.addresses||[])[0]||f.function_entry||'';
+    return `<div class="guide ${esc(f.severity)}">
+      <h3>${esc(f.behavior)} <span class="tag ${esc(f.severity)}">${esc(f.severity)}</span></h3>
+      <p class="mono muted">${esc(f.function)} / entry:${esc(f.function_entry||'')} / conf:${esc(f.confidence)}</p>
+      <p><b>APIs matched:</b> ${(g.because_apis||f.evidence||[]).map(x=>tag(x,f.severity)).join('')}</p>
+      <p><b>Primary breakpoint:</b> <span class="mono warn">${esc(bp0)}</span>
+         ${bp0?`<button class="small" onclick="gotoAddress('${esc(bp0)}')">→ goto</button>`:''}
+      </p>
+      <p><b>Why important:</b> ${esc(g.why_important||f.summary)}</p>
+      <p><b>What to verify:</b> ${esc(g.what_to_verify||'')}</p>
+      <div style="margin:4px 0"><b>Frida watchers:</b> ${(g.frida_watchers||[]).map(x=>tag(x,'watch')).join('')||'<span class="muted">none</span>'}</div>
+      <div><b>Buffers to dump:</b> ${(g.buffers_to_dump||[]).map(x=>tag(x,'dump')).join('')}</div>
+      <div><b>Expected IOCs:</b> ${(g.expected_iocs||[]).map(x=>tag(x,'action')).join('')}</div>
+      <details open><summary>Evidence detail (direct / inferred)</summary>${renderEvidenceBlock(f)}</details>
+      <details><summary>Next actions</summary>${list(g.next_actions||[])}</details>
+      <details><summary>x64dbg / IDA breakpoint commands</summary>
+        <b>x64dbg:</b><pre>${esc((g.x64dbg_breakpoints||[]).join('\n'))}</pre>
+        <b>IDA:</b><pre>${esc((g.ida_breakpoints||[]).join('\n'))}</pre>
+      </details>
+    </div>`;
+  }).join('')||'<p class="muted">No findings. Check APIs tab and function summaries.</p>';
+}
+
+function renderChains(data){
+  chainsTab.innerHTML = (data.behavior_chains||[]).slice(0,25).map(ch=>`
+    <div class="card">
+      <h3>${esc(ch.behavior)} <span class="tag ${esc(ch.severity)}">${esc(ch.severity)}</span></h3>
+      <p class="mono muted">${esc(ch.function)} / ${esc(ch.function_entry||'')} / conf:${esc(ch.confidence)}</p>
+      <div class="banner" style="margin:6px 0">
+        <b>Hypothesis:</b><br><span class="small">${esc(ch.chain_hypothesis||ch.chain_summary||'')}</span>
+      </div>
+      <p><b>API sequence:</b> ${(ch.api_sequence||[]).map(x=>tag(x,ch.severity)).join(' → ')}</p>
+      <details open><summary>Analyst steps (ordered)</summary>
+        <div style="margin:4px 0">${(ch.analyst_steps||ch.recommended_route||[]).map(s=>`<div class="step"><div class="num">→</div><div class="small">${esc(s)}</div></div>`).join('')}</div>
+      </details>
+      <details><summary>API step detail (params / return / breakpoints)</summary>
+        ${(ch.steps||[]).map(s=>`<div class="card" style="margin:4px 0">
+          <div class="step">
+            <span class="num">${esc(s.step)}</span>
+            <div>
+              <span class="mono">${esc(s.address||'')}</span> ${tag(s.api||s.role||'call',ch.severity)}
+              ${s.breakpoint?`<button class="small" onclick="gotoAddress('${esc(s.address||'')}')">→</button>`:''}
+              <br><span class="small ok">${esc(s.action||'')}</span>
+              <br><span class="small muted">${esc(s.analyst_question||s.purpose||'')}</span>
+              <details><summary class="small">Params / Return</summary>
+                <b>Params</b>${renderParams(s.parameter_tracking)}
+                <b>Return</b>${renderReturn(s.return_tracking)}
+              </details>
+            </div>
+          </div>
+        </div>`).join('')}
+      </details>
+      <div style="margin:4px 0">${(ch.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+      <div>${(ch.expected_evidence?.buffers_to_dump||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
+    </div>`).join('')||'<p class="muted">No behavior chains.</p>';
+}
+
+function renderBreakpoints(data){
+  bpTab.innerHTML = `<p class="small muted" style="margin:0 0 6px">Click row or use "→" to navigate. Right-click for more.</p>` +
+  (data.breakpoint_candidates||[]).map(bp=>`
+    <div class="finding ${esc(bp.severity)}"
+      onclick="openFunction('${esc(bp.function)}','${esc(bp.address)}')"
+      oncontextmenu="event.preventDefault();showContextMenu('${esc(bp.function)}','${esc(bp.address)}',event.clientX,event.clientY)">
+      <b>${tag(bp.api,'api')}</b> <span class="mono warn">${esc(bp.address)}</span>
+      <button class="small" onclick="event.stopPropagation();gotoAddress('${esc(bp.address)}')">→</button><br>
+      <span class="muted small">${esc(bp.function)} / ${esc(bp.reason)}</span>
+      <p class="small"><b>Question:</b> ${esc(bp.analyst_question||bp.api_purpose||'')}</p>
+      <p class="small ok"><b>Action:</b> ${esc(bp.analyst_action||'')}</p>
+      <details><summary class="small">Track params / return</summary>
+        <b>Params</b>${renderParams(bp.parameter_tracking)}<b>Return</b>${renderReturn(bp.return_tracking)}
+      </details>
+      <div style="margin:3px 0">
+        <span class="mono small muted">x64dbg: ${esc(bp.x64dbg)}</span>
+      </div>
+      <div>${(bp.frida_watchers||[]).map(x=>tag(x,'watch')).join('')} ${(bp.dump_targets||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
+    </div>`).join('')||'<p class="muted">No breakpoint candidates.</p>';
+}
+
+function renderFunctions(data){
+  functionsTab.innerHTML = (data.function_summaries||[]).slice(0,200).map(fn=>{
+    const d = (data.function_details||{})[fn.name]||{};
+    return `<div class="finding ${esc(fn.severity)}"
+      onclick="openFunction('${esc(fn.name)}','${esc(fn.entry||'')}')"
+      oncontextmenu="event.preventDefault();showContextMenu('${esc(fn.name)}','${esc(fn.entry||'')}',event.clientX,event.clientY)">
+      <b>${esc(fn.name)}</b><br>
+      <span class="muted mono">${esc(fn.entry||'')} / ${esc(fn.severity)} / conf:${esc(fn.confidence)} / score:${esc(fn.score)}</span><br>
+      ${(fn.behavior_tags||[]).map(x=>tag(x,fn.severity)).join('')}
+      <p class="small"><b>Direct APIs:</b> ${(d.direct_api_names||fn.imports||[]).slice(0,14).map(x=>tag(x,'api')).join('')||'<span class="muted">None resolved</span>'}</p>
+      <p class="small">${esc(fn.summary)}</p>
+      <div>${(fn.analyst_focus?.watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+    </div>`;
+  }).join('')||'<p class="muted">No function summaries.</p>';
+}
+
+function renderApis(data){
+  apiTab.innerHTML = `<p class="small muted">Resolved API calls (most frequent first)</p>` +
+  (data.api_index||[]).map(a=>`<div class="card small">
+    ${tag(a.api,'api')} &nbsp; <span class="muted">seen in ${esc(a.function_count)} function(s)</span>
+  </div>`).join('')||'<p class="muted">No resolved APIs.</p>';
+}
+
+function renderIocs(data){
+  const mapped = data.ioc_function_map||[];
+  if(mapped.length){
+    iocTab.innerHTML = `<p class="small muted">IOC → Function mapping with confidence and analysis hints</p>` +
+    mapped.map(x=>{
+      const confCls = x.confidence==='high'?'ioc-high':x.confidence==='medium'?'ioc-med':'ioc-low';
+      return `<div class="card ${confCls}" style="margin:5px 0">
+        <b class="${x.confidence==='high'?'danger':x.confidence==='medium'?'warn':'ok'}">${esc((x.type||'ioc').toUpperCase())}</b>
+        <span class="mono" style="margin-left:6px">${esc(x.value)}</span>
+        <span class="tag ${x.confidence==='high'?'ioc-high':x.confidence==='medium'?'ioc-med':'ioc-low'}">${esc(x.confidence||'?')}</span>
+        <br><span class="muted small">Function: <span class="tag internal" style="cursor:pointer" onclick="openFunction('${esc(x.function||'')}')">
+          ${esc(x.function||'unknown')}</span>${x.address?' / '+esc(x.address):''}</span>
+        <p class="small">${esc(x.analysis_hint||'')}</p>
+        <div>${(x.nearby_network_apis||[]).map(a=>tag(a,'api')).join('')} ${(x.nearby_crypto_apis||[]).map(a=>tag(a,'api')).join('')}</div>
+        ${x.suggested_watcher?`<div>${tag(x.suggested_watcher,'watch')}</div>`:''}
+      </div>`;
+    }).join('');
+    return;
+  }
+  const i = data.iocs||{}; const parts=[];
+  for(const k of ['urls','domains','ips']) for(const x of (i[k]||[])) parts.push(`<div class="card"><b>${esc(k.slice(0,-1).toUpperCase())}:</b> <span class="mono">${esc(x.value)}</span><br><span class="muted small">${esc(x.source)}</span></div>`);
+  iocTab.innerHTML = parts.join('')||'<p class="muted">No IOCs found. Run crypto/network watchers to capture runtime IOCs.</p>';
+}
+
+// ── Export functions ──────────────────────────────────────────────────────────
+function downloadText(filename, text){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text],{type:'text/plain'}));
+  a.download = filename; a.click();
+}
+function downloadJson(filename, obj){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));
+  a.download = filename; a.click();
+}
+
+function exportIDA(){
+  if(!current){ alert('Load analysis first.'); return; }
+  const bps = current.breakpoint_candidates||[];
+  const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  // IDA Pro .idc script - addresses must be decimal for AddBptEx
+  let idc = `// IDA Pro breakpoints - ${sample}\n`;
+  idc += `// Generated by Ghidra Semantic Disassembler\n`;
+  idc += `// Usage: File → Script file → select this .idc\n`;
+  idc += `#include <idc.idc>\nstatic main()\n{\n`;
+  bps.forEach((bp, i)=>{
+    const addr = bp.address; // keep hex string as-is; IDA idc accepts 0x prefix
+    const num = String(i+1).padStart(2,'0');
+    idc += `  AddBptEx(${addr}, 1, BPT_SOFT);  // ${num} ${bp.api} | ${bp.reason} | ${bp.function}\n`;
+  });
+  idc += `  Message("Loaded ${bps.length} breakpoints from Ghidra Semantic Disassembler\\n");\n`;
+  idc += '}\n';
+  downloadText(`${sample}_breakpoints.idc`, idc);
+}
+
+function exportX64dbg(){
+  if(!current){ alert('Load analysis first.'); return; }
+  const bps = current.breakpoint_candidates||[];
+  const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  // Format: x64dbg script (.txt) - paste into x64dbg Script window or run via Script → Run Script
+  // Each line: optional comment then bp command, exactly like the file sent by user
+  let txt = `// x64dbg breakpoint script - ${sample}\n`;
+  txt += `// Generated by Ghidra Semantic Disassembler\n`;
+  txt += `// Usage: x64dbg → Script → Open Script → Run\n\n`;
+  bps.forEach((bp, i)=>{
+    const num  = String(i+1).padStart(2,'0');
+    // Strip leading 0x for x64dbg bp command (x64dbg accepts both but bare hex is standard)
+    const addr = String(bp.address||'').replace(/^0x/i,'');
+    txt += `// ${num} 0x${addr} ${bp.api} | ${bp.reason} | ${bp.function} | ${bp.severity}\n`;
+    txt += `bp ${addr}\n\n`;
+  });
+  downloadText(`${sample}_x64dbg_bp.txt`, txt);
+}
+
+function exportFrida(){
+  if(!current){ alert('Load analysis first.'); return; }
+  const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  const watchers = new Set();
+  (current.breakpoint_candidates||[]).forEach(bp=>(bp.frida_watchers||[]).forEach(w=>watchers.add(w)));
+  (current.findings||[]).forEach(f=>(f.analyst_guidance?.frida_watchers||[]).forEach(w=>watchers.add(w)));
+  downloadJson(`${sample}_frida_watchers.json`, { sample, watchers: [...watchers], breakpoints: (current.breakpoint_candidates||[]).map(bp=>({ address:bp.address, api:bp.api, watchers:bp.frida_watchers, dump:bp.dump_targets })) });
+}
+
+function exportIOCs(){
+  if(!current){ alert('Load analysis first.'); return; }
+  const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  downloadJson(`${sample}_iocs.json`, { sample, iocs: current.iocs, ioc_function_map: current.ioc_function_map });
+}
+
+function exportFull(){
+  if(!current){ alert('Load analysis first.'); return; }
+  const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  downloadJson(`${sample}_semantic_disasm.json`, current);
+}
+
+function exportFridaScope(){
+  if(!current){ alert('Load analysis first.'); return; }
+  const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  const session = {
+    schema_version: current.schema_version,
+    engine: current.engine,
+    sample: current.sample,
+    analyst_workflow: current.analyst_workflow,
+    executive_summary: current.executive_summary,
+    findings: current.findings,
+    behavior_chains: current.behavior_chains,
+    breakpoint_candidates: current.breakpoint_candidates,
+    iocs: current.iocs,
+    ioc_function_map: current.ioc_function_map,
+    api_index: current.api_index,
+  };
+  downloadJson(`${sample}_fridascope_session.json`, session);
+}
+
+// ── Keyboard shortcuts (stable) ───────────────────────────────────────────────
+document.addEventListener('keydown', (e)=>{
+  // ESC: clear filter + close panels
+  if(e.key==='Escape'){
+    e.preventDefault();
+    clearFunctionFilter();
+    closeFunctionPanel();
+    hideContextMenu();
+    return;
+  }
+  // Ctrl+E: go to entry point
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='e'){
+    e.preventDefault();
+    if(!current) return;
+    const ep = getEntryAddress();
+    if(ep) gotoAddress(ep);
+    else alert('Entry point not found.');
+    return;
+  }
+  // Ctrl+G: go to address in search field
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'){
+    e.preventDefault();
+    if(!current) return;
+    const q = search.value.trim();
+    if(!q){ search.focus(); return; }
+    gotoAddress(q);
+    return;
+  }
+  // Ctrl+F: focus search
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){
+    e.preventDefault();
+    search.focus();
+    search.select();
+    return;
+  }
+});
+
+// Close panels on outside click
+document.addEventListener('click',(e)=>{
+  if(!ctxMenu.contains(e.target)) hideContextMenu();
+  if(!popupPinned&&functionPopup.classList.contains('open')&&!functionPopup.contains(e.target)&&!e.target.closest('.finding')&&!e.target.closest('.row')){
+    // don't auto-close popup on random clicks, only on explicit close
+  }
+});
+
+// ── Draggable popup ───────────────────────────────────────────────────────────
+(function(){
+  let dragging=false, dx=0, dy=0;
+  const title=document.getElementById('popupTitle');
+  title.addEventListener('mousedown',e=>{ dragging=true; dx=e.clientX-functionPopup.offsetLeft; dy=e.clientY-functionPopup.offsetTop; });
+  document.addEventListener('mousemove',e=>{ if(!dragging)return; functionPopup.style.left=(e.clientX-dx)+'px'; functionPopup.style.top=(e.clientY-dy)+'px'; functionPopup.style.right='auto'; });
+  document.addEventListener('mouseup',()=>dragging=false);
+})();
+
+document.getElementById('popupClose').addEventListener('click',closeFunctionPanel);
+document.getElementById('popupPin').addEventListener('click',()=>{ popupPinned=!popupPinned; document.getElementById('popupPin').textContent=popupPinned?'📌 Pinned':'Pin'; });
+document.getElementById('popupPseudo').addEventListener('click',()=>{
+  const fn = popupTitleText.textContent.replace('Function: ','');
+  renderPseudoForFunction(fn);
+  showTab('pseudoTab',document.getElementById('tab-pseudo'));
+  closeFunctionPanel();
+});
+
+// ── Export button ─────────────────────────────────────────────────────────────
+document.getElementById('exportBtn').addEventListener('click',()=>{
+  showTab('exportTab',document.getElementById('tab-export'));
+});
+
+// ── Search + viewMode ─────────────────────────────────────────────────────────
+search.addEventListener('input',()=>renderListing(current));
+viewMode.addEventListener('change',()=>renderListing(current));
+
+// ── Async analysis with job polling ──────────────────────────────────────────
+form.addEventListener('submit', async(e)=>{
+  e.preventDefault();
+  const f = document.getElementById('file').files[0];
+  if(!f) return alert('Select an EXE/DLL to analyze.');
+  const fd = new FormData(); fd.append('file',f);
+  analyzeBtn.disabled = true;
+  cancelBtn.disabled  = false;
+  cancelRequested     = false;
+  findingsEl.innerHTML = '<p class="muted small">Starting Ghidra analysis job…</p>';
+  setProgress(2,'Uploading sample…');
+  try{
+    const startRes = await fetch('/analyze_async',{method:'POST',body:fd});
+    if(!startRes.ok){ findingsEl.innerHTML=`<pre>${esc(await startRes.text())}</pre>`; setProgress(100,'Failed to start.'); return; }
+    const job = await startRes.json();
+    currentJobId = job.job_id;
+    setProgress(5,'Job queued. Waiting for Ghidra…');
+    const statusUrl = job.status_url||('/jobs/'+job.job_id);
+    let done=false;
+    while(!done){
+      await new Promise(r=>setTimeout(r,1200));
+      if(cancelRequested){ setProgress(100,'Cancelled.'); break; }
+      const stRes = await fetch(statusUrl);
+      if(!stRes.ok){ findingsEl.innerHTML=`<pre>${esc(await stRes.text())}</pre>`; setProgress(100,'Job status error.'); break; }
+      const st = await stRes.json();
+      // Derive descriptive phase message
+      let phaseMsg = st.message || st.status || 'Running…';
+      if(st.progress <= 10) phaseMsg = '📤 Uploading / queuing…';
+      else if(st.progress <= 30) phaseMsg = '🔬 Ghidra: importing PE / auto-analysis…';
+      else if(st.progress <= 60) phaseMsg = '🔬 Ghidra: function detection / xref analysis…';
+      else if(st.progress <= 80) phaseMsg = '🔬 Ghidra: export script running…';
+      else if(st.progress <= 92) phaseMsg = '⚙ Semantic enrichment / behavior rules…';
+      else if(st.progress < 100) phaseMsg = '✅ Finalizing results…';
+      setProgress(st.progress||0, phaseMsg);
+      if(st.status==='completed'){
+        done=true; setData(st.result);
+        setProgress(100,'✅ Analysis completed.');
+        hideProgressSoon();
+      } else if(st.status==='failed'){
+        done=true;
+        findingsEl.innerHTML=`<div class="card"><b class="danger">Analysis failed</b><pre>${esc(JSON.stringify(st.error||st,null,2))}</pre></div>`;
+        setProgress(100,'❌ Analysis failed.');
+      }
+    }
+  } catch(err){
+    findingsEl.innerHTML=`<div class="card"><b class="danger">Network error</b><pre>${esc(String(err))}</pre></div>`;
+    setProgress(100,'Error.');
+  } finally {
+    analyzeBtn.disabled=false;
+    cancelBtn.disabled=true;
+    currentJobId=null;
+  }
+});
+
+cancelBtn.addEventListener('click',()=>{ cancelRequested=true; cancelBtn.disabled=true; });
+
+document.getElementById('loadJson').addEventListener('click',async()=>{
+  const f = document.getElementById('jsonFile').files[0]; if(!f) return alert('Select a JSON file.');
+  try{ setData(JSON.parse(await f.text())); }
+  catch(e){ alert('Failed to parse JSON: '+e.message); }
+});
+
+// Initialize first tab
+showTab('guideTab', document.getElementById('tab-guide'));
+</script>
+</body>
+</html>

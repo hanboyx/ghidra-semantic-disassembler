@@ -1,0 +1,148 @@
+# Ghidra Semantic Disassembler
+
+Ghidra headless motorunu kullanarak PE dosyalarını analiz eder ve FridaScope için analist odaklı semantic disassembly çıktısı üretir.
+
+Bu sürümün amacı ham disassembly göstermek değil, analiste şu soruların cevabını vermektir:
+
+- Bu fonksiyona neden bakmalıyım?
+- Hangi API'ler yüzünden önemli?
+- Hangi adrese breakpoint koymalıyım?
+- Hangi Frida watcher ile çalıştırmalıyım?
+- Hangi buffer'ı dump etmeliyim?
+- Hangi IOC/evidence beklenmeli?
+- Call chain / behavior chain nasıl ilerliyor?
+
+## Çalıştırma
+
+```bash
+python3 -m pip install -r requirements.txt
+```
+
+Ghidra headless yolunu vererek backend'i başlat:
+
+```bash
+GHIDRA_HEADLESS=/opt/ghidra/support/analyzeHeadless \
+GHIDRA_WORKDIR=/tmp/ghidra-semantic \
+GHIDRA_OUTPUT_DIR=/tmp/ghidra-semantic-output \
+python3 -m uvicorn backend.app:app --host 0.0.0.0 --port 8787
+```
+
+UI:
+
+```text
+http://127.0.0.1:8787/ui/
+```
+
+Komut satırı:
+
+```bash
+python3 runner/run_ghidra_export.py \
+  --ghidra /opt/ghidra/support/analyzeHeadless \
+  --sample /home/remnux/malware/day1/brbbot.exe \
+  --workdir /tmp/ghidra-semantic \
+  --out ~/Desktop/brbbot_semantic_disasm.json
+```
+
+## v0.3 yeni alanlar
+
+Çıktı şeması: `fridascope.semantic_disasm.v3`
+
+Yeni alanlar:
+
+```text
+analyst_workflow
+findings[].analyst_guidance
+findings[].evidence_calls
+behavior_chains
+breakpoint_candidates[].frida_watchers
+breakpoint_candidates[].dump_targets
+breakpoint_candidates[].expected_iocs
+function_summaries[].analyst_focus
+instructions[].analyst_action
+instructions[].why_important
+```
+
+## Analist akışı
+
+UI artık üç ana iş üretir:
+
+1. **Guide**: Fonksiyon, API, breakpoint, Frida watcher, dump hedefi ve beklenen IOC.
+2. **Chains**: Call-chain / behavior-chain ve takip rotası.
+3. **Breakpoints**: x64dbg/IDA breakpoint adayları ve Frida watcher önerileri.
+
+Örnek:
+
+```text
+Function: FUN_140002c50
+Behavior: Crypto / Config Decode Candidate
+Why: Windows CryptoAPI kullanıyor; config veya payload decode edebilir.
+Breakpoint: CryptDecrypt call site
+Watcher: crypto_runtime_decode_watch.js
+Dump: CryptDecrypt output buffer
+Expected IOC: domain, URL, IP, campaign id, mutex, embedded payload
+```
+
+## FridaScope entegrasyon mantığı
+
+FridaScope backend bu servise PE dosyası gönderir, JSON çıktıyı alır ve DISASSEMBLER sekmesinde gösterir. Bu modül Ghidra'nın disassembler/function/xref/import çözümleme gücünü kullanır; malware davranış yorumu FridaScope semantic engine tarafından yapılır.
+
+
+## v0.4 - API-aware Analyst Guidance
+
+This version adds an `api_knowledge_base.py` layer. The UI no longer prints a generic `Inspect parameters, return value and following data/control-flow` message for every call. Only known/high-value APIs receive context-aware guidance.
+
+New analyst-facing fields include:
+
+- `parameter_tracking`: which API parameters to watch and why
+- `return_tracking`: why the return value matters
+- `chain_hypothesis`: what the behavior chain may mean
+- `analyst_steps`: ordered triage/debugging workflow
+- `ioc_function_map`: which function a URL/domain/IP string belongs to and nearby APIs
+- `api_purpose` / `analyst_question`: why this specific API call matters
+
+Examples:
+
+- `VirtualAlloc`: track `dwSize`, `flProtect`, and returned base; follow writes and indirect calls into the allocated region.
+- `WriteProcessMemory`: dump `lpBuffer`, track target process handle and destination address.
+- `CryptDecrypt`: dump `pbData` after successful return and extract C2/config IOCs.
+- `HttpSendRequest`: capture headers/body and correlate with decrypted config.
+
+The Chains tab is now intended to be the primary analyst workflow view: hypothesis → ordered API sequence → breakpoint/action → parameters/return value to track.
+
+## v0.5 function navigation changes
+
+- Function cards now open a real selected-function view instead of only highlighting one address.
+- The middle panel shows `Current Function`, address range, instruction count, direct API calls, internal callees and callers.
+- Direct Windows/API calls are separated from internal Ghidra functions such as `FUN_...`.
+- Known concatenated API export artifacts such as `CopyFileADeleteFileA` are split into separate API chips when possible.
+- Function-only listing mode is activated when a function card, finding or breakpoint is clicked.
+
+## v0.6 Evidence Model Update
+
+This version adds an analyst-facing evidence model:
+
+- API chips and internal function chips are separated.
+- Direct API call sites, function-level API mentions, internal callees and callers are separated.
+- Findings include `evidence_model`, `direct_evidence`, `inferred_evidence`, `related_evidence`, and `confidence_reason`.
+- Registry persistence findings include `persistence_evidence` with registry write sites and Run/RunOnce string locations when available.
+- UI panels show Direct vs Inferred evidence so analysts can distinguish confirmed function-local behavior from caller/callee inference.
+
+## v0.7 UI change
+
+- Inline Current Function block was removed from the listing toolbar.
+- Right-click any instruction row, finding card, breakpoint card, or function card to open a contextual action menu.
+- Function context now opens in a draggable/resizable popup window.
+- Left-click still selects/filters depending on the card type; Shift+click on an instruction filters to its function.
+
+
+## v0.8 UI shortcut
+
+- `ESC`: clears the active function filter and returns listing mode from `Selected function only` to `Guided`. It also closes the floating Function Context window.
+- Right-click menu includes `Clear function filter / ESC`.
+
+## v0.9 UI updates
+
+- Upload & Analyze now starts an asynchronous analysis job and shows a progress bar with current phase/progress.
+- `CTRL+E` jumps to the entry point/best initial function address.
+- `CTRL+G` jumps to the address typed in the search field.
+- `ESC` still clears active function filters and closes the function context popup.

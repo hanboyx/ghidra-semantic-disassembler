@@ -1,0 +1,495 @@
+// ExportSemanticDisasm.java
+// Ghidra Headless postScript for exporting malware-oriented static analysis primitives.
+// Usage with analyzeHeadless:
+//   analyzeHeadless <proj_dir> <proj_name> -import sample.exe -scriptPath ghidra_scripts -postScript ExportSemanticDisasm.java /tmp/ghidra_raw.json -deleteProject
+
+import ghidra.app.decompiler.DecompInterface;
+import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.script.GhidraScript;
+import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressRange;
+import ghidra.program.model.address.AddressSetView;
+import ghidra.program.model.data.DataType;
+import ghidra.program.model.lang.OperandType;
+import ghidra.program.model.listing.Data;
+import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.listing.InstructionIterator;
+import ghidra.program.model.listing.Listing;
+import ghidra.program.model.mem.Memory;
+import ghidra.program.model.pcode.HighFunction;
+import ghidra.program.model.pcode.PcodeOpAST;
+import ghidra.program.model.pcode.Varnode;
+import ghidra.program.model.reference.RefType;
+import ghidra.program.model.reference.Reference;
+import ghidra.program.model.reference.ReferenceIterator;
+import ghidra.program.model.symbol.ExternalLocation;
+import ghidra.program.model.symbol.ExternalManager;
+import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolIterator;
+import ghidra.program.model.symbol.SymbolTable;
+import ghidra.util.task.TaskMonitor;
+
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class ExportSemanticDisasm extends GhidraScript {
+    private String outputPath;
+    private Listing listing;
+    private SymbolTable symbolTable;
+    private ExternalManager externalManager;
+    private DecompInterface decompiler;
+    private Map<String, String> functionByAddress = new HashMap<>();
+    private Map<String, Boolean> functionEntryAddress = new HashMap<>();
+
+    @Override
+    protected void run() throws Exception {
+        String[] args = getScriptArgs();
+        if (args.length < 1) {
+            throw new IllegalArgumentException("Missing output JSON path argument");
+        }
+        outputPath = args[0];
+        listing = currentProgram.getListing();
+        symbolTable = currentProgram.getSymbolTable();
+        externalManager = currentProgram.getExternalManager();
+
+        decompiler = new DecompInterface();
+        decompiler.openProgram(currentProgram);
+
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("schema_version", "ghidra.raw_semantic_export.v1");
+        root.put("exporter", "ExportSemanticDisasm.java");
+        root.put("sample", exportSampleInfo());
+
+        List<Map<String, Object>> imports = exportImports();
+        root.put("imports", imports);
+
+        List<Map<String, Object>> functions = exportFunctions();
+        root.put("functions", functions);
+
+        List<Map<String, Object>> instructions = exportInstructions();
+        root.put("instructions", instructions);
+
+        List<Map<String, Object>> xrefs = exportXrefs();
+        root.put("xrefs", xrefs);
+
+        List<Map<String, Object>> strings = exportStrings();
+        root.put("strings", strings);
+
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("function_count", functions.size());
+        stats.put("instruction_count", instructions.size());
+        stats.put("import_count", imports.size());
+        stats.put("xref_count", xrefs.size());
+        stats.put("string_count", strings.size());
+        root.put("stats", stats);
+
+        File out = new File(outputPath);
+        File parent = out.getParentFile();
+        if (parent != null) parent.mkdirs();
+        try (BufferedWriter bw = new BufferedWriter(new FileWriter(out))) {
+            bw.write(Json.encode(root));
+        }
+        println("Exported semantic disassembly JSON: " + out.getAbsolutePath());
+    }
+
+    private Map<String, Object> exportSampleInfo() throws Exception {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("filename", currentProgram.getName());
+        m.put("executable_path", currentProgram.getExecutablePath());
+        m.put("executable_format", currentProgram.getExecutableFormat());
+        m.put("language", currentProgram.getLanguageID().toString());
+        m.put("compiler", currentProgram.getCompilerSpec().getCompilerSpecID().toString());
+        m.put("image_base", addr(currentProgram.getImageBase()));
+        m.put("min_address", addr(currentProgram.getMinAddress()));
+        m.put("max_address", addr(currentProgram.getMaxAddress()));
+        try {
+            File f = new File(currentProgram.getExecutablePath());
+            if (f.exists()) {
+                m.put("sha256", sha256(f));
+                m.put("size", f.length());
+            }
+        } catch (Exception ignored) {}
+        return m;
+    }
+
+    private List<Map<String, Object>> exportImports() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            SymbolIterator it = symbolTable.getExternalSymbols();
+            while (it.hasNext() && !monitor.isCancelled()) {
+                Symbol s = it.next();
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", safe(s.getName()));
+                m.put("library", safe(s.getParentNamespace() != null ? s.getParentNamespace().getName() : ""));
+                m.put("address", addr(s.getAddress()));
+                m.put("symbol_type", safe(s.getSymbolType().toString()));
+                m.put("full_name", safe(s.getName(true)));
+                out.add(m);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private List<Map<String, Object>> exportFunctions() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        FunctionIterator fit = currentProgram.getFunctionManager().getFunctions(true);
+        while (fit.hasNext() && !monitor.isCancelled()) {
+            Function f = fit.next();
+            functionByAddress.put(addr(f.getEntryPoint()), f.getName());
+            functionEntryAddress.put(addr(f.getEntryPoint()), Boolean.TRUE);
+        }
+
+        fit = currentProgram.getFunctionManager().getFunctions(true);
+        while (fit.hasNext() && !monitor.isCancelled()) {
+            Function f = fit.next();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", safe(f.getName()));
+            m.put("entry", addr(f.getEntryPoint()));
+            m.put("signature", safe(f.getSignature().toString()));
+            m.put("is_thunk", f.isThunk());
+            m.put("is_external", f.isExternal());
+            m.put("body_ranges", ranges(f.getBody()));
+            m.put("size", bodySize(f.getBody()));
+            m.put("end", functionEnd(f));
+            m.put("callers", callersOf(f));
+            m.put("callees", calleesOf(f));
+            m.put("imports", importedApisInFunction(f));
+            m.put("strings", stringsInFunction(f));
+            m.put("decompiled", decompileFunction(f));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> exportInstructions() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        InstructionIterator iit = listing.getInstructions(true);
+        while (iit.hasNext() && !monitor.isCancelled()) {
+            Instruction ins = iit.next();
+            Function f = currentProgram.getFunctionManager().getFunctionContaining(ins.getAddress());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("address", addr(ins.getAddress()));
+            m.put("bytes", bytesToHex(ins.getBytes()));
+            m.put("mnemonic", safe(ins.getMnemonicString()));
+            m.put("operands", operandText(ins));
+            m.put("text", safe(ins.toString()));
+            m.put("size", ins.getLength());
+            m.put("flow_type", safe(ins.getFlowType().toString()));
+            m.put("function", f != null ? safe(f.getName()) : null);
+            m.put("is_function_entry", functionEntryAddress.containsKey(addr(ins.getAddress())));
+            m.put("refs_from", refsFrom(ins.getAddress()));
+            m.put("refs_to", refsTo(ins.getAddress()));
+            String target = resolveInstructionTarget(ins);
+            m.put("resolved_target", target);
+            m.put("semantic_tags", new ArrayList<String>());
+            out.add(m);
+        }
+        return out;
+    }
+
+    private String operandText(Instruction ins) {
+        List<String> ops = new ArrayList<>();
+        try {
+            for (int i = 0; i < ins.getNumOperands(); i++) {
+                String op = ins.getDefaultOperandRepresentation(i);
+                if (op != null) ops.add(op);
+            }
+        } catch (Exception ignored) {}
+        return String.join(", ", ops);
+    }
+
+    private List<Map<String, Object>> exportXrefs() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        ReferenceIterator rit = currentProgram.getReferenceManager().getReferenceIterator(currentProgram.getMinAddress());
+        while (rit.hasNext() && !monitor.isCancelled()) {
+            Reference r = rit.next();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("from", addr(r.getFromAddress()));
+            m.put("to", addr(r.getToAddress()));
+            m.put("type", safe(r.getReferenceType().toString()));
+            m.put("operand_index", r.getOperandIndex());
+            Function fromFn = currentProgram.getFunctionManager().getFunctionContaining(r.getFromAddress());
+            Function toFn = currentProgram.getFunctionManager().getFunctionContaining(r.getToAddress());
+            m.put("from_function", fromFn != null ? safe(fromFn.getName()) : null);
+            m.put("to_function", toFn != null ? safe(toFn.getName()) : null);
+            m.put("resolved_target", resolveReferenceTarget(r));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> exportStrings() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        Iterator<Data> it = listing.getDefinedData(true);
+        while (it.hasNext() && !monitor.isCancelled()) {
+            Data d = it.next();
+            Object value = d.getValue();
+            if (value == null) continue;
+            DataType dt = d.getDataType();
+            String typeName = dt != null ? dt.getName().toLowerCase() : "";
+            boolean looksString = typeName.contains("string") || value instanceof String;
+            if (!looksString) continue;
+            String s = value.toString();
+            if (s.length() < 3) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("address", addr(d.getAddress()));
+            m.put("value", safe(s));
+            m.put("length", s.length());
+            Function f = nearestReferencingFunction(d.getAddress());
+            m.put("function", f != null ? safe(f.getName()) : null);
+            out.add(m);
+        }
+        return out;
+    }
+
+    private List<String> callersOf(Function f) {
+        Set<String> callers = new HashSet<>();
+        ReferenceIterator refs = currentProgram.getReferenceManager().getReferencesTo(f.getEntryPoint());
+        while (refs.hasNext()) {
+            Reference r = refs.next();
+            Function cf = currentProgram.getFunctionManager().getFunctionContaining(r.getFromAddress());
+            if (cf != null && !cf.getEntryPoint().equals(f.getEntryPoint())) callers.add(cf.getName());
+        }
+        List<String> out = new ArrayList<>(callers);
+        Collections.sort(out);
+        return out;
+    }
+
+    private List<String> calleesOf(Function f) {
+        Set<String> callees = new HashSet<>();
+        InstructionIterator it = listing.getInstructions(f.getBody(), true);
+        while (it.hasNext()) {
+            Instruction ins = it.next();
+            if (!ins.getFlowType().isCall()) continue;
+            for (Reference r : ins.getReferencesFrom()) {
+                Function tf = currentProgram.getFunctionManager().getFunctionAt(r.getToAddress());
+                String ext = resolveReferenceTarget(r);
+                if (ext != null && ext.length() > 0) callees.add(ext);
+                else if (tf != null) callees.add(tf.getName());
+            }
+        }
+        List<String> out = new ArrayList<>(callees);
+        Collections.sort(out);
+        return out;
+    }
+
+    private List<String> importedApisInFunction(Function f) {
+        Set<String> apis = new HashSet<>();
+        InstructionIterator it = listing.getInstructions(f.getBody(), true);
+        while (it.hasNext()) {
+            Instruction ins = it.next();
+            String target = resolveInstructionTarget(ins);
+            if (target != null && target.contains("!")) apis.add(target);
+        }
+        List<String> out = new ArrayList<>(apis);
+        Collections.sort(out);
+        return out;
+    }
+
+    private List<String> stringsInFunction(Function f) {
+        Set<String> strings = new HashSet<>();
+        InstructionIterator it = listing.getInstructions(f.getBody(), true);
+        while (it.hasNext()) {
+            Instruction ins = it.next();
+            for (Reference r : ins.getReferencesFrom()) {
+                Data d = listing.getDefinedDataAt(r.getToAddress());
+                if (d == null) continue;
+                Object v = d.getValue();
+                if (v instanceof String && v.toString().length() >= 3) strings.add(v.toString());
+            }
+        }
+        List<String> out = new ArrayList<>(strings);
+        Collections.sort(out);
+        return out;
+    }
+
+    private String decompileFunction(Function f) {
+        try {
+            if (f.isExternal()) return null;
+            DecompileResults res = decompiler.decompileFunction(f, 15, monitor);
+            if (res != null && res.decompileCompleted() && res.getDecompiledFunction() != null) {
+                String code = res.getDecompiledFunction().getC();
+                if (code != null && code.length() > 12000) code = code.substring(0, 12000) + "\n/* truncated */";
+                return code;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private String resolveInstructionTarget(Instruction ins) {
+        try {
+            for (Reference r : ins.getReferencesFrom()) {
+                String resolved = resolveReferenceTarget(r);
+                if (resolved != null && resolved.length() > 0) return resolved;
+            }
+            Address[] flows = ins.getFlows();
+            if (flows != null && flows.length > 0) {
+                Symbol s = symbolTable.getPrimarySymbol(flows[0]);
+                if (s != null) return safe(s.getName(true));
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private String resolveReferenceTarget(Reference r) {
+        try {
+            Address to = r.getToAddress();
+            if (to == null) return null;
+            Symbol s = symbolTable.getPrimarySymbol(to);
+            if (s != null) {
+                String name = s.getName(true);
+                if (name != null && name.length() > 0) return safe(name.replace("::", "!"));
+            }
+            ExternalLocation loc = externalManager.getExternalLocation(to);
+            if (loc != null) {
+                String lib = loc.getLibraryName();
+                String label = loc.getLabel();
+                if (lib != null && label != null) return safe(lib + "!" + label);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private List<String> refsFrom(Address a) {
+        List<String> out = new ArrayList<>();
+        for (Reference r : currentProgram.getReferenceManager().getReferencesFrom(a)) {
+            out.add(addr(r.getToAddress()) + ":" + safe(r.getReferenceType().toString()));
+        }
+        return out;
+    }
+
+    private List<String> refsTo(Address a) {
+        List<String> out = new ArrayList<>();
+        ReferenceIterator it = currentProgram.getReferenceManager().getReferencesTo(a);
+        while (it.hasNext()) {
+            Reference r = it.next();
+            out.add(addr(r.getFromAddress()) + ":" + safe(r.getReferenceType().toString()));
+        }
+        return out;
+    }
+
+    private Function nearestReferencingFunction(Address target) {
+        ReferenceIterator refs = currentProgram.getReferenceManager().getReferencesTo(target);
+        while (refs.hasNext()) {
+            Reference r = refs.next();
+            Function f = currentProgram.getFunctionManager().getFunctionContaining(r.getFromAddress());
+            if (f != null) return f;
+        }
+        return null;
+    }
+
+    private List<Map<String, String>> ranges(AddressSetView body) {
+        List<Map<String, String>> out = new ArrayList<>();
+        for (AddressRange r : body) {
+            Map<String, String> m = new LinkedHashMap<>();
+            m.put("start", addr(r.getMinAddress()));
+            m.put("end", addr(r.getMaxAddress()));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private long bodySize(AddressSetView body) {
+        try { return body.getNumAddresses(); } catch (Exception e) { return 0; }
+    }
+
+    private String functionEnd(Function f) {
+        Address max = null;
+        for (AddressRange r : f.getBody()) {
+            if (max == null || r.getMaxAddress().compareTo(max) > 0) max = r.getMaxAddress();
+        }
+        return max != null ? addr(max) : null;
+    }
+
+    private String addr(Address a) {
+        if (a == null) return null;
+        return "0x" + a.toString(false);
+    }
+
+    private String safe(String s) {
+        return s == null ? null : s;
+    }
+
+    private String bytesToHex(byte[] bytes) {
+        if (bytes == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private String sha256(File f) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        java.io.FileInputStream fis = new java.io.FileInputStream(f);
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = fis.read(buf)) > 0) md.update(buf, 0, n);
+        fis.close();
+        byte[] digest = md.digest();
+        return bytesToHex(digest);
+    }
+
+    static class Json {
+        static String encode(Object obj) {
+            StringBuilder sb = new StringBuilder();
+            write(sb, obj);
+            return sb.toString();
+        }
+        @SuppressWarnings("unchecked")
+        static void write(StringBuilder sb, Object obj) {
+            if (obj == null) { sb.append("null"); return; }
+            if (obj instanceof String) { string(sb, (String)obj); return; }
+            if (obj instanceof Number || obj instanceof Boolean) { sb.append(obj.toString()); return; }
+            if (obj instanceof Map) {
+                sb.append("{");
+                boolean first = true;
+                for (Object eObj : ((Map<?, ?>)obj).entrySet()) {
+                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) eObj;
+                    if (!first) sb.append(","); first = false;
+                    string(sb, String.valueOf(e.getKey())); sb.append(":"); write(sb, e.getValue());
+                }
+                sb.append("}"); return;
+            }
+            if (obj instanceof Iterable) {
+                sb.append("["); boolean first = true;
+                for (Object item : (Iterable<?>)obj) {
+                    if (!first) sb.append(","); first = false;
+                    write(sb, item);
+                }
+                sb.append("]"); return;
+            }
+            string(sb, obj.toString());
+        }
+        static void string(StringBuilder sb, String s) {
+            sb.append('"');
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                switch (c) {
+                    case '"': sb.append("\\\""); break;
+                    case '\\': sb.append("\\\\"); break;
+                    case '\b': sb.append("\\b"); break;
+                    case '\f': sb.append("\\f"); break;
+                    case '\n': sb.append("\\n"); break;
+                    case '\r': sb.append("\\r"); break;
+                    case '\t': sb.append("\\t"); break;
+                    default:
+                        if (c < 0x20) sb.append(String.format("\\u%04x", (int)c));
+                        else sb.append(c);
+                }
+            }
+            sb.append('"');
+        }
+    }
+}
