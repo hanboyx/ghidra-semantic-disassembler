@@ -1820,6 +1820,308 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         },
     }
 
+
+# ── V5 Entry→Main Analyst Path + richer branch explanation overrides ───────────
+def _v5_norm_name(name: Any) -> str:
+    return str(name or "").replace("@", "").strip().lower()
+
+def _v5_is_entry_like(name: Any) -> bool:
+    n = _v5_norm_name(name)
+    return n in {"entry", "start", "_start", "public start"} or n.endswith("!start")
+
+def _v5_is_runtime_startup(name: Any) -> bool:
+    n = _v5_norm_name(name)
+    return any(x in n for x in ["tmaincrtstartup", "maincrtstartup", "scrt_common_main", "crtstartup", "winmaincrtstartup"])
+
+def _v5_is_user_main(name: Any) -> bool:
+    n = _v5_norm_name(name)
+    return n in {"main", "wmain", "winmain", "wwinmain"} or "winmain" in n or n.endswith("main")
+
+def _v5_entry_addr(raw: Dict[str, Any]) -> Optional[str]:
+    sample = raw.get("sample") or {}
+    for k in ("entry_point", "entry", "entrypoint", "entry_address"):
+        if sample.get(k):
+            return sample.get(k)
+    for f in raw.get("functions", []) or []:
+        if _v5_is_entry_like(f.get("name")) and f.get("entry"):
+            return f.get("entry")
+    return None
+
+def _v5_function_at_address(raw: Dict[str, Any], addr: Optional[str]) -> Optional[str]:
+    if not addr:
+        return None
+    h = hex_int(addr)
+    best = None
+    best_start = -1
+    for f in raw.get("functions", []) or []:
+        st = hex_int(f.get("entry")); en = hex_int(f.get("end")) or st + int(f.get("size") or 0)
+        if st and st <= h and (not en or h <= en) and st >= best_start:
+            best = f.get("name"); best_start = st
+    return best
+
+def _v5_resolve_function_name(raw: Dict[str, Any], token: Any) -> Optional[str]:
+    if not token:
+        return None
+    t = str(token).strip()
+    if not t:
+        return None
+    funcs = raw.get("functions", []) or []
+    by_exact = {str(f.get("name")): f.get("name") for f in funcs if f.get("name")}
+    if t in by_exact:
+        return by_exact[t]
+    low = _v5_norm_name(t.split("!")[-1])
+    for f in funcs:
+        n = _v5_norm_name(f.get("name"))
+        if n == low or n.endswith(low) or low.endswith(n):
+            return f.get("name")
+    hx = _hex_in_text(t)
+    if hx:
+        return _v5_function_at_address(raw, hx)
+    return None
+
+def _v5_direct_function_edges_from_instructions(raw: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for ins in raw.get("instructions", []) or []:
+        src = ins.get("function")
+        if not src:
+            continue
+        m = _norm_mnemonic(ins.get("mnemonic"))
+        if not (m.startswith("call") or m == "jmp"):
+            continue
+        target_text = ins.get("resolved_target") or ins.get("target") or ins.get("operands") or ins.get("text")
+        dst = _v5_resolve_function_name(raw, target_text)
+        if dst and dst != src:
+            out[src].append({"from": src, "to": dst, "kind": "tail_jump" if m == "jmp" else "call_function", "address": ins.get("address"), "mnemonic": m, "target_text": str(target_text)})
+    return out
+
+def _v5_find_entry_main_route(raw: Dict[str, Any], nodes: Dict[str, Dict[str, Any]], edge_list: List[Dict[str, Any]]) -> Dict[str, Any]:
+    entry_addr = _v5_entry_addr(raw)
+    entry_fn = _v5_function_at_address(raw, entry_addr) if entry_addr else None
+    funcs = [n for n in nodes.values() if n.get("kind") == "function"]
+    startup = next((n["id"] for n in funcs if _v5_is_runtime_startup(n.get("id"))), None)
+    user_main = next((n["id"] for n in funcs if _v5_is_user_main(n.get("id")) and not _v5_is_runtime_startup(n.get("id"))), None)
+    # Prefer actual outgoing relationship from entry if available.
+    adj = defaultdict(list)
+    for e in edge_list:
+        adj[e.get("from")].append(e)
+    if entry_fn and not startup:
+        for e in adj.get(entry_fn, []):
+            if _v5_is_runtime_startup(e.get("to")):
+                startup = e.get("to"); break
+    if startup and not user_main:
+        candidates = [e.get("to") for e in adj.get(startup, []) if e.get("to") in nodes]
+        for c in candidates:
+            if _v5_is_user_main(c):
+                user_main = c; break
+        if not user_main:
+            # Common CRT pattern: startup calls many helpers, then the user entry has higher suspicious/context signal.
+            ranked = sorted([nodes[c] for c in candidates if nodes[c].get("kind") == "function"], key=lambda n: (-int(n.get("score") or 0), -int(n.get("callee_count") or 0), n.get("id")))
+            if ranked:
+                user_main = ranked[0].get("id")
+    route = []
+    seen = set()
+    for fn, role, why in [
+        (entry_fn, "Entry Point", f"Loaded from PE entry point {entry_addr or 'unknown'}. This is where initial control begins."),
+        (startup, "CRT Startup / possible Main Function bridge", "Startup thunk/runtime bridge. Follow its jump/call chain; it usually transfers control to the real user main/WinMain."),
+        (user_main, "Possible Main Function", "Likely user-code main/WinMain candidate. Malware triage should start from its direct calls and branch gates."),
+    ]:
+        if fn and fn in nodes and fn not in seen:
+            route.append({"function": fn, "role": role, "entry": nodes[fn].get("entry"), "why": why, "next": nodes[fn].get("next", [])[:5]})
+            seen.add(fn)
+            nodes[fn]["role"] = role if role != "CRT Startup / possible Main Function bridge" else nodes[fn].get("role") or role
+            nodes[fn]["path_role"] = role
+            nodes[fn]["reasons"] = [why] + [x for x in (nodes[fn].get("reasons") or []) if x != why]
+            nodes[fn]["priority"] = "high" if role != "Entry Point" else "critical"
+    route_ids = [x["function"] for x in route]
+    route_edges = set()
+    for a,b in zip(route_ids, route_ids[1:]):
+        found = False
+        for e in edge_list:
+            if e.get("from") == a and e.get("to") == b:
+                route_edges.add((e.get("from"), e.get("to"), e.get("kind"))); found = True
+        if not found:
+            route_edges.add((a,b,"inferred_entry_main"))
+    return {"entry_address": entry_addr, "entry_function": entry_fn, "startup_function": startup, "main_candidate": user_main, "steps": route, "route_ids": route_ids, "route_edges": route_edges}
+
+def _v5_decode_immediate(v: str) -> str:
+    s = str(v or "")
+    h = _hex_in_text(s)
+    if not h:
+        return ""
+    try:
+        n = int(h, 16)
+        bs=[]; x=n
+        while x:
+            bs.append(x & 0xff); x >>= 8
+        txt = ''.join(chr(b) if 32 <= b < 127 else '.' for b in bs)
+        if txt and any(c.isalnum() for c in txt):
+            return f" ({txt!r} little-endian immediate)"
+    except Exception:
+        pass
+    return ""
+
+def explain_basic_block_branch(fname: str, node: Dict[str, Any], edges: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    instrs = node.get("instructions") or []
+    if not instrs:
+        return None
+    jcc_idx = None
+    for i in range(len(instrs) - 1, -1, -1):
+        m = _norm_mnemonic(instrs[i].get("mnemonic"))
+        if m.startswith("j") and m != "jmp":
+            jcc_idx = i; break
+    if jcc_idx is None:
+        return None
+    jcc = instrs[jcc_idx]
+    test_ins = None
+    for i in range(jcc_idx - 1, max(-1, jcc_idx - 7), -1):
+        m = _norm_mnemonic(instrs[i].get("mnemonic"))
+        if m in {"test", "cmp", "or", "and"}:
+            test_ins = instrs[i]; break
+    call_ins = None; api = None
+    search_start = (instrs.index(test_ins) if test_ins in instrs else jcc_idx) - 1
+    for i in range(search_start, max(-1, jcc_idx - 12), -1):
+        cand_api = _api_call_in_instruction(instrs[i])
+        if _norm_mnemonic(instrs[i].get("mnemonic")).startswith("call") or cand_api:
+            call_ins = instrs[i]; api = cand_api; break
+    bid = _block_id(node)
+    outgoing = [e for e in edges if _edge_from(e) == bid]
+    taken = _hex_in_text(jcc.get("operands"))
+    true_target = None; false_target = None
+    for e in outgoing:
+        et = _edge_type(e); to = _edge_to(e)
+        if et in {"true", "taken", "conditional_taken"}: true_target = to
+        elif et in {"false", "fallthrough", "not_taken", "conditional_not_taken"}: false_target = to
+    if not true_target:
+        true_target = taken or (outgoing[0] and _edge_to(outgoing[0]) if outgoing else None)
+    if not false_target and len(outgoing) > 1:
+        false_target = next((_edge_to(e) for e in outgoing if _edge_to(e) != true_target), None)
+    cond = _condition_explanation(test_ins, jcc)
+    api_meta = _branch_api_meaning(api or "")
+    anti = api in ANTI_ANALYSIS_APIS
+    category = api_meta["category"] if api else "Conditional branch / decision point"
+    compare_note = None
+    if test_ins and _norm_mnemonic(test_ins.get("mnemonic")) == "cmp":
+        ops = str(test_ins.get("operands") or "")
+        compare_note = f"CMP compares: {ops}. If the comparison satisfies {cond['flag_condition']}, the jump target is selected."
+        # Add common PE MZ hint if 5A4D appears in current or previous constants.
+        nearby = " ".join(str(x.get("operands") or "") for x in instrs[max(0, (instrs.index(test_ins) if test_ins in instrs else 0)-4):jcc_idx+1])
+        if "5A4D" in nearby.upper() or "0X5A4D" in nearby.upper():
+            compare_note += " 0x5A4D is the little-endian form of 'MZ', so this looks like a PE header/image-base validation gate."
+    elif test_ins and _norm_mnemonic(test_ins.get("mnemonic")) == "test":
+        compare_note = f"TEST checks whether the tested value is zero/non-zero: {test_ins.get('operands')}."
+    if api == "IsDebuggerPresent":
+        meaning = [
+            "IsDebuggerPresent returns non-zero in EAX/RAX when a debugger is attached.",
+            f"{cond['test_instruction'] or 'test/cmp on return value'} feeds {cond['jump_mnemonic'].upper()}.",
+            f"If EAX/RAX is non-zero, debugger is considered present; taken path likely goes to {true_target or 'unknown target'}.",
+            f"If EAX/RAX is zero, normal execution likely continues to {false_target or 'fallthrough/unknown'}.",
+        ]
+    else:
+        meaning = [
+            compare_note or f"{api or 'A runtime value'} is checked before a conditional branch.",
+            f"{cond['jump_mnemonic'].upper()} is taken when {cond['flag_condition']}.",
+            f"Condition satisfied / jump taken → {true_target or 'unknown target'}.",
+            f"Condition not satisfied / fallthrough → {false_target or 'unknown/fallthrough'}.",
+        ]
+    if api:
+        meaning.insert(0, f"API/Call context: {api}. Return/output is consumed by the following branch.")
+    guidance = api_meta["analyst_guidance"] if api else "Use this as a decision checkpoint. In debugger, record the compared values/flags, then follow both taken and fallthrough targets to label error/exit versus real payload path."
+    if compare_note and "MZ" in compare_note:
+        guidance = "This is likely PE image-base/header validation inside CRT startup. If the comparison fails, execution follows an error/failure path; if it matches, execution continues toward runtime initialization/main dispatch."
+    return {
+        "id": f"branch:{fname}:{node.get('start') or bid}", "function": fname, "block_id": bid, "block_start": node.get("start"),
+        "category": category, "api": api, "api_call_address": call_ins.get("address") if call_ins else None,
+        "condition_address": test_ins.get("address") if test_ins else None, "jump_address": jcc.get("address"),
+        "jump_mnemonic": cond["jump_mnemonic"], "condition": cond,
+        "true_target": true_target, "false_target": false_target, "risk": "high" if anti else "medium",
+        "tags": ["anti_analysis", "branch_explanation"] if anti else ["branch_explanation"],
+        "meaning": meaning, "analyst_guidance": guidance,
+        "debugger_note": "Controlled debugging: after the API returns, force EAX/RAX or the checked output value to the non-debug value to continue the normal path." if anti else None,
+    }
+
+def build_interprocedural_graph(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], function_summaries: List[Dict[str, Any]], findings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    summary_by_name = {s["name"]: s for s in function_summaries}
+    finding_count_by_fn: Dict[str, int] = Counter(f.get("function") for f in findings if f.get("function"))
+    finding_by_fn: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for f in findings:
+        if f.get("function"): finding_by_fn[f.get("function")].append(f)
+    fn_names = {fn.get("name") for fn in raw.get("functions", []) if fn.get("name")}
+    callers, callees = build_call_graph(raw)
+    direct_edges = _v5_direct_function_edges_from_instructions(raw)
+    nodes: Dict[str, Dict[str, Any]] = {}; edges: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    def add_edge(src, dst, kind, address=None):
+        if not src or not dst: return
+        key=(src,dst,kind); edge=edges.get(key)
+        if edge is None:
+            edge={"from":src,"to":dst,"kind":kind,"call_count":0,"addresses":[]}; edges[key]=edge
+        edge["call_count"] += 1
+        if address and address not in edge["addresses"] and len(edge["addresses"])<25: edge["addresses"].append(address)
+    def ensure_function_node(name: str) -> Dict[str, Any]:
+        if name in nodes: return nodes[name]
+        c=ctx.get(name,{}) or {}; fn=c.get("function") or {}; summ=summary_by_name.get(name); fnds=finding_by_fn.get(name,[]); top=fnds[0] if fnds else None
+        interest=compute_function_interest(c,summ,callers.get(name,set()),callees.get(name,set())); role=infer_analyst_role(c,summ,callers.get(name,set()),callees.get(name,set()))
+        node={"id":name,"kind":"function","label":name,"entry":fn.get("entry"),"end":fn.get("end"),"size":fn.get("size"),"section":fn.get("section"),"code_class":fn.get("code_class") or classify_code_object(fn),"severity":summ.get("severity") if summ else "info","score":summ.get("score") if summ else 0,"behavior_tags":sorted(set((summ.get("behavior_tags") if summ else []) or [])|set(interest.get("behavior_tags") or [])),"finding_count":finding_count_by_fn.get(name,0),"role":role,"priority":interest["priority"],"reasons":interest["reasons"],"warnings":interest["warnings"],"recommendation":(top or {}).get("analyst_guidance",{}).get("what_to_verify") or "Follow suspicious callees/APIs first; use low-priority/runtime warnings only as guidance, not as hiding.","why_start_here":(summ or {}).get("analyst_summary") or (interest["reasons"][0] if interest["reasons"] else "Function participates in the exported call graph."),"direct_api_names":sorted(c.get("apis") or []),"string_count":len(c.get("strings") or []),"caller_count":len(callers.get(name,set())),"callee_count":len(callees.get(name,set()))}
+        if _v5_is_runtime_startup(name):
+            node["role"]="CRT Startup / Main bridge"; node["priority"]="medium"; node["warnings"]=["Runtime startup bridge. Do not analyze it as payload logic; follow the call/jump that reaches user main/WinMain."]+node.get("warnings",[])
+        if _v5_is_user_main(name):
+            node["role"]="Possible Main Function"; node["priority"]="high"; node["reasons"]=["Likely user entry function. Start malware logic triage from this function's direct calls and branch decisions."]+node.get("reasons",[])
+        nodes[name]=node; return node
+    def ensure_api_node(api: str) -> Dict[str, Any]:
+        if api in nodes: return nodes[api]
+        kb=get_api_knowledge(api) or {}; role=classify_api_role(api); sev="high" if api in ANTI_ANALYSIS_APIS or api in {"WriteProcessMemory","CreateRemoteThread","NtCreateThreadEx","VirtualAllocEx"} else "info"
+        node={"id":api,"kind":"api","label":api,"code_class":"system_api","severity":sev,"score":0,"behavior_tags":[role] if role!="unknown" else [],"finding_count":0,"role":kb.get("category") or role.replace("_"," ").title(),"priority":"high" if sev=="high" else "context","reasons":[kb.get("purpose") or f"Resolved external API categorized as {role}."],"warnings":[],"recommendation":kb.get("analyst_question") or action_for_api(api) or "Inspect caller, parameters and return value at the call site.","return_tracking":return_tracking_for_api(api),"parameter_tracking":parameter_tracking_for_api(api)}
+        nodes[api]=node; return node
+    for fname,c in ctx.items():
+        if not c.get("function"): continue
+        ensure_function_node(fname)
+        for call in c.get("api_calls",[]) or []:
+            api=call.get("api")
+            if api: ensure_api_node(api); add_edge(fname,api,"call_api",call.get("address"))
+    for fname, callee_set in callees.items():
+        if fname not in ctx: continue
+        ensure_function_node(fname)
+        for callee in callee_set:
+            if callee in fn_names: ensure_function_node(callee); add_edge(fname,callee,"call_function",None)
+    for fname, arr in direct_edges.items():
+        if fname not in ctx: continue
+        ensure_function_node(fname)
+        for e in arr:
+            dst=e.get("to")
+            if dst in fn_names: ensure_function_node(dst); add_edge(fname,dst,e.get("kind") or "call_function",e.get("address"))
+    edge_list=sorted(edges.values(), key=lambda e:(e["from"],e["to"],e["kind"]))
+    out_degree=Counter(e["from"] for e in edge_list); in_degree=Counter(e["to"] for e in edge_list); outgoing=defaultdict(list)
+    for e in edge_list: outgoing[e["from"]].append(e)
+    for nid,node in nodes.items():
+        node["out_degree"]=out_degree.get(nid,0); node["in_degree"]=in_degree.get(nid,0); node["is_root"]=node["kind"]=="function" and in_degree.get(nid,0)==0 and out_degree.get(nid,0)>0; node["is_leaf"]=out_degree.get(nid,0)==0
+    for nid,node in list(nodes.items()):
+        if node.get("kind")!="function": continue
+        nxt=[]
+        for e in sorted(outgoing.get(nid,[]), key=lambda e:(0 if nodes.get(e["to"],{}).get("priority") in {"critical","high"} else 1, 0 if e.get("kind") in {"tail_jump","call_function"} else 1, e["to"]))[:12]:
+            dst=nodes.get(e["to"],{}); nxt.append({"target":e["to"],"kind":e.get("kind"),"role":dst.get("role") or classify_api_role(e["to"]),"priority":dst.get("priority") or "context","call_sites":e.get("addresses",[]),"why":(dst.get("reasons") or ["Follow this edge to continue the reachable call path."])[0]})
+        node["next"]=nxt
+    route=_v5_find_entry_main_route(raw,nodes,edge_list)
+    path_nodes=set(route.get("route_ids") or [])
+    path_edges=set(route.get("route_edges") or [])
+    # Add suspicious neighbors after the entry->main spine.
+    q=[(route.get("main_candidate") or route.get("startup_function") or route.get("entry_function"),0)]
+    seen=set(x for x,_ in q if x)
+    while q and len(path_nodes)<32:
+        src,depth=q.pop(0)
+        if not src: continue
+        for e in sorted(outgoing.get(src,[]), key=lambda e:(0 if nodes.get(e["to"],{}).get("priority") in {"critical","high"} else 1, 0 if e.get("kind")=="call_api" else 1, -int(nodes.get(e["to"],{}).get("score") or 0), e["to"]))[:5]:
+            dst=e["to"]; dn=nodes.get(dst,{})
+            keep = depth < 2 or dn.get("priority") in {"critical","high"} or dn.get("kind")=="api"
+            if not keep: continue
+            path_nodes.add(dst); path_edges.add((e["from"],e["to"],e["kind"]))
+            if dn.get("kind")=="function" and dst not in seen:
+                seen.add(dst); q.append((dst,depth+1))
+    # Add synthetic edge objects for inferred route if missing.
+    for a,b,k in list(path_edges):
+        if not any(e["from"]==a and e["to"]==b and e["kind"]==k for e in edge_list):
+            edge_list.append({"from":a,"to":b,"kind":k,"call_count":1,"addresses":[],"inferred":True})
+    node_list=sorted(nodes.values(), key=lambda n:(0 if n.get("id") in path_nodes else 1, -SEVERITY_ORDER.get(n.get("severity"),0), -int(n.get("score") or 0), n["id"]))
+    return {"nodes":node_list,"edges":edge_list,"analyst_path":{"node_ids":sorted(path_nodes),"edge_keys":[list(x) for x in sorted(path_edges)],"roots":[x["function"] for x in route.get("steps",[])[:1]],"entry_address":route.get("entry_address"),"entry_function":route.get("entry_function"),"startup_function":route.get("startup_function"),"main_candidate":route.get("main_candidate"),"steps":route.get("steps",[]),"summary":"Default view is an Entry Point → CRT startup bridge → possible Main Function route, then only nearby suspicious/API paths. Full raw graph remains available."},"stats":{"node_count":len(node_list),"edge_count":len(edge_list),"function_node_count":sum(1 for n in node_list if n["kind"]=="function"),"api_node_count":sum(1 for n in node_list if n["kind"]=="api"),"root_function_count":sum(1 for n in node_list if n.get("is_root")),"analyst_path_node_count":len(path_nodes)}}
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Enrich Ghidra semantic disassembly JSON")
     ap.add_argument("--input", required=True, help="Raw Ghidra JSON from ExportSemanticDisasm.py")
