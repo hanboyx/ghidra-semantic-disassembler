@@ -29,17 +29,6 @@ from api_knowledge_base import (
 SEVERITY_ORDER = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
 BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$")
 
-# APIs/runtime symbols that terminate the current process/thread or unwind out of it.
-# Used to flag "exit paths" in the interprocedural call graph -- edges/nodes on the
-# way to one of these are the natural place to look for "when does this stop running
-# and why" (kill-switch checks, anti-analysis bailouts, end-of-payload cleanup, etc).
-EXIT_APIS = {
-    "ExitProcess", "TerminateProcess", "ExitThread", "TerminateThread",
-    "RtlExitUserProcess", "RtlExitUserThread", "NtTerminateProcess", "NtTerminateThread",
-    "FatalExit", "FatalAppExitA", "FatalAppExitW", "abort", "exit", "_exit", "quick_exit",
-    "_Exit", "_cexit", "_c_exit", "_amsg_exit", "UnhandledExceptionFilter",
-}
-
 API_ALIASES = {
     "loadlibrarya": "LoadLibraryA", "loadlibraryw": "LoadLibraryW", "loadlibraryexa": "LoadLibraryExA", "loadlibraryexw": "LoadLibraryExW",
     "ldrloaddll": "LdrLoadDll", "getprocaddress": "GetProcAddress", "ldrgetprocedureaddress": "LdrGetProcedureAddress",
@@ -705,57 +694,257 @@ def build_call_graph(raw: Dict[str, Any]) -> Tuple[Dict[str, Set[str]], Dict[str
             callers[dstf].add(srcf)
     return callers, callees
 
-def _function_preview_lines(raw: Dict[str, Any], fname: str, fn: Dict[str, Any], max_lines: int = 4) -> List[str]:
-    """A short "what happens right after entering this function" peek, so an
-    analyst can judge relevance from the call graph without leaving it to open
-    the full disassembly. Prefers the real entry basic block (exact addresses,
-    matches what Ghidra shows); falls back to the first lines of the decompile
-    when no basic-block data was exported for this function.
-    """
-    graph = (raw.get("basic_blocks") or {}).get(fname)
-    entry = fn.get("entry")
-    if graph and graph.get("nodes"):
-        block = next((b for b in graph["nodes"] if b.get("start") == entry), graph["nodes"][0])
-        lines = []
-        for ins in (block.get("instructions") or [])[:max_lines]:
-            mnem = ins.get("mnemonic") or ""
-            ops = ins.get("operands") or ""
-            if mnem:
-                lines.append(f"{mnem} {ops}".strip())
-        if lines:
-            return lines
-    dec = (fn.get("decompiled") or "").strip()
-    if dec:
-        return [ln.strip() for ln in dec.splitlines() if ln.strip()][:max_lines]
-    return []
 
 
-def _resolve_entry_node_id(raw: Dict[str, Any], nodes: Dict[str, Dict[str, Any]]) -> Optional[str]:
-    """Best-effort match of the graph's true starting point (PE entry point / main),
-    so the UI can layer and open the graph the same way an analyst would start
-    reading in IDA: from entry outward, not from an arbitrary alphabetical node.
-    """
-    sample = raw.get("sample") or {}
-    for candidate in (sample.get("entry_function"), "entry", "_start", "WinMain", "wWinMain", "main"):
-        if candidate and candidate in nodes and nodes[candidate]["kind"] == "function":
-            return candidate
-    entry_point = sample.get("entry_point")
-    if entry_point:
-        for nid, n in nodes.items():
-            if n["kind"] == "function" and n.get("entry") == entry_point:
-                return nid
-    roots = sorted(
-        (n for n in nodes.values() if n["kind"] == "function" and n.get("is_root")),
-        key=lambda n: hex_int(n.get("entry")),
-    )
-    if roots:
-        return roots[0]["id"]
-    fn_nodes = sorted(
-        (n for n in nodes.values() if n["kind"] == "function"),
-        key=lambda n: hex_int(n.get("entry")),
-    )
-    return fn_nodes[0]["id"] if fn_nodes else None
+# ── Analyst Path + Branch Explanation Engine ────────────────────────────────
+ANTI_ANALYSIS_APIS = {"IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess"}
+TERMINATION_APIS = {"ExitProcess", "TerminateProcess"}
+DECODER_MNEMONICS = {"xor", "rol", "ror", "shl", "shr", "add", "sub"}
+JCC_MEANING = {
+    "jz": ("zero/equal", "ZF=1"), "je": ("zero/equal", "ZF=1"),
+    "jnz": ("non-zero/not-equal", "ZF=0"), "jne": ("non-zero/not-equal", "ZF=0"),
+    "ja": ("above/unsigned greater", "CF=0 and ZF=0"), "jnbe": ("above/unsigned greater", "CF=0 and ZF=0"),
+    "jae": ("above-or-equal/unsigned >=", "CF=0"), "jnb": ("above-or-equal/unsigned >=", "CF=0"),
+    "jb": ("below/unsigned <", "CF=1"), "jnae": ("below/unsigned <", "CF=1"),
+    "jbe": ("below-or-equal/unsigned <=", "CF=1 or ZF=1"), "jna": ("below-or-equal/unsigned <=", "CF=1 or ZF=1"),
+    "jg": ("greater/signed >", "ZF=0 and SF=OF"), "jnle": ("greater/signed >", "ZF=0 and SF=OF"),
+    "jge": ("greater-or-equal/signed >=", "SF=OF"), "jnl": ("greater-or-equal/signed >=", "SF=OF"),
+    "jl": ("less/signed <", "SF!=OF"), "jnge": ("less/signed <", "SF!=OF"),
+    "jle": ("less-or-equal/signed <=", "ZF=1 or SF!=OF"), "jng": ("less-or-equal/signed <=", "ZF=1 or SF!=OF"),
+    "js": ("sign set", "SF=1"), "jns": ("sign clear", "SF=0"),
+    "jc": ("carry set", "CF=1"), "jnc": ("carry clear", "CF=0"),
+    "jo": ("overflow", "OF=1"), "jno": ("no overflow", "OF=0"),
+}
 
+def _norm_mnemonic(v: Any) -> str:
+    return str(v or "").strip().lower()
+
+def _block_id(n: Dict[str, Any]) -> str:
+    return str(n.get("id") or n.get("start") or n.get("address") or "")
+
+def _edge_from(e: Dict[str, Any]) -> str:
+    return str(e.get("from") or e.get("source") or e.get("src") or "")
+
+def _edge_to(e: Dict[str, Any]) -> str:
+    return str(e.get("to") or e.get("target") or e.get("dst") or "")
+
+def _edge_type(e: Dict[str, Any]) -> str:
+    return str(e.get("type") or e.get("kind") or e.get("flow_type") or "").lower()
+
+def _hex_in_text(s: Any) -> Optional[str]:
+    m = re.search(r"0x[0-9a-fA-F]+|\b[0-9a-fA-F]{6,16}\b", str(s or ""))
+    if not m:
+        return None
+    v = m.group(0)
+    return v if v.lower().startswith("0x") else "0x" + v
+
+def _api_call_in_instruction(ins: Dict[str, Any]) -> Optional[str]:
+    api = ins.get("resolved_api") or instruction_api(ins)
+    if api:
+        return api
+    txt = " ".join(str(ins.get(k) or "") for k in ("text", "mnemonic", "operands", "resolved_target"))
+    m = API_SCAN_RE.search(txt)
+    return API_ALIASES.get(m.group(1).lower()) if m else None
+
+def _branch_api_meaning(api: str) -> Dict[str, str]:
+    if api == "IsDebuggerPresent":
+        return {
+            "category": "Anti-debug technique",
+            "return_register": "EAX/RAX",
+            "return_true": "non-zero means debugger detected",
+            "return_false": "zero means debugger not detected",
+            "analyst_guidance": "At this point, check the return register after the call. If the jump follows the debugger-detected path, patch/force the register to 0 during controlled debugging to continue normal execution.",
+        }
+    if api == "CheckRemoteDebuggerPresent":
+        return {
+            "category": "Anti-debug technique",
+            "return_register": "BOOL return + pbDebuggerPresent output parameter",
+            "return_true": "pbDebuggerPresent may become TRUE when debugger is detected",
+            "return_false": "FALSE/zero output means debugger not detected",
+            "analyst_guidance": "Track the output BOOL parameter and the conditional branch that consumes it. Force the debugger-present value to FALSE to explore normal execution.",
+        }
+    if api == "NtQueryInformationProcess":
+        return {
+            "category": "Anti-debug / process information query",
+            "return_register": "NTSTATUS in EAX/RAX and queried output buffer",
+            "return_true": "ProcessDebugPort/ProcessDebugFlags/ProcessDebugObjectHandle values may indicate debugging",
+            "return_false": "normal/non-debug values continue execution",
+            "analyst_guidance": "Identify ProcessInformationClass and the output buffer. Watch for ProcessDebugPort, ProcessDebugFlags or ProcessDebugObjectHandle checks before the conditional jump.",
+        }
+    return {
+        "category": "Branch after API result",
+        "return_register": "return register or output parameter",
+        "return_true": "condition-specific success/non-zero path",
+        "return_false": "condition-specific zero/failure path",
+        "analyst_guidance": "Validate the tested register/variable dynamically and follow both taken and not-taken paths if behavior is ambiguous.",
+    }
+
+def _condition_explanation(test_ins: Optional[Dict[str, Any]], jcc_ins: Dict[str, Any]) -> Dict[str, str]:
+    jcc = _norm_mnemonic(jcc_ins.get("mnemonic"))
+    meaning, flags = JCC_MEANING.get(jcc, ("conditional jump", "CPU flags decide branch"))
+    test_text = ""
+    if test_ins:
+        test_text = (str(test_ins.get("mnemonic") or "") + " " + str(test_ins.get("operands") or "")).strip()
+    return {
+        "jump_mnemonic": jcc,
+        "jump_condition": meaning,
+        "flag_condition": flags,
+        "test_instruction": test_text,
+    }
+
+def explain_basic_block_branch(fname: str, node: Dict[str, Any], edges: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    instrs = node.get("instructions") or []
+    if not instrs:
+        return None
+    jcc_idx = None
+    for i in range(len(instrs) - 1, -1, -1):
+        m = _norm_mnemonic(instrs[i].get("mnemonic"))
+        if m.startswith("j") and m != "jmp":
+            jcc_idx = i
+            break
+    if jcc_idx is None:
+        return None
+    jcc = instrs[jcc_idx]
+    test_ins = None
+    for i in range(jcc_idx - 1, max(-1, jcc_idx - 5), -1):
+        m = _norm_mnemonic(instrs[i].get("mnemonic"))
+        if m in {"test", "cmp", "or", "and"}:
+            test_ins = instrs[i]
+            break
+    call_ins = None
+    api = None
+    for i in range((jcc_idx if test_ins is None else instrs.index(test_ins)) - 1, max(-1, jcc_idx - 9), -1):
+        m = _norm_mnemonic(instrs[i].get("mnemonic"))
+        cand_api = _api_call_in_instruction(instrs[i])
+        if m.startswith("call") or cand_api:
+            call_ins = instrs[i]
+            api = cand_api
+            if api:
+                break
+    if not api and not test_ins:
+        return None
+
+    bid = _block_id(node)
+    outgoing = [e for e in edges if _edge_from(e) == bid]
+    taken = _hex_in_text(jcc.get("operands"))
+    true_target = None
+    false_target = None
+    for e in outgoing:
+        et = _edge_type(e)
+        to = _edge_to(e)
+        if et in {"true", "taken", "conditional_taken"}:
+            true_target = to
+        elif et in {"false", "fallthrough", "not_taken", "conditional_not_taken"}:
+            false_target = to
+    if not true_target:
+        true_target = taken or (outgoing[0] and _edge_to(outgoing[0]) if outgoing else None)
+    if not false_target and len(outgoing) > 1:
+        false_target = next((_edge_to(e) for e in outgoing if _edge_to(e) != true_target), None)
+
+    cond = _condition_explanation(test_ins, jcc)
+    api_meta = _branch_api_meaning(api or "")
+    anti = api in ANTI_ANALYSIS_APIS
+    category = api_meta["category"] if api else "Conditional branch / decision point"
+    if api and api in TERMINATION_APIS:
+        category = "Exit / termination path"
+    action = api_meta["analyst_guidance"] if api else "Review the tested value and both branch destinations. Label the taken and not-taken paths after dynamic validation."
+
+    if api == "IsDebuggerPresent":
+        meaning = [
+            "IsDebuggerPresent returns non-zero in EAX/RAX when a debugger is attached.",
+            f"{cond['test_instruction'] or 'test/cmp on return value'} feeds {cond['jump_mnemonic'].upper()}.",
+            f"Jump taken ({cond['flag_condition']}) likely follows debugger-detected path → {true_target or 'unknown target'}.",
+            f"Jump not taken likely follows normal execution path → {false_target or 'fallthrough/unknown'}.",
+        ]
+    else:
+        meaning = [
+            f"{api or 'A value'} is checked before a conditional branch.",
+            f"{cond['jump_mnemonic'].upper()} is taken when {cond['flag_condition']}.",
+            f"Taken path → {true_target or 'unknown target'}.",
+            f"Not-taken/fallthrough path → {false_target or 'unknown'}.",
+        ]
+
+    return {
+        "id": f"branch:{fname}:{node.get('start') or bid}",
+        "function": fname,
+        "block_id": bid,
+        "block_start": node.get("start"),
+        "category": category,
+        "api": api,
+        "api_call_address": call_ins.get("address") if call_ins else None,
+        "condition_address": test_ins.get("address") if test_ins else None,
+        "jump_address": jcc.get("address"),
+        "jump_mnemonic": cond["jump_mnemonic"],
+        "condition": cond,
+        "true_target": true_target,
+        "false_target": false_target,
+        "risk": "high" if anti else "medium",
+        "tags": ["anti_analysis", "branch_explanation"] if anti else ["branch_explanation"],
+        "meaning": meaning,
+        "analyst_guidance": action,
+        "debugger_note": "Controlled debugging: validate EAX/RAX or output parameter after API return; force non-debug value to continue normal path." if anti else None,
+    }
+
+def compute_function_interest(c: Dict[str, Any], summ: Optional[Dict[str, Any]], callers: Set[str], callees: Set[str]) -> Dict[str, Any]:
+    fn = c.get("function") or {}
+    apis = set(c.get("apis") or set())
+    strings = set(c.get("strings") or set())
+    tags = set((summ or {}).get("behavior_tags") or [])
+    score = int((summ or {}).get("score") or 0)
+    reasons: List[str] = []
+    warnings: List[str] = []
+    if not callers:
+        reasons.append("Entry/root candidate: no internal caller was exported for this function.")
+    if len(callees) >= 3:
+        reasons.append(f"Dispatcher/main candidate: calls {len(callees)} internal function(s).")
+    if len(apis) >= 3:
+        reasons.append(f"API-dense function: uses {len(apis)} resolved API/API mentions.")
+    if strings:
+        reasons.append(f"String/xref signal: references {min(len(strings), 20)} string value(s).")
+    if apis & ANTI_ANALYSIS_APIS:
+        reasons.append("Anti-analysis signal: debugger/process-information API is present.")
+        tags.add("anti_analysis")
+    if apis & {"VirtualAlloc", "VirtualProtect", "WriteProcessMemory", "CreateRemoteThread", "NtCreateThreadEx", "QueueUserAPC"}:
+        reasons.append("Execution/injection signal: memory or remote execution API is present.")
+    if apis & {"InternetConnectA", "InternetConnectW", "HttpSendRequestA", "HttpSendRequestW", "WinHttpSendRequest", "connect", "send", "recv"}:
+        reasons.append("Network signal: C2/downloader-related API is present.")
+    if apis & {"CryptDecrypt", "BCryptDecrypt", "CryptEncrypt", "BCryptEncrypt", "CryptDeriveKey"}:
+        reasons.append("Crypto/decode signal: encrypted config or payload handling may occur here.")
+    code_class = fn.get("code_class") or classify_code_object(fn)
+    if code_class in {"compiler_runtime", "import_thunk", "system_api"}:
+        warnings.append(f"Possible low-priority runtime/import code ({code_class}). Do not discard automatically; review only if it is on a suspicious path.")
+    if not apis and not strings and len(callees) == 0 and int(fn.get("size") or 0) <= 32:
+        warnings.append("Low-interest candidate: tiny leaf function with no resolved API or string evidence. Keep visible but triage later unless referenced by suspicious code.")
+    if score >= 400 or tags:
+        priority = "critical" if score >= 480 else "high"
+    elif reasons:
+        priority = "medium"
+    elif warnings:
+        priority = "low"
+    else:
+        priority = "context"
+    if not reasons:
+        reasons.append("Context function: no strong malware behavior identified yet; keep as supporting call-path context.")
+    return {"priority": priority, "reasons": reasons[:8], "warnings": warnings[:5], "behavior_tags": sorted(tags)}
+
+def infer_analyst_role(c: Dict[str, Any], summ: Optional[Dict[str, Any]], callers: Set[str], callees: Set[str]) -> str:
+    apis = set(c.get("apis") or set())
+    behaviors = " ".join((summ or {}).get("behavior_tags") or []) + " " + str((summ or {}).get("analyst_summary") or "")
+    if not callers and len(callees) >= 2:
+        return "Entry/Main candidate"
+    if apis & ANTI_ANALYSIS_APIS or "anti" in behaviors.lower():
+        return "Anti-analysis gate"
+    if apis & {"CryptDecrypt", "BCryptDecrypt", "CryptDeriveKey", "CryptCreateHash"}:
+        return "Config/Payload decode candidate"
+    if apis & {"InternetConnectA", "InternetConnectW", "HttpSendRequestA", "HttpSendRequestW", "WinHttpSendRequest", "connect", "send", "recv"}:
+        return "Network/C2 candidate"
+    if apis & {"RegSetValueExA", "RegSetValueExW", "NtSetValueKey"}:
+        return "Persistence candidate"
+    if apis & {"VirtualAlloc", "VirtualProtect", "VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread", "NtCreateThreadEx", "QueueUserAPC"}:
+        return "Memory execution / injection candidate"
+    if len(callees) >= 4:
+        return "Dispatcher / control hub"
+    return "Context function"
 
 def build_interprocedural_graph(
     raw: Dict[str, Any],
@@ -763,62 +952,26 @@ def build_interprocedural_graph(
     function_summaries: List[Dict[str, Any]],
     findings: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Function-level (interprocedural) call graph for the UI navigator.
+    """Analyst Path Graph.
 
-    Unlike build_call_graph() (used internally for chain-of-evidence text),
-    this keeps two distinct node kinds so the frontend can render a real
-    "where does flow go" graph instead of a single-function basic-block view:
-
-    - kind="function": an internal function (user_code/compiler_runtime/etc).
-    - kind="api": a resolved external API target (e.g. CryptDecrypt). These are
-      synthesized from per-call evidence (ctx[fn]['api_calls']) rather than the
-      raw function list, because Ghidra's exported callee names for imports are
-      module-prefixed ("KERNEL32.dll!LoadLibraryA") and don't match the bare
-      function-name keys used elsewhere, so they were previously dropped.
-
-    Edges carry kind ("call_function" / "call_api"), a call_count, and a capped
-    list of call-site addresses so the UI can offer "jump to call site".
+    Keeps the full interprocedural call graph, but enriches each function node
+    with role/reason/next-step guidance and produces a default analyst_path view
+    that starts from entry/root/main candidates and prioritizes suspicious API
+    paths. Nothing is deleted; low-interest/runtime candidates are warned/faded
+    in the UI rather than hidden.
     """
     summary_by_name = {s["name"]: s for s in function_summaries}
     finding_count_by_fn: Dict[str, int] = Counter(f.get("function") for f in findings if f.get("function"))
+    finding_by_fn: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for f in findings:
+        if f.get("function"):
+            finding_by_fn[f.get("function")].append(f)
     fn_names = {fn.get("name") for fn in raw.get("functions", []) if fn.get("name")}
+    callers, callees = build_call_graph(raw)
 
     nodes: Dict[str, Dict[str, Any]] = {}
     edges: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     MAX_ADDRS_PER_EDGE = 25
-
-    def ensure_function_node(name: str) -> Dict[str, Any]:
-        if name in nodes:
-            return nodes[name]
-        c = ctx.get(name, {})
-        fn = c.get("function") or {}
-        summ = summary_by_name.get(name)
-        node = {
-            "id": name, "kind": "function", "label": name,
-            "entry": fn.get("entry"), "end": fn.get("end"), "size": fn.get("size"),
-            "section": fn.get("section"),
-            "code_class": fn.get("code_class") or classify_code_object(fn),
-            "severity": summ.get("severity") if summ else "info",
-            "score": summ.get("score") if summ else 0,
-            "behavior_tags": summ.get("behavior_tags") if summ else [],
-            "finding_count": finding_count_by_fn.get(name, 0),
-            "preview": _function_preview_lines(raw, name, fn),
-        }
-        nodes[name] = node
-        return node
-
-    def ensure_api_node(api: str) -> Dict[str, Any]:
-        if api in nodes:
-            return nodes[api]
-        node = {
-            "id": api, "kind": "api", "label": api,
-            "code_class": "system_api", "severity": "info", "score": 0,
-            "behavior_tags": [], "finding_count": 0,
-            "is_exit_api": api in EXIT_APIS,
-            "preview": [],
-        }
-        nodes[api] = node
-        return node
 
     def add_edge(src: str, dst: str, kind: str, address: Optional[str]):
         key = (src, dst, kind)
@@ -830,7 +983,61 @@ def build_interprocedural_graph(
         if address and len(edge["addresses"]) < MAX_ADDRS_PER_EDGE and address not in edge["addresses"]:
             edge["addresses"].append(address)
 
-    # Pass 1: direct call-site evidence -> reliable function -> API edges with addresses.
+    def ensure_function_node(name: str) -> Dict[str, Any]:
+        if name in nodes:
+            return nodes[name]
+        c = ctx.get(name, {})
+        fn = c.get("function") or {}
+        summ = summary_by_name.get(name)
+        interest = compute_function_interest(c, summ, callers.get(name, set()), callees.get(name, set()))
+        role = infer_analyst_role(c, summ, callers.get(name, set()), callees.get(name, set()))
+        fnds = finding_by_fn.get(name, [])
+        top_finding = fnds[0] if fnds else None
+        node = {
+            "id": name, "kind": "function", "label": name,
+            "entry": fn.get("entry"), "end": fn.get("end"), "size": fn.get("size"),
+            "section": fn.get("section"),
+            "code_class": fn.get("code_class") or classify_code_object(fn),
+            "severity": summ.get("severity") if summ else "info",
+            "score": summ.get("score") if summ else 0,
+            "behavior_tags": sorted(set((summ.get("behavior_tags") if summ else []) or []) | set(interest.get("behavior_tags") or [])),
+            "finding_count": finding_count_by_fn.get(name, 0),
+            "role": role,
+            "priority": interest["priority"],
+            "reasons": interest["reasons"],
+            "warnings": interest["warnings"],
+            "recommendation": (top_finding or {}).get("analyst_guidance", {}).get("what_to_verify") or "Use this node as call-path context. Follow suspicious callees/APIs first, then come back if evidence points here.",
+            "why_start_here": (summ or {}).get("analyst_summary") or (interest["reasons"][0] if interest["reasons"] else "Function participates in the exported call graph."),
+            "direct_api_names": sorted(c.get("apis") or []),
+            "string_count": len(c.get("strings") or []),
+            "caller_count": len(callers.get(name, set())),
+            "callee_count": len(callees.get(name, set())),
+        }
+        nodes[name] = node
+        return node
+
+    def ensure_api_node(api: str) -> Dict[str, Any]:
+        if api in nodes:
+            return nodes[api]
+        kb = get_api_knowledge(api) or {}
+        role = classify_api_role(api)
+        severity = "high" if api in ANTI_ANALYSIS_APIS or api in {"WriteProcessMemory", "CreateRemoteThread", "NtCreateThreadEx", "VirtualAllocEx"} else "info"
+        node = {
+            "id": api, "kind": "api", "label": api,
+            "code_class": "system_api", "severity": severity, "score": 0,
+            "behavior_tags": [role] if role != "unknown" else [], "finding_count": 0,
+            "role": kb.get("category") or role.replace("_", " ").title(),
+            "priority": "high" if severity == "high" else "context",
+            "reasons": [kb.get("purpose") or f"Resolved external API categorized as {role}."] ,
+            "warnings": [],
+            "recommendation": kb.get("analyst_question") or action_for_api(api) or "Inspect caller, parameters and return value at the call site.",
+            "return_tracking": return_tracking_for_api(api),
+            "parameter_tracking": parameter_tracking_for_api(api),
+        }
+        nodes[api] = node
+        return node
+
+    # Reliable function -> API edges with call-site addresses.
     for fname, c in ctx.items():
         if not c.get("function"):
             continue
@@ -842,8 +1049,7 @@ def build_interprocedural_graph(
             ensure_api_node(api)
             add_edge(fname, api, "call_api", call.get("address"))
 
-    # Pass 2: internal function -> function edges (callees list + xref fallback).
-    callers, callees = build_call_graph(raw)
+    # Internal function -> function edges.
     for fname, callee_set in callees.items():
         if fname not in ctx:
             continue
@@ -854,58 +1060,97 @@ def build_interprocedural_graph(
             ensure_function_node(callee)
             add_edge(fname, callee, "call_function", None)
 
-    edge_list = sorted(edges.values(), key=lambda e: (e["from"], e["to"]))
+    edge_list = sorted(edges.values(), key=lambda e: (e["from"], e["to"], e["kind"]))
     out_degree = Counter(e["from"] for e in edge_list)
     in_degree = Counter(e["to"] for e in edge_list)
+    outgoing: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for e in edge_list:
+        outgoing[e["from"]].append(e)
+
     for nid, node in nodes.items():
         node["out_degree"] = out_degree.get(nid, 0)
         node["in_degree"] = in_degree.get(nid, 0)
         node["is_root"] = node["kind"] == "function" and in_degree.get(nid, 0) == 0 and out_degree.get(nid, 0) > 0
         node["is_leaf"] = out_degree.get(nid, 0) == 0
-        node.setdefault("is_exit_api", False)
 
-    # Exit-path reachability: which nodes can reach a process/thread-terminating
-    # API, via a reverse BFS seeded at every EXIT_APIS node. Lets the UI answer
-    # "why does this branch exist" for kill-switch / anti-analysis bail-outs and
-    # end-of-payload cleanup without the analyst tracing it by hand.
-    reverse_adj: Dict[str, List[str]] = defaultdict(list)
-    for e in edge_list:
-        reverse_adj[e["to"]].append(e["from"])
-    reaches_exit: Set[str] = set()
-    queue = [nid for nid, n in nodes.items() if n.get("is_exit_api")]
-    qi = 0
-    while qi < len(queue):
-        nid = queue[qi]; qi += 1
-        for pred in reverse_adj.get(nid, []):
-            if pred not in reaches_exit:
-                reaches_exit.add(pred)
-                queue.append(pred)
-    for nid, node in nodes.items():
-        node["reaches_exit"] = nid in reaches_exit
-    for e in edge_list:
-        e["leads_to_exit"] = bool(nodes.get(e["to"], {}).get("is_exit_api") or nodes.get(e["to"], {}).get("reaches_exit"))
+    # Build per-node Next guidance after degrees are known.
+    for nid, node in list(nodes.items()):
+        if node.get("kind") != "function":
+            continue
+        next_rows = []
+        for e in sorted(outgoing.get(nid, []), key=lambda e: (0 if nodes.get(e["to"], {}).get("priority") in {"critical", "high"} else 1, e["to"]))[:10]:
+            dst = nodes.get(e["to"], {})
+            label = dst.get("label") or e["to"]
+            next_rows.append({
+                "target": e["to"],
+                "kind": e.get("kind"),
+                "role": dst.get("role") or classify_api_role(label),
+                "priority": dst.get("priority") or "context",
+                "call_sites": e.get("addresses", []),
+                "why": (dst.get("reasons") or ["Follow this edge to continue the reachable call path."])[0],
+            })
+        node["next"] = next_rows
 
-    entry_node = _resolve_entry_node_id(raw, nodes)
+    # Analyst path: default readable route from roots/main candidates to suspicious APIs/functions.
+    root_candidates = [n for n in nodes.values() if n.get("kind") == "function" and n.get("is_root")]
+    if not root_candidates:
+        root_candidates = [n for n in nodes.values() if n.get("kind") == "function"][:3]
+    root_candidates = sorted(root_candidates, key=lambda n: (0 if n.get("role") == "Entry/Main candidate" else 1, -int(n.get("score") or 0), n["id"]))[:4]
+    path_nodes: Set[str] = set(n["id"] for n in root_candidates)
+    path_edges: Set[Tuple[str, str, str]] = set()
+    queue = [(n["id"], 0) for n in root_candidates]
+    seen_depth: Dict[str, int] = {n["id"]: 0 for n in root_candidates}
+    while queue and len(path_nodes) < 70:
+        src, depth = queue.pop(0)
+        ranked = sorted(outgoing.get(src, []), key=lambda e: (
+            0 if nodes.get(e["to"], {}).get("priority") in {"critical", "high"} else 1,
+            0 if e.get("kind") == "call_api" else 1,
+            -int(nodes.get(e["to"], {}).get("score") or 0),
+            e["to"],
+        ))
+        for e in ranked[:8]:
+            dst = e["to"]
+            dst_node = nodes.get(dst, {})
+            keep = depth < 4 or dst_node.get("priority") in {"critical", "high", "medium"} or dst_node.get("kind") == "api"
+            if not keep:
+                continue
+            path_nodes.add(dst)
+            path_edges.add((e["from"], e["to"], e["kind"]))
+            if dst_node.get("kind") == "function" and (dst not in seen_depth or seen_depth[dst] > depth + 1):
+                seen_depth[dst] = depth + 1
+                queue.append((dst, depth + 1))
 
-    node_list = sorted(
-        nodes.values(),
-        key=lambda n: (-SEVERITY_ORDER.get(n.get("severity"), 0), -int(n.get("score") or 0), n["id"]),
-    )
+    analyst_steps = []
+    for idx, n in enumerate(root_candidates, 1):
+        analyst_steps.append({
+            "step": idx,
+            "function": n["id"],
+            "role": n.get("role"),
+            "entry": n.get("entry"),
+            "why": n.get("why_start_here"),
+            "next": n.get("next", [])[:4],
+        })
+
+    node_list = sorted(nodes.values(), key=lambda n: (-SEVERITY_ORDER.get(n.get("severity"), 0), -int(n.get("score") or 0), n["id"]))
     return {
         "nodes": node_list,
         "edges": edge_list,
-        "entry_node": entry_node,
+        "analyst_path": {
+            "node_ids": sorted(path_nodes),
+            "edge_keys": [list(x) for x in sorted(path_edges)],
+            "roots": [n["id"] for n in root_candidates],
+            "steps": analyst_steps,
+            "summary": "Default route is entry/root/main candidates plus suspicious API/function paths. No function is deleted; switch to All Graph to review everything.",
+        },
         "stats": {
             "node_count": len(node_list),
             "edge_count": len(edge_list),
             "function_node_count": sum(1 for n in node_list if n["kind"] == "function"),
             "api_node_count": sum(1 for n in node_list if n["kind"] == "api"),
             "root_function_count": sum(1 for n in node_list if n.get("is_root")),
-            "exit_api_count": sum(1 for n in node_list if n.get("is_exit_api")),
-            "exit_reachable_count": sum(1 for n in node_list if n.get("reaches_exit")),
+            "analyst_path_node_count": len(path_nodes),
         },
     }
-
 
 def api_sequence_hypothesis(apis: List[str], behavior: str | None) -> str:
     """Generate a specific, actionable analysis hypothesis from the observed API sequence."""
@@ -1443,7 +1688,9 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
     out: Dict[str, Any] = {}
     for fname, graph in (raw.get("basic_blocks") or {}).items():
         g = dict(graph)
+        edges = g.get("edges", []) or []
         nodes = []
+        explanations: List[Dict[str, Any]] = []
         for n in g.get("nodes", []) or []:
             node = dict(n)
             enriched_instr = []
@@ -1453,7 +1700,7 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
                 ii = by_addr.get(bi.get("address"))
                 item = dict(bi)
                 if ii:
-                    item.update({k: ii.get(k) for k in ("section", "section_class", "code_class", "resolved_api", "resolved_target", "behavior", "severity", "semantic_tags") if k in ii})
+                    item.update({k: ii.get(k) for k in ("section", "section_class", "code_class", "resolved_api", "resolved_target", "behavior", "severity", "semantic_tags", "analyst_action", "api_purpose", "return_tracking", "parameter_tracking") if k in ii})
                     node_tags.update(ii.get("semantic_tags") or [])
                     node_code_class = ii.get("code_class") or node_code_class
                 enriched_instr.append(item)
@@ -1462,8 +1709,33 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
             node["code_class"] = node_code_class
             if not node.get("section") and enriched_instr:
                 node["section"] = enriched_instr[0].get("section")
+            explanation = explain_basic_block_branch(fname, node, edges)
+            if explanation:
+                node["branch_explanation"] = explanation
+                node["semantic_tags"] = sorted(set(node.get("semantic_tags") or []) | set(explanation.get("tags") or []))
+                explanations.append(explanation)
+                # Attach explanation to the most relevant instruction(s), so clicking
+                # the call/test/jcc in Listing also opens human-readable guidance.
+                for addr_key in ("api_call_address", "condition_address", "jump_address"):
+                    addr = explanation.get(addr_key)
+                    if addr and addr in by_addr:
+                        ins = by_addr[addr]
+                        ins["branch_explanation"] = explanation
+                        tags = set(ins.get("semantic_tags") or [])
+                        tags.update(explanation.get("tags") or [])
+                        ins["semantic_tags"] = sorted(tags)
+                        if explanation.get("api") in ANTI_ANALYSIS_APIS:
+                            ins["behavior"] = ins.get("behavior") or "Anti-analysis branch gate"
+                            ins["analyst_action"] = ins.get("analyst_action") or explanation.get("analyst_guidance")
             nodes.append(node)
         g["nodes"] = nodes
+        g["branch_explanations"] = explanations
+        g["control_flow_summary"] = {
+            "function": fname,
+            "branch_explanation_count": len(explanations),
+            "anti_analysis_gate_count": sum(1 for e in explanations if "anti_analysis" in (e.get("tags") or [])),
+            "analyst_guidance": "Open a block popup to see condition, taken/not-taken targets and debugger guidance. Block Graph is intentionally scoped to the selected function only.",
+        }
         out[fname] = g
     return out
 
@@ -1493,7 +1765,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     interprocedural_graph = build_interprocedural_graph(raw, ctx, function_summaries, findings)
     return {
         "schema_version": "fridascope.semantic_disasm.v7",
-        "engine": {"base": "ghidra-headless", "enrichment": "fridascope-semantic-rules-v7-interprocedural-graph"},
+        "engine": {"base": "ghidra-headless", "enrichment": "fridascope-semantic-rules-v8-analyst-path-branch-explainer"},
         "sample": raw.get("sample", {}),
         "analyst_workflow": analyst_workflow,
         "executive_summary": {

@@ -160,3 +160,45 @@ Ek UI geliştirmeleri:
 - Listing satırları artık `section | address | code_class | bytes | mnemonic | operands` düzeninde gösterilir.
 - Sol tarafta **Sections** paneli eklendi; section seçimi listing aramasına bağlanır.
 - Hex View artık Ghidra instruction byte alanlarından section-aware tablo üretir. Bu tam raw file hex dump değil, analiz doğruluğunu koruyan instruction-byte görünümüdür.
+
+## v8 Analyst Path Graph + Branch Explanation Engine
+
+Bu sürümde Call Graph ve Block Graph, ham ilişki gösteren görünümler olmaktan çıkarılıp malware analiz metodolojisine uygun yönlendirici yapılara dönüştürüldü.
+
+### Analyst Path Graph
+
+Call Graph artık varsayılan olarak bütün fonksiyon yığınını göstermeye çalışmaz. Bunun yerine entry/root/main adaylarından başlayarak şüpheli API ve davranış yollarını öne çıkaran `analyst_path` üretir. Hiçbir fonksiyon silinmez; `All functions/APIs` modu ile tüm graph tekrar görülebilir.
+
+Her function node şu alanlarla zenginleştirilir:
+
+- `role`: Entry/Main candidate, Anti-analysis gate, Config/Payload decode candidate, Network/C2 candidate vb.
+- `priority`: critical, high, medium, low, context.
+- `reasons`: bu node'un neden önemli veya düşük öncelikli görüldüğü.
+- `warnings`: possible runtime/noise uyarıları. Varsayılan gizleme yapılmaz.
+- `next`: bu fonksiyondan sonra hangi fonksiyon/API yoluna gidileceği.
+- `recommendation`: analistin doğrulaması gereken ana nokta.
+
+### Function Control Flow Explainer
+
+Block Graph yalnızca seçili fonksiyonun basic-block CFG yapısını gösterir. Bütün fonksiyonları tek yığın içinde göstermez. Her conditional branch node'u mümkün olduğunda insan-okunabilir açıklama ile zenginleştirilir.
+
+### Branch Explanation Engine
+
+Backend, aşağıdaki pattern tiplerini açıklamaya çalışır:
+
+```asm
+call IsDebuggerPresent
+test eax, eax
+jnz target
+```
+
+Üretilen açıklama örneği:
+
+- API: IsDebuggerPresent
+- Return: EAX/RAX
+- Condition: TEST + JNZ
+- Jump taken: debugger detected path
+- Jump not taken: normal execution path
+- Guidance: kontrollü debugging sırasında dönüş register'ını/output değerini doğrula; gerekirse non-debug değer ile normal path'i gözlemle.
+
+Bu açıklama hem Block Graph node içinde hem de instruction inspector içinde görünür.

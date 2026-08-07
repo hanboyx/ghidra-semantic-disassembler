@@ -402,15 +402,6 @@
     .cfg-node.dim{opacity:.28;}
     .cfg-edge.dim{opacity:.12;}
     .cg-open-btn{margin-top:6px;font-size:11px;padding:2px 8px;}
-    .cfg-edge.exit-path{color:#9D413A;stroke-width:2.4;opacity:.9;}
-    .cfg-node.cg-entry{box-shadow:0 0 0 2px rgba(63,122,85,.32),0 8px 18px rgba(0,0,0,.10);}
-    .cfg-node.cg-exit-reach{border-right:3px solid #9D413A;}
-    .cfg-node.kind-api.cg-exit-api{border-color:#9D413A;background:rgba(157,65,58,.06);}
-    .cg-preview{margin-top:4px;font-size:10.5px;line-height:1.35;opacity:.8;max-height:48px;overflow:hidden;white-space:pre-wrap;}
-    .cg-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;opacity:.75;padding:4px 2px;}
-    .cg-legend span{display:inline-flex;align-items:center;gap:4px;}
-    .cg-legend i{display:inline-block;width:14px;height:2px;background:currentColor;}
-    .cg-legend i.dash{background:none;border-top:2px dashed currentColor;}
 
     /* every major inner window can be resized and scrolled */
     .pane-card, .overview-card, .card, .finding, .guide, .disasm-panel, .pseudo-panel, .output-log-card, .function-popup, .tab > .card, .tab > .finding {
@@ -494,6 +485,20 @@
     body.theme-light .graph-toolbar, body.theme-light .data-toolbar { background:#FFFFFF; border-color:#D9CCBA; }
     body.theme-light .cfg-node.selected { background:#FFFDFC; }
 
+
+    /* Analyst Path + Branch Explanation UI */
+    .cfg-node.priority-critical,.cfg-node.priority-high { box-shadow:0 0 0 2px rgba(255,209,102,.45); }
+    .cfg-node.priority-low,.cfg-node.priority-context { opacity:.72; }
+    .cfg-node.branch-alert { border-color:#ff6b6b; }
+    .node-role { font-size:11px; color:var(--hi); margin:3px 0; }
+    .node-reason { font-size:11px; color:var(--muted); line-height:1.25; }
+    .branch-explain { margin-top:5px; border-top:1px solid var(--line); padding-top:5px; font-size:11px; }
+    .branch-explain b { color:var(--hi); }
+    .analyst-path-panel { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px; }
+    .analyst-path-panel .card { margin:0; }
+    .cg-open-btn,.cg-focus-btn { padding:3px 6px; margin-top:4px; font-size:10px; }
+    .popup-guidance { border-left:3px solid var(--hi); padding:6px 8px; background:rgba(255,209,102,.08); border-radius:5px; margin:6px 0; }
+
   </style>
 </head>
 <body class="theme-dark">
@@ -533,7 +538,7 @@
         <input type="file" id="jsonFile" accept="application/json,.json" />
         <button id="loadJson">Load JSON</button>
       </details>
-      <div id="sampleBox" class="sample-box small muted">No sample loaded.</div>
+      <div id="sampleBox" class="sample-box small muted">Sample yüklenmedi.</div>
     </section>
 
     <section class="pane-card output-log-card" id="leftOutputCard">
@@ -569,7 +574,7 @@
       <div id="sectionsNav" class="sections-nav small muted">Load analysis to list sections.</div>
     </section>
   </aside>
-  <div class="splitter splitter-left" data-splitter="left" title="Drag to resize the left panel"></div>
+  <div class="splitter splitter-left" data-splitter="left" title="Sürükleyerek sol paneli yeniden boyutlandır"></div>
 
   <section class="center-pane">
     <section id="summaryPage" class="module-page" style="display:none">
@@ -579,28 +584,28 @@
     </section>
 
     <section id="findingsPage" class="module-page">
-      <div class="page-head"><h2>Findings</h2><p class="muted small">Detected findings shown with their evidence model, for false-positive review.</p></div>
+      <div class="page-head"><h2>Findings</h2><p class="muted small">False positive kontrolü için kanıt modeliyle birlikte tespit edilen bulgular.</p></div>
       <div id="findings" class="cards-list"></div>
     </section>
 
     <section id="analystPage" class="module-page">
-      <div class="page-head"><h2>Analyst Priority Plan</h2><p class="muted small">Shows where to start your debugger/IDA/Ghidra review.</p></div>
-      <div class="pane-card"><div id="analystMirror" class="small muted">Once analysis is loaded, the unified analysis plan is summarized here.</div></div>
+      <div class="page-head"><h2>Analyst Priority Plan</h2><p class="muted small">Debugger/IDA/Ghidra incelemesine nereden başlanacağını gösterir.</p></div>
+      <div class="pane-card"><div id="analystMirror" class="small muted">Analiz yüklendiğinde birleşik analiz planı burada özetlenir.</div></div>
       <div class="pane-card"><h3>Technical Guide</h3><div id="guideTab"></div></div>
     </section>
 
     <section id="breakpointsPage" class="module-page">
-      <div class="page-head"><h2>Possible Breakpoints</h2><p class="muted small">Separate verification points for debugger, IDA/x64dbg, and Frida.</p></div>
+      <div class="page-head"><h2>Possible Breakpoints</h2><p class="muted small">Debugger, IDA/x64dbg ve Frida için ayrı doğrulama noktaları.</p></div>
       <div id="bpTab" class="cards-list"></div>
     </section>
 
     <section id="chainsPage" class="module-page">
-      <div class="page-head"><h2>Behavior Chains</h2><p class="muted small">Shows APIs as behavior chains, not as isolated calls.</p></div>
+      <div class="page-head"><h2>Behavior Chains</h2><p class="muted small">API'leri tek tek değil, davranış zinciri olarak gösterir.</p></div>
       <div id="chainsTab"></div>
     </section>
 
     <section id="iocsPage" class="module-page">
-      <div class="page-head"><h2>IOCs</h2><p class="muted small">Portable IOC list for threat hunting and reporting.</p></div>
+      <div class="page-head"><h2>IOCs</h2><p class="muted small">Threat hunting ve raporlamaya taşınabilir IOC listesi.</p></div>
       <div id="iocTab"></div>
     </section>
 
@@ -623,13 +628,13 @@
       </div>
       <div class="re-workspace" id="disasmWorkspace">
         <div class="disasm-panel"><div id="listing" class="listing"></div></div>
-        <div class="workspace-mid-splitter" id="workspaceMidSplitter" title="Adjust Disassembly / Pseudocode width"></div>
+        <div class="workspace-mid-splitter" id="workspaceMidSplitter" title="Disassembly / Pseudocode genişliğini ayarla"></div>
         <div class="pseudo-panel"><h3>Pseudocode</h3><div id="pseudoContent"><p class="muted small">Select a function to view pseudo-code / decompiler output.</p></div></div>
       </div>
       <div class="workspace-data-view" id="workspaceDataView"></div>
     </section>
   </section>
-  <div class="splitter splitter-right" data-splitter="right" title="Drag to resize the right panel"></div>
+  <div class="splitter splitter-right" data-splitter="right" title="Sürükleyerek sağ paneli yeniden boyutlandır"></div>
 
   <aside class="right-pane">
     <div class="right-tabs tabs">
@@ -1213,19 +1218,45 @@ function graphPath(a,b,nodeW,nodeH,kind){
   const mid=(y1+y2)/2;
   return `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`;
 }
+function branchExplainHtml(ex){
+  if(!ex) return '';
+  const meaning=(ex.meaning||[]).map(x=>`<div>• ${esc(x)}</div>`).join('');
+  return `<div class="branch-explain">
+    <b>${esc(ex.category||'Branch explanation')}</b>${ex.api?` ${tag(ex.api,'api')}`:''}<br>
+    <span class="muted">Jump:</span> <span class="mono warn">${esc(ex.jump_mnemonic||'')}</span>
+    <span class="muted">taken →</span> <span class="mono">${esc(ex.true_target||'unknown')}</span>
+    <span class="muted">not taken →</span> <span class="mono">${esc(ex.false_target||'unknown')}</span>
+    ${meaning?`<div style="margin-top:3px">${meaning}</div>`:''}
+    ${ex.analyst_guidance?`<div class="popup-guidance">${esc(ex.analyst_guidance)}</div>`:''}
+  </div>`;
+}
 function renderGraphView(el){
   const fn=selectedFnName();
   const g=(current.basic_blocks||{})[fn];
-  if(!fn||!g){ el.innerHTML=`<div class="empty-state"><h3>Graph View</h3><p class="small muted">No Ghidra BasicBlockModel graph exported for the selected function.</p></div>`; return; }
+  if(!fn||!g){ el.innerHTML=`<div class="empty-state"><h3>Function Control Flow Explainer</h3><p class="small muted">Select one function that has Ghidra BasicBlockModel export. This view must show only the selected function, not the whole binary.</p></div>`; return; }
   let nodes=g.nodes||[], edges=g.edges||[];
   const q=(document.getElementById('graphSearch')?.value||'').trim().toLowerCase();
   const layout=layoutBasicBlocks(nodes, edges);
   const {pos,width,height,nodeW,nodeH}=layout;
   const paths=edges.map((e,i)=>{const a=pos[e.from], b=pos[e.to]; if(!a||!b) return ''; const kind=edgeKind(e); const d=graphPath(a,b,nodeW,nodeH,kind); const lx=(a.x+b.x+nodeW)/2, ly=(a.y+b.y+nodeH)/2; return `<path class="cfg-edge ${kind}" d="${d}" marker-end="url(#arrow-${kind})"/><text x="${lx}" y="${ly}" class="cfg-edge-label ${kind}">${esc((e.type||kind).toString().slice(0,18))}</text>`;}).join('');
-  const htmlNodes=nodes.map((n,i)=>{const p=pos[n.id]; const instr=(n.instructions||[]).slice(0,7); const txt=instr.map(x=>`${x.address||''}  ${x.mnemonic||''} ${x.operands||''}`.trim()).join('\n'); const flags=nodeFlags(n,i,edges); const codeClass=n.code_class||((n.instructions||[])[0]||{}).code_class||'user_code'; const selected=graphState.selected===n.id?'selected':''; const hit=q && JSON.stringify(n).toLowerCase().includes(q); return `<div class="cfg-node ${flags} ${esc(codeClass)} ${selected}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH-18}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')"><h4 class="mono"><span>${sectionBadge(n.section||((n.instructions||[])[0]||{}).section)} ${esc(n.start)} → ${esc(n.end||'')}</span>${i===0?'<span class="tag action">entry</span>':''}${codeBadge(codeClass)}</h4><pre>${esc(txt || 'No instructions exported')}</pre><div class="small muted">${(n.instructions||[]).length} instructions ${instr.length<(n.instructions||[]).length?'· trimmed':''}</div></div>`;}).join('');
+  const htmlNodes=nodes.map((n,i)=>{
+    const p=pos[n.id]; const instr=(n.instructions||[]).slice(0,6);
+    const txt=instr.map(x=>`${x.address||''}  ${x.mnemonic||''} ${x.operands||''}`.trim()).join('\n');
+    const flags=nodeFlags(n,i,edges); const codeClass=n.code_class||((n.instructions||[])[0]||{}).code_class||'user_code';
+    const selected=graphState.selected===n.id?'selected':''; const hit=q && JSON.stringify(n).toLowerCase().includes(q);
+    const ex=n.branch_explanation; const alert=ex?'branch-alert':'';
+    return `<div class="cfg-node ${flags} ${esc(codeClass)} ${selected} ${alert}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;min-height:${nodeH-18}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')">
+      <h4 class="mono"><span>${sectionBadge(n.section||((n.instructions||[])[0]||{}).section)} ${esc(n.start)} → ${esc(n.end||'')}</span>${i===0?'<span class="tag action">entry</span>':''}${codeBadge(codeClass)}</h4>
+      ${ex?`<div class="node-role">${esc(ex.category||'Decision point')}</div>`:''}
+      <pre>${esc(txt || 'No instructions exported')}</pre>
+      <div class="small muted">${(n.instructions||[]).length} instructions ${instr.length<(n.instructions||[]).length?'· trimmed':''}</div>
+      ${ex?branchExplainHtml(ex):''}
+    </div>`;
+  }).join('');
   const miniScale=Math.min(0.20, 150/Math.max(width,1), 100/Math.max(height,1));
   const mini=nodes.map(n=>{const p=pos[n.id];return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(8,nodeW*miniScale)}px;height:${Math.max(5,nodeH*miniScale)}px"></div>`;}).join('');
-  el.innerHTML=`<div class="graph-toolbar"><div><h3>IDA-style Basic Block Graph</h3><span class="muted small mono">${esc(fn)} | ${nodes.length} blocks, ${edges.length} edges</span></div><div class="graph-controls"><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
+  const cf=g.control_flow_summary||{};
+  el.innerHTML=`<div class="graph-toolbar"><div><h3>Function Control Flow Explainer</h3><span class="muted small mono">${esc(fn)} | ${nodes.length} blocks, ${edges.length} edges · ${cf.branch_explanation_count||0} explained branch(es), ${cf.anti_analysis_gate_count||0} anti-analysis gate(s)</span></div><div class="graph-controls"><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'This Block Graph is scoped to the selected function. Click branch nodes to inspect taken/not-taken logic and dynamic debugging guidance.')}</div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
   bindGraphPanZoom();
 }
 function applyGraphTransform(){ const st=document.getElementById('graphStage'); if(st) st.style.transform=`translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})`; }
@@ -1242,93 +1273,69 @@ function bindGraphPanZoom(){
 }
 
 // ── Interprocedural call graph (whole-binary "where does flow go" navigator) ──
-// ── Interprocedural call graph (whole-binary "where does flow go" navigator) ──
-// Starts from the program entry point (like opening a binary in IDA) and lets
-// the analyst walk outward call-by-call, rather than dumping every function
-// and every edge on screen at once.
-let cgState = {
-  scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0,
-  selected:null, mode:'entry', depth:3, edgeFocus:true, highlightExit:true, exitOnly:false,
-  autoSelected:false,
-};
+let cgState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null, mode:'analyst'};
 
 function cgNodeLabel(n){
   const l = n.label || n.id || '';
   return l.length > 28 ? l.slice(0, 26) + '…' : l;
 }
 
-function cgForwardAdj(edges){
-  const adj = {};
-  edges.forEach(e => { (adj[e.from] ||= []).push(e.to); });
-  return adj;
-}
-
 function cgVisibleSet(graph){
-  const allNodes = graph.nodes || [], allEdges = graph.edges || [];
-  const byId = Object.fromEntries(allNodes.map(n => [n.id, n]));
-  let keep;
-  if (cgState.mode === 'all') {
-    keep = new Set(allNodes.map(n => n.id));
-  } else if (cgState.mode === 'flagged') {
-    // Every flagged/root function plus its direct neighbors.
-    keep = new Set();
-    allNodes.forEach(n => { if ((n.severity && n.severity !== 'info') || n.is_root) keep.add(n.id); });
-    allEdges.forEach(e => { if (keep.has(e.from)) keep.add(e.to); if (keep.has(e.to)) keep.add(e.from); });
-  } else {
-    // 'entry': walk forward from the program entry point up to N call-hops,
-    // the way an analyst would step through a binary from main outward. Any
-    // flagged/suspicious function is always kept even past the depth limit,
-    // so risk isn't hidden just because it's buried deep in the call tree.
-    const adj = cgForwardAdj(allEdges);
-    keep = new Set();
-    const entry = graph.entry_node;
-    if (entry && byId[entry]) {
-      const q = [[entry, 0]]; keep.add(entry);
-      let qi = 0;
-      while (qi < q.length) {
-        const [id, d] = q[qi++];
-        if (d >= cgState.depth) continue;
-        (adj[id]||[]).forEach(to => { if(!keep.has(to)){ keep.add(to); q.push([to, d+1]); } });
-      }
+  const nodes = graph.nodes || [], edges = graph.edges || [];
+  if (cgState.mode === 'all') return {nodes, edges};
+  if (cgState.mode === 'analyst') {
+    const path = graph.analyst_path || {};
+    const keep = new Set(path.node_ids || []);
+    if (cgState.selected) {
+      keep.add(cgState.selected);
+      edges.forEach(e=>{ if(e.from===cgState.selected) keep.add(e.to); if(e.to===cgState.selected) keep.add(e.from); });
     }
-    allNodes.forEach(n => { if (n.severity && n.severity !== 'info') keep.add(n.id); });
-    allEdges.forEach(e => { if (keep.has(e.from) && (byId[e.to]?.severity && byId[e.to].severity !== 'info')) keep.add(e.to); });
+    const edgeKeys = new Set((path.edge_keys||[]).map(x=>x.join('|')));
+    const nodeSet = new Set(nodes.filter(n => keep.has(n.id)).map(n => n.id));
+    return {
+      nodes: nodes.filter(n => nodeSet.has(n.id)),
+      edges: edges.filter(e => nodeSet.has(e.from) && nodeSet.has(e.to) && (edgeKeys.size===0 || edgeKeys.has([e.from,e.to,e.kind].join('|')) || cgState.selected)),
+    };
   }
+  // Highlighted view: suspicious/root plus direct neighbors. No deletion; All Graph restores every node.
+  const keep = new Set();
+  nodes.forEach(n => { if ((n.severity && n.severity !== 'info') || n.is_root || ['critical','high','medium'].includes(n.priority)) keep.add(n.id); });
   if (cgState.selected) keep.add(cgState.selected);
-  if (cgState.exitOnly) {
-    const exitKeep = new Set();
-    allNodes.forEach(n => { if ((n.reaches_exit || n.is_exit_api) && keep.has(n.id)) exitKeep.add(n.id); });
-    if (graph.entry_node) exitKeep.add(graph.entry_node);
-    if (cgState.selected) exitKeep.add(cgState.selected);
-    keep = exitKeep;
-  }
-  const nodes = allNodes.filter(n => keep.has(n.id));
-  const edges = allEdges.filter(e => keep.has(e.from) && keep.has(e.to));
-  return {nodes, edges};
+  edges.forEach(e => { if (keep.has(e.from)) keep.add(e.to); if (keep.has(e.to)) keep.add(e.from); });
+  const nodeSet = new Set(nodes.filter(n => keep.has(n.id)).map(n => n.id));
+  return {
+    nodes: nodes.filter(n => nodeSet.has(n.id)),
+    edges: edges.filter(e => nodeSet.has(e.from) && nodeSet.has(e.to)),
+  };
+}
+function cgDetailsHtml(n){
+  const reasons=(n.reasons||[]).slice(0,4).map(x=>`<div>• ${esc(x)}</div>`).join('');
+  const warns=(n.warnings||[]).slice(0,2).map(x=>`<div class="warn">⚠ ${esc(x)}</div>`).join('');
+  const next=(n.next||[]).slice(0,4).map(x=>`<div>→ <span class="mono">${esc(x.target)}</span> <span class="muted">${esc(x.role||'')}</span></div>`).join('');
+  return `<div class="node-role">${esc(n.role||'Context')}</div><div class="node-reason">${reasons}${warns}${next?`<div style="margin-top:3px"><b>Next</b>${next}</div>`:''}</div>`;
+}
+function renderAnalystPathPanel(graph){
+  const path=graph.analyst_path||{};
+  const steps=(path.steps||[]).slice(0,4).map(s=>`<div class="analysis-step"><span class="num">${esc(s.step)}</span><div><b>${esc(s.function)}</b> ${tag(s.role||'start','action')}<br><span class="small muted mono">${esc(s.entry||'')}</span><div class="small">${esc(s.why||'')}</div></div></div>`).join('');
+  return `<div class="analyst-path-panel"><div class="card"><b>Analyst Path Graph</b><p class="small muted">${esc(path.summary||'Entry/main path plus suspicious API/function routes.')}</p></div><div class="card"><b>Start here</b>${steps||'<div class="small muted">No root candidate detected.</div>'}</div></div>`;
 }
 
-function layoutCallGraph(nodes, edges, entryId){
+function layoutCallGraph(nodes, edges){
   const idset=new Set(nodes.map(n=>n.id));
   const indeg=Object.fromEntries(nodes.map(n=>[n.id,0]));
   const adj=Object.fromEntries(nodes.map(n=>[n.id,[]]));
   edges.forEach(e=>{ if(idset.has(e.from)&&idset.has(e.to)){ adj[e.from].push(e.to); indeg[e.to]++; }});
-  // Root the layering at the true entry point when it's part of the visible
-  // set -- this is what makes the graph read top-down like IDA's "flow from
-  // main" instead of scattering unrelated roots across the top row.
+  const sources=nodes.filter(n=>indeg[n.id]===0).map(n=>n.id);
   const depth={};
-  const q=[];
-  if (entryId && idset.has(entryId)) { depth[entryId]=0; q.push(entryId); }
-  nodes.forEach(n=>{ if(indeg[n.id]===0 && depth[n.id]===undefined){ depth[n.id]=0; q.push(n.id); } });
+  const q=[...sources]; sources.forEach(s=>{depth[s]=0;});
   for(let qi=0; qi<q.length && qi<20000; qi++){
     const id=q[qi];
     (adj[id]||[]).forEach(to=>{ if(depth[to]===undefined || depth[to]>depth[id]+1){ depth[to]=depth[id]+1; q.push(to); }});
   }
-  let maxSeen = Math.max(0, ...Object.values(depth));
-  nodes.forEach((n,i)=>{ if(depth[n.id]===undefined) depth[n.id]=maxSeen+1+Math.floor(i/4); });
+  nodes.forEach((n,i)=>{ if(depth[n.id]===undefined) depth[n.id]=Math.floor(i/4); });
   const levels={};
   nodes.forEach(n=>{ (levels[depth[n.id]] ||= []).push(n); });
-  Object.values(levels).forEach(level => level.sort((a,b)=> (a.id<b.id?-1:1)));
-  const pos={}; const nodeW=250,nodeH=112,gapX=54,gapY=72;
+  const pos={}; const nodeW=280,nodeH=150,gapX=60,gapY=80;
   Object.keys(levels).map(Number).sort((a,b)=>a-b).forEach(l=>{
     levels[l].forEach((n,i)=>{ pos[n.id]={x:40+i*(nodeW+gapX), y:40+l*(nodeH+gapY)}; });
   });
@@ -1337,17 +1344,7 @@ function layoutCallGraph(nodes, edges, entryId){
   return {pos,width:80+maxPer*(nodeW+gapX),height:80+(maxLevel+1)*(nodeH+gapY),nodeW,nodeH};
 }
 
-function cgEdgeKind(e){
-  if (e.leads_to_exit && cgState.highlightExit) return 'exit-path';
-  return e.kind==='call_api' ? 'jump' : 'fallthrough';
-}
-
-function cgEdgeTitle(e){
-  const verb = e.kind==='call_api' ? 'invokes' : 'calls';
-  const exitNote = e.leads_to_exit ? ' — leads to process/thread exit' : '';
-  const countNote = e.call_count > 1 ? ` (${e.call_count} call sites)` : '';
-  return `${e.from} ${verb} ${e.to}${countNote}${exitNote}`;
-}
+function cgEdgeKind(e){ return e.kind==='call_api' ? 'jump' : 'fallthrough'; }
 
 function renderCallGraphView(el){
   const graph = current.interprocedural_graph;
@@ -1355,30 +1352,21 @@ function renderCallGraphView(el){
     el.innerHTML = `<div class="empty-state"><h3>Call Graph</h3><p class="small muted">No interprocedural_graph in this analysis result. Re-run analysis with the backend that exports it (semantic_disasm.v7+).</p></div>`;
     return;
   }
-  // First time this tab is opened for a sample, start focused on the real
-  // entry point instead of an empty/unfocused graph.
-  if (!cgState.autoSelected) { cgState.selected = graph.entry_node || null; cgState.autoSelected = true; }
-
   const q=(document.getElementById('cgSearch')?.value||'').trim().toLowerCase();
   const {nodes, edges} = cgVisibleSet(graph);
-  const layout = layoutCallGraph(nodes, edges, graph.entry_node);
+  const layout = layoutCallGraph(nodes, edges);
   const {pos,width,height,nodeW,nodeH} = layout;
-
   const neighborIds = new Set();
   if (cgState.selected) {
     edges.forEach(e=>{ if(e.from===cgState.selected) neighborIds.add(e.to); if(e.to===cgState.selected) neighborIds.add(e.from); });
   }
-  const edgeVisible = e => !cgState.edgeFocus || !cgState.selected || e.from===cgState.selected || e.to===cgState.selected;
-
   const paths = edges.map(e=>{
     const a=pos[e.from], b=pos[e.to]; if(!a||!b) return '';
-    if (!edgeVisible(e)) return '';
     const kind=cgEdgeKind(e);
     const d=graphPath(a,b,nodeW,nodeH,kind);
     const dim = cgState.selected && e.from!==cgState.selected && e.to!==cgState.selected ? 'dim' : '';
-    return `<path class="cfg-edge ${kind} ${dim}" d="${d}" marker-end="url(#cg-arrow-${kind})"><title>${esc(cgEdgeTitle(e))}</title></path>`;
+    return `<path class="cfg-edge ${kind} ${dim}" d="${d}" marker-end="url(#cg-arrow-${kind})"/>`;
   }).join('');
-
   const htmlNodes = nodes.map(n=>{
     const p=pos[n.id]; if(!p) return '';
     const selected = cgState.selected===n.id ? 'selected' : '';
@@ -1386,56 +1374,41 @@ function renderCallGraphView(el){
     const hit = q && (n.label||'').toLowerCase().includes(q);
     const sevClass = n.severity ? `cg-sev-${n.severity}` : '';
     const rootClass = n.is_root ? 'cg-root' : '';
-    const entryClass = graph.entry_node===n.id ? 'cg-entry' : '';
-    const exitApiClass = n.is_exit_api ? 'cg-exit-api' : '';
-    const exitReachClass = (cgState.highlightExit && n.reaches_exit) ? 'cg-exit-reach' : '';
-    const entryTag = graph.entry_node===n.id ? tag('entry point','') : '';
     const subtitle = n.kind==='function'
       ? `${esc(n.entry||'')} · in ${n.in_degree} / out ${n.out_degree}`
-      : `called by ${n.in_degree} function(s)${n.is_exit_api?' · terminates process/thread':''}`;
-    const tags = entryTag + (n.behavior_tags||[]).slice(0,1).map(t=>tag(t,'action')).join(' ') +
-                 (n.severity && n.severity!=='info' ? tag(n.severity, n.severity) : '') +
-                 (cgState.highlightExit && n.reaches_exit && !n.is_exit_api ? tag('→ exit','') : '');
-    const preview = (n.preview||[]).length
-      ? `<div class="cg-preview mono">${n.preview.map(l=>esc(l)).join('\n')}</div>` : '';
-    const openBtn = n.kind==='function' ? `<button class="cg-open-btn" onclick="event.stopPropagation();openFunctionFromGraph('${esc(n.id)}')">Open in disassembly ↗</button>` : '';
-    return `<div class="cfg-node kind-${n.kind} ${esc(n.code_class||'unknown')} ${sevClass} ${rootClass} ${entryClass} ${exitApiClass} ${exitReachClass} ${selected} ${dim}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectCallGraphNode('${esc(n.id)}')" title="${esc(n.label||n.id)}">
-      <h4 class="mono"><span>${esc(cgNodeLabel(n))}</span>${codeBadge(n.code_class)}</h4>
+      : `called by ${n.in_degree} function(s)`;
+    const tags = (n.behavior_tags||[]).slice(0,2).map(t=>tag(t,'action')).join(' ') +
+                 (n.priority ? tag(n.priority, n.priority==='critical'?'high':n.priority==='high'?'medium':'action') : '') +
+                 (n.severity && n.severity!=='info' ? tag(n.severity, n.severity) : '');
+    const openBtn = n.kind==='function' ? `<button class="cg-open-btn" onclick="event.stopPropagation();openFunctionFromGraph('${esc(n.id)}')">Open ↗</button>` : '';
+    const focusBtn = n.kind==='function' ? `<button class="cg-focus-btn" onclick="event.stopPropagation();selectedFunction='${esc(n.id)}';showWorkspaceTab('graph');renderWorkspaceTab();">Block Flow</button>` : '';
+    return `<div class="cfg-node kind-${n.kind} ${esc(n.code_class||'unknown')} ${sevClass} ${rootClass} priority-${esc(n.priority||'context')} ${selected} ${dim}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;min-height:${nodeH}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectCallGraphNode('${esc(n.id)}')">
+      <h4 class="mono"><span title="${esc(n.label||n.id)}">${esc(cgNodeLabel(n))}</span>${codeBadge(n.code_class)}</h4>
       <div class="small muted">${subtitle}</div>
       <div class="small">${tags}</div>
-      ${preview}
-      ${openBtn}
+      ${cgDetailsHtml(n)}
+      ${openBtn}${focusBtn}
     </div>`;
   }).join('');
-
   const miniScale = Math.min(0.20, 150/Math.max(width,1), 100/Math.max(height,1));
   const mini = nodes.map(n=>{ const p=pos[n.id]; if(!p) return ''; return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(6,nodeW*miniScale)}px;height:${Math.max(4,nodeH*miniScale)}px"></div>`; }).join('');
   const stats = graph.stats || {};
-  el.innerHTML = `<div class="graph-toolbar">
-      <div><h3>Interprocedural Call Graph</h3><span class="muted small mono">${nodes.length} shown / ${stats.node_count ?? graph.nodes.length} total · ${edges.length} edges · ${stats.exit_reachable_count||0} reach an exit call</span></div>
+  el.innerHTML = `${renderAnalystPathPanel(graph)}<div class="graph-toolbar">
+      <div><h3>Analyst Path Graph</h3><span class="muted small mono">${nodes.length} shown / ${stats.node_count ?? graph.nodes.length} total · ${edges.length} edges · default view is guidance, not deletion</span></div>
       <div class="graph-controls">
-        <select id="cgMode" onchange="cgState.mode=this.value; renderWorkspaceTab();" title="Which part of the graph to draw">
-          <option value="entry" ${cgState.mode==='entry'?'selected':''}>From entry point</option>
-          <option value="flagged" ${cgState.mode==='flagged'?'selected':''}>Flagged + neighbors</option>
+        <select id="cgMode" onchange="cgState.mode=this.value; renderWorkspaceTab();">
+          <option value="analyst" ${cgState.mode==='analyst'?'selected':''}>Analyst Path</option>
+          <option value="flagged" ${cgState.mode==='flagged'?'selected':''}>Priority + neighbors</option>
           <option value="all" ${cgState.mode==='all'?'selected':''}>All functions/APIs</option>
         </select>
-        ${cgState.mode==='entry' ? `<label class="small">Depth <input type="number" id="cgDepth" min="1" max="8" value="${cgState.depth}" style="width:44px" onchange="cgState.depth=Math.max(1,Math.min(8,parseInt(this.value)||3)); renderWorkspaceTab();"></label>` : ''}
         <input id="cgSearch" class="graph-search" placeholder="Search function/API" value="${esc(q)}" oninput="renderWorkspaceTab()">
-        <button onclick="cgZoom(1.15)">＋</button><button onclick="cgZoom(0.87)">－</button><button onclick="cgFit()">Fit</button><button onclick="cgFocusEntry()">⌂ Entry</button>
+        <button onclick="cgZoom(1.15)">＋</button><button onclick="cgZoom(0.87)">－</button><button onclick="cgFit()">Fit</button><button onclick="cgReset()">Reset</button>
       </div>
-    </div>
-    <div class="cg-legend">
-      <label class="small"><input type="checkbox" ${cgState.edgeFocus?'checked':''} onchange="cgState.edgeFocus=this.checked; renderWorkspaceTab();"> Only selected node's edges</label>
-      <label class="small"><input type="checkbox" ${cgState.highlightExit?'checked':''} onchange="cgState.highlightExit=this.checked; renderWorkspaceTab();"> Highlight exit paths</label>
-      <label class="small"><input type="checkbox" ${cgState.exitOnly?'checked':''} onchange="cgState.exitOnly=this.checked; renderWorkspaceTab();"> Exit paths only</label>
-      <span><i style="color:#3E6D94"></i> calls function</span>
-      <span><i class="dash" style="color:#A67C52"></i> invokes API</span>
-      <span><i style="color:#9D413A"></i> leads to exit</span>
     </div>
     <div class="graph-shell">
       <div id="cgViewport" class="graph-viewport">
         <div id="cgStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${cgState.x}px,${cgState.y}px) scale(${cgState.scale})">
-          <svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['jump','fallthrough','exit-path'].map(k=>`<marker id="cg-arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>
+          <svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['jump','fallthrough'].map(k=>`<marker id="cg-arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>
           ${htmlNodes}
         </div>
       </div>
@@ -1447,9 +1420,9 @@ function renderCallGraphView(el){
 function selectCallGraphNode(id){ cgState.selected = (cgState.selected===id) ? null : id; renderWorkspaceTab(); }
 function openFunctionFromGraph(id){ showWorkspaceTab('disasm'); openFunction(id); }
 function cgApplyTransform(){ const st=document.getElementById('cgStage'); if(st) st.style.transform=`translate(${cgState.x}px,${cgState.y}px) scale(${cgState.scale})`; }
-function cgZoom(f){ cgState.scale=Math.max(.2,Math.min(2.5,cgState.scale*f)); cgApplyTransform(); }
-function cgFit(){ const shell=document.querySelector('.graph-shell'); const stage=document.getElementById('cgStage'); if(!shell||!stage)return; const w=parseFloat(stage.style.width)||1000,h=parseFloat(stage.style.height)||700; const sc=Math.max(.2,Math.min(1.6,Math.min((shell.clientWidth-40)/w,(shell.clientHeight-40)/h))); cgState.scale=sc; cgState.x=20; cgState.y=20; cgApplyTransform(); }
-function cgFocusEntry(){ const graph=current.interprocedural_graph; if(!graph) return; cgState.selected=graph.entry_node||null; renderWorkspaceTab(); }
+function cgZoom(f){ cgState.scale=Math.max(.25,Math.min(2.5,cgState.scale*f)); cgApplyTransform(); }
+function cgReset(){ cgState={...cgState,scale:1,x:24,y:24}; cgApplyTransform(); }
+function cgFit(){ const shell=document.querySelector('.graph-shell'); const stage=document.getElementById('cgStage'); if(!shell||!stage)return; const w=parseFloat(stage.style.width)||1000,h=parseFloat(stage.style.height)||700; const sc=Math.max(.25,Math.min(1.6,Math.min((shell.clientWidth-40)/w,(shell.clientHeight-40)/h))); cgState.scale=sc; cgState.x=20; cgState.y=20; cgApplyTransform(); }
 function bindCallGraphPanZoom(){
   const vp=document.getElementById('cgViewport'); if(!vp) return;
   vp.onmousedown=e=>{ if(e.target.closest('.cfg-node,button,input,select')) return; cgState.dragging=true; cgState.sx=e.clientX; cgState.sy=e.clientY; cgState.ox=cgState.x; cgState.oy=cgState.y; vp.classList.add('dragging'); };
@@ -1508,8 +1481,8 @@ function renderAnalystMirror(data){
     ${w.why?`<p><b>Reason:</b> ${esc(w.why)}</p>`:''}
   </div>
   <div class="grid2">
-    <div class="card"><b>Evidence model</b><p class="small muted">Direct evidence is high priority. Inferred evidence should be corroborated with caller/callee context and string matches to reduce false positives.</p></div>
-    <div class="card"><b>Chain context</b><p class="small muted">${esc(chains.length)} behavior chain(s) found. Chains are a stronger analysis signal than isolated API findings.</p></div>
+    <div class="card"><b>Evidence model</b><p class="small muted">Direct evidence yüksek önceliklidir. Inferred evidence false positive azaltmak için caller/callee ve string eşleşmesiyle doğrulanmalıdır.</p></div>
+    <div class="card"><b>Chain context</b><p class="small muted">${esc(chains.length)} davranış zinciri bulundu. Zincirler tekil API bulgularından daha güçlü analiz sinyali üretir.</p></div>
   </div>
   <details open><summary>Ordered verification plan</summary>
     ${ordered.map((f,i)=>{const g=f.analyst_guidance||{}; const bp=g.primary_breakpoint||(f.addresses||[])[0]||f.function_entry||''; return `<div class="analysis-step"><div class="num">${i+1}</div><div>
@@ -1612,7 +1585,7 @@ function renderExecutiveBrief(data){
       <div><h4>${esc(f.behavior||'Finding')}</h4><p class="small muted">${esc(g.what_to_verify||g.why_important||f.summary||'Verify call sites, parameters, strings and caller/callee relation.')}</p></div>
       ${bp?`<button class="small" onclick="gotoAddress('${esc(bp)}');switchToWorkspace()">Open</button>`:'<span></span>'}
     </div>`;
-  }).join('') || '<p class="muted small">Not enough findings to produce an analysis plan.</p>';
+  }).join('') || '<p class="muted small">Analiz planı üretmek için yeterli bulgu yok.</p>';
   executiveBrief.innerHTML = `
     <div class="overview-clean">
       <div class="overview-card clean">
@@ -1630,7 +1603,7 @@ function renderExecutiveBrief(data){
         <h3>Risk & Evidence</h3>
         <div class="risk-box">
           <div class="risk-title ${riskCls}">Overall Risk: ${risk}</div>
-          <p class="small muted">The direct/inferred evidence split is verified in Findings and Analyst Plan. This screen is only a quick decision summary.</p>
+          <p class="small muted">Direct/inferred kanıt ayrımı Findings ve Analyst Plan içinde doğrulanır. Bu ekran yalnızca hızlı karar özetidir.</p>
           <div class="metric-row">
             <div class="metric"><b>${esc(findings.length)}</b><span class="muted small">Findings</span></div>
             <div class="metric"><b>${esc(chains.length)}</b><span class="muted small">Chains</span></div>
@@ -1661,7 +1634,7 @@ function renderExecutiveBrief(data){
       </div>
       <div class="overview-card clean live-trace">
         <h3>Static Trace Preview</h3>
-        ${live.map(x=>`<div class="live-row"><span class="mono muted">${esc(x.address||'')}</span><span>${tag(x.resolved_api||x.resolved_target||x.mnemonic||'call','api')}</span><span>${esc(x.behavior||x.analyst_action||x.operands||'')}</span></div>`).join('') || '<p class="muted small">No runtime/live trace. Static suspicious-call preview is shown here.</p>'}
+        ${live.map(x=>`<div class="live-row"><span class="mono muted">${esc(x.address||'')}</span><span>${tag(x.resolved_api||x.resolved_target||x.mnemonic||'call','api')}</span><span>${esc(x.behavior||x.analyst_action||x.operands||'')}</span></div>`).join('') || '<p class="muted small">Runtime/live trace yok. Static suspicious call preview burada gösterilir.</p>'}
       </div>
     </div>`;
 }
@@ -1776,6 +1749,7 @@ function inspect(ins){
   renderListing(current);
   const paramHtml = renderParams(ins.parameter_tracking);
   const retHtml   = renderReturn(ins.return_tracking);
+  const branchHtml = ins.branch_explanation ? `<details open><summary>Branch Explanation Engine</summary>${branchExplainHtml(ins.branch_explanation)}</details>` : '';
   inspectorEl.innerHTML = `
     <h3>Instruction Inspector</h3>
     <p><b>Function:</b> <span class="mono">${esc(ins.function)}</span>
@@ -1792,6 +1766,7 @@ function inspect(ins){
     <div style="margin:4px 0">${(ins.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
     <div>${(ins.buffers_to_dump||ins.dump_targets||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
     <div>${(ins.expected_iocs||[]).map(x=>tag('expect: '+x,'action')).join('')}</div>
+    ${branchHtml}
     <details open><summary>Parameter / return value tracking</summary>
       <b>Parameters</b>${paramHtml}<b>Return value</b>${retHtml}
     </details>
