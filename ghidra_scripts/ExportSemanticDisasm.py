@@ -495,6 +495,18 @@ def export_sample():
     m["image_base"] = addr(currentProgram.getImageBase())
     m["min_address"] = addr(currentProgram.getMinAddress())
     m["max_address"] = addr(currentProgram.getMaxAddress())
+    # The enricher's entry-route builder (_v5_entry_addr) reads sample.entry_point
+    # first and only falls back to guessing from function names. Without this the
+    # Entry -> CRT startup -> main route is heuristic instead of authoritative.
+    try:
+        eit = currentProgram.getSymbolTable().getExternalEntryPointIterator()
+        if eit.hasNext():
+            ep = eit.next()
+            m["entry_point"] = addr(ep)
+            f = currentProgram.getFunctionManager().getFunctionContaining(ep)
+            m["entry_function"] = safe(f.getName()) if f is not None else None
+    except Exception:
+        pass
     try:
         p = currentProgram.getExecutablePath()
         if p and os.path.exists(p):

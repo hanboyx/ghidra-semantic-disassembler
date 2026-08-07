@@ -5,7 +5,9 @@
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "image_base": "0x00400000",
     "language": "x86:LE:32:default",
-    "executable_format": "Portable Executable (PE)"
+    "executable_format": "Portable Executable (PE)",
+    "entry_point": "0x00401000",
+    "entry_function": "sub_401000"
   },
   "functions": [
     {
@@ -14,9 +16,17 @@
       "end": "0x00401080",
       "size": 128,
       "callers": [],
-      "callees": ["KERNEL32.dll!LoadLibraryA", "KERNEL32.dll!GetProcAddress"],
-      "imports": ["KERNEL32.dll!LoadLibraryA", "KERNEL32.dll!GetProcAddress"],
-      "strings": ["kernel32.dll"],
+      "callees": [
+        "KERNEL32.dll!LoadLibraryA",
+        "KERNEL32.dll!GetProcAddress"
+      ],
+      "imports": [
+        "KERNEL32.dll!LoadLibraryA",
+        "KERNEL32.dll!GetProcAddress"
+      ],
+      "strings": [
+        "kernel32.dll"
+      ],
       "decompiled": "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }"
     }
   ],
@@ -31,7 +41,9 @@
       "flow_type": "CALL",
       "function": "sub_401000",
       "is_function_entry": false,
-      "refs_from": ["0x004020a0:READ"],
+      "refs_from": [
+        "0x004020a0:READ"
+      ],
       "refs_to": [],
       "resolved_target": "KERNEL32.dll!LoadLibraryA",
       "semantic_tags": []
@@ -46,18 +58,35 @@
       "flow_type": "CALL",
       "function": "sub_401000",
       "is_function_entry": false,
-      "refs_from": ["0x004020a4:READ"],
+      "refs_from": [
+        "0x004020a4:READ"
+      ],
       "refs_to": [],
       "resolved_target": "KERNEL32.dll!GetProcAddress",
       "semantic_tags": []
     }
   ],
   "imports": [
-    {"library": "KERNEL32.dll", "name": "LoadLibraryA", "address": "0x004020a0", "full_name": "KERNEL32.dll::LoadLibraryA"},
-    {"library": "KERNEL32.dll", "name": "GetProcAddress", "address": "0x004020a4", "full_name": "KERNEL32.dll::GetProcAddress"}
+    {
+      "library": "KERNEL32.dll",
+      "name": "LoadLibraryA",
+      "address": "0x004020a0",
+      "full_name": "KERNEL32.dll::LoadLibraryA"
+    },
+    {
+      "library": "KERNEL32.dll",
+      "name": "GetProcAddress",
+      "address": "0x004020a4",
+      "full_name": "KERNEL32.dll::GetProcAddress"
+    }
   ],
   "strings": [
-    {"address": "0x00403000", "value": "kernel32.dll", "length": 12, "function": "sub_401000"}
+    {
+      "address": "0x00403000",
+      "value": "kernel32.dll",
+      "length": 12,
+      "function": "sub_401000"
+    }
   ],
   "xrefs": []
 }
