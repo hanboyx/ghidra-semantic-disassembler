@@ -45,7 +45,9 @@ python3 runner/run_ghidra_export.py \
 
 ## v0.3 yeni alanlar
 
-Çıktı şeması: `fridascope.semantic_disasm.v3`
+Çıktı şeması `SCHEMA_VERSION` sabitiyle `backend/semantic_enricher.py` içinde
+tanımlıdır; güncel sürüm ve geçmişi için `docs/SCHEMA.md`. (Bu satır uzun süre
+`v3` yazıyordu, kod ise `v7` üretiyordu — sürüm artık burada tekrarlanmıyor.)
 
 Yeni alanlar:
 

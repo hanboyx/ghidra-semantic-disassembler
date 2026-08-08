@@ -26,6 +26,11 @@ from api_knowledge_base import (
     dump_targets_for_api, watchers_for_api,
 )
 
+# The only place the output schema version is defined. Bump it on any breaking
+# change to the emitted document, and update docs/SCHEMA.md in the same commit —
+# tests/test_enricher_smoke.py fails if the two disagree.
+SCHEMA_VERSION = "fridascope.semantic_disasm.v7"
+
 SEVERITY_ORDER = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
 BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$")
 
@@ -1776,7 +1781,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     analyst_workflow = build_analyst_workflow(findings, behavior_chains, breakpoint_candidates, iocs)
     interprocedural_graph = build_interprocedural_graph(raw, ctx, function_summaries, findings)
     return {
-        "schema_version": "fridascope.semantic_disasm.v7",
+        "schema_version": SCHEMA_VERSION,
         "engine": {"base": "ghidra-headless", "enrichment": "fridascope-semantic-rules-v8-analyst-path-branch-explainer"},
         "sample": raw.get("sample", {}),
         "analyst_workflow": analyst_workflow,

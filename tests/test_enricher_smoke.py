@@ -6,10 +6,24 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich
+from semantic_enricher import enrich, SCHEMA_VERSION
 
 raw = json.loads((ROOT / "examples" / "sample_raw_ghidra.json").read_text())
 out = enrich(raw)
+
+# ── Schema version ────────────────────────────────────────────────────────────
+# README and docs/FRIDASCOPE_INTEGRATION.md both claimed v3 while the code
+# emitted v7. docs/SCHEMA.md is now the only prose copy, pinned to the constant.
+assert out["schema_version"] == SCHEMA_VERSION, "emitted schema_version must be the constant"
+schema_doc = (ROOT / "docs" / "SCHEMA.md").read_text(encoding="utf-8")
+assert SCHEMA_VERSION in schema_doc, \
+    "docs/SCHEMA.md must document the current %s" % SCHEMA_VERSION
+for stale in (ROOT / "README.md", ROOT / "docs" / "FRIDASCOPE_INTEGRATION.md"):
+    text = stale.read_text(encoding="utf-8")
+    for hit in re.findall(r"fridascope\.semantic_disasm\.v\d+", text):
+        assert hit == SCHEMA_VERSION, \
+            "%s names %s but the code emits %s" % (stale.name, hit, SCHEMA_VERSION)
+
 assert out["findings"], "expected at least one finding"
 assert out["findings"][0]["behavior"] == "Dynamic API Resolution"
 

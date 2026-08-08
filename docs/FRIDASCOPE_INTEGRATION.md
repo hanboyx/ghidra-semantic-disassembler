@@ -9,7 +9,7 @@ POST /analyze
 multipart/form-data: file=@sample.exe
 ```
 
-Dönen JSON `fridascope.semantic_disasm.v3` formatındadır.
+Dönen JSON'un şema sürümü için `docs/SCHEMA.md`'ye bakın.
 
 ## FridaScope UI'da gösterilecek alanlar
 
