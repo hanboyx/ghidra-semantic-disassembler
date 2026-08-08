@@ -1,13 +1,15 @@
 # Ghidra Semantic Disassembler
 
-Ghidra headless motorunu kullanarak PE dosyalarını analiz eder ve FridaScope için analist odaklı semantic disassembly çıktısı üretir.
+Ghidra headless motorunu kullanarak PE dosyalarını analiz eden bağımsız bir semantic disassembly servisidir. Kendi web arayüzü ve komut satırı akışıyla tek başına çalışır; FridaScope entegrasyonu opsiyonel bir tüketici senaryosudur.
+
+> **Standalone service, optional FridaScope integration.** Bu depo FridaScope kaynak ağacının bir parçası değildir ve ayrı sürümlenir. Üretilen JSON genel amaçlı analiz tüketicileri tarafından kullanılabilir; `behavior_hints` alanları herhangi bir araca veya watcher dosya adına bağlı değildir.
 
 Bu sürümün amacı ham disassembly göstermek değil, analiste şu soruların cevabını vermektir:
 
 - Bu fonksiyona neden bakmalıyım?
 - Hangi API'ler yüzünden önemli?
 - Hangi adrese breakpoint koymalıyım?
-- Hangi Frida watcher ile çalıştırmalıyım?
+- Hangi dinamik analiz davranışını izlemeliyim?
 - Hangi buffer'ı dump etmeliyim?
 - Hangi IOC/evidence beklenmeli?
 - Call chain / behavior chain nasıl ilerliyor?
@@ -68,9 +70,9 @@ instructions[].why_important
 
 UI artık üç ana iş üretir:
 
-1. **Guide**: Fonksiyon, API, breakpoint, Frida watcher, dump hedefi ve beklenen IOC.
+1. **Guide**: Fonksiyon, API, breakpoint, davranış ipucu, dump hedefi ve beklenen IOC.
 2. **Chains**: Call-chain / behavior-chain ve takip rotası.
-3. **Breakpoints**: x64dbg/IDA breakpoint adayları ve Frida watcher önerileri.
+3. **Breakpoints**: x64dbg/IDA breakpoint adayları ve araçtan bağımsız `behavior_hints` önerileri.
 
 Örnek:
 
@@ -84,9 +86,9 @@ Dump: CryptDecrypt output buffer
 Expected IOC: domain, URL, IP, campaign id, mutex, embedded payload
 ```
 
-## FridaScope entegrasyon mantığı
+## Opsiyonel FridaScope entegrasyonu
 
-FridaScope backend bu servise PE dosyası gönderir, JSON çıktıyı alır ve DISASSEMBLER sekmesinde gösterir. Bu modül Ghidra'nın disassembler/function/xref/import çözümleme gücünü kullanır; malware davranış yorumu FridaScope semantic engine tarafından yapılır.
+FridaScope bu bağımsız servisin olası tüketicilerinden biridir. FridaScope backend servise PE dosyası gönderip JSON çıktısını DISASSEMBLER sekmesinde gösterebilir; ancak bu depo FridaScope'a çalışma zamanı veya kaynak kod bağımlılığı taşımaz. Entegrasyon sözleşmesi için `docs/FRIDASCOPE_INTEGRATION.md`, genel çıktı sözleşmesi için `docs/SCHEMA.md` kullanılmalıdır.
 
 
 ## v0.4 - API-aware Analyst Guidance
