@@ -23,13 +23,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from api_knowledge_base import (
     get_api_knowledge, action_for_api as kb_action_for_api, chain_role_for_api,
     parameter_tracking_for_api, return_tracking_for_api, expected_iocs_for_api,
-    dump_targets_for_api, watchers_for_api,
+    dump_targets_for_api, behavior_hints_for_api,
 )
 
 # The only place the output schema version is defined. Bump it on any breaking
 # change to the emitted document, and update docs/SCHEMA.md in the same commit —
 # tests/test_enricher_smoke.py fails if the two disagree.
-SCHEMA_VERSION = "fridascope.semantic_disasm.v7"
+SCHEMA_VERSION = "fridascope.semantic_disasm.v8"
 
 SEVERITY_ORDER = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
 BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$")
@@ -168,7 +168,7 @@ GUIDANCE = {
     "dynamic_api_resolution": {
         "look_at": "API resolver function and callers that consume resolved function pointers.",
         "why": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
-        "watchers": ["dynamic_resolver_watch.js", "loader_unpacker_watch.js"],
+        "behavior_hints": ["dynamic_api_resolution", "unpacking"],
         "dump": ["Resolved DLL names", "resolved API names", "function pointer return values"],
         "expect_iocs": ["DLL names", "API names", "API hash constants", "late-loaded modules"],
         "next": ["Break on GetProcAddress/LdrGetProcedureAddress.", "Log lpProcName/hash source and returned pointer.", "Follow callers that immediately call the resolved pointer."],
@@ -176,7 +176,7 @@ GUIDANCE = {
     "process_injection": {
         "look_at": "Remote process access → remote allocation/write → remote thread/APC execution chain.",
         "why": "This API sequence is a strong candidate for classic process injection.",
-        "watchers": ["process_injection_watch.js", "memory_watch.js"],
+        "behavior_hints": ["process_injection", "memory_activity"],
         "dump": ["WriteProcessMemory/NtWriteVirtualMemory buffer", "remote allocation base", "thread start address", "MZ/PE or shellcode bytes"],
         "expect_iocs": ["Injected PE header", "shellcode bytes", "target PID/process name", "thread start address"],
         "next": ["Break on WriteProcessMemory/NtWriteVirtualMemory and dump lpBuffer.", "Break on CreateRemoteThread/NtCreateThreadEx and compare startAddress with remote allocation.", "Check if buffer starts with MZ or high-entropy shellcode."],
@@ -184,7 +184,7 @@ GUIDANCE = {
     "remote_write_staging": {
         "look_at": "Remote process handle and remote write calls.",
         "why": "Remote write may be an injection stage even when the execution primitive is hidden or resolved dynamically.",
-        "watchers": ["process_injection_watch.js", "memory_watch.js"],
+        "behavior_hints": ["process_injection", "memory_activity"],
         "dump": ["WriteProcessMemory/NtWriteVirtualMemory buffer", "target process handle/PID"],
         "expect_iocs": ["Injected buffer", "target process", "remote base address"],
         "next": ["Dump remote-write buffer.", "Search following call chain for CreateRemoteThread, QueueUserAPC, SetThreadContext or indirect call."],
@@ -192,7 +192,7 @@ GUIDANCE = {
     "process_hollowing": {
         "look_at": "Suspended process creation, unmap, remote write, context modification and resume.",
         "why": "This sequence is consistent with process hollowing / RunPE behavior.",
-        "watchers": ["process_hollowing_watch.js", "process_injection_watch.js"],
+        "behavior_hints": ["process_hollowing", "process_injection"],
         "dump": ["replacement PE image", "SetThreadContext context", "new entry point"],
         "expect_iocs": ["unpacked payload PE", "created suspended process", "image base replacement"],
         "next": ["Break on CreateProcess with CREATE_SUSPENDED.", "Dump buffers passed to WriteProcessMemory.", "Inspect ResumeThread target context."],
@@ -200,7 +200,7 @@ GUIDANCE = {
     "unpacking_shellcode": {
         "look_at": "Memory allocation/protection followed by indirect call/jump.",
         "why": "Allocating memory, making it executable and transferring control is common in unpacking/shellcode loaders.",
-        "watchers": ["memory_watch.js", "loader_unpacker_watch.js"],
+        "behavior_hints": ["memory_activity", "unpacking"],
         "dump": ["VirtualAlloc/NtAllocateVirtualMemory region", "buffer before/after VirtualProtect", "RX/RWX memory region"],
         "expect_iocs": ["unpacked PE", "shellcode", "decoded config strings"],
         "next": ["Break on VirtualAlloc/VirtualProtect.", "Dump region when protection becomes executable.", "Set breakpoint at indirect call/jump target."],
@@ -208,7 +208,7 @@ GUIDANCE = {
     "memory_exec_transition": {
         "look_at": "Memory protection transitions around VirtualProtect/NtProtectVirtualMemory.",
         "why": "Executable transitions may reveal unpacked code or runtime-generated shellcode.",
-        "watchers": ["memory_watch.js"],
+        "behavior_hints": ["memory_activity"],
         "dump": ["memory region whose protection becomes RX/RWX"],
         "expect_iocs": ["unpacked code region", "shellcode bytes"],
         "next": ["Track oldProtect/newProtect.", "Dump region after protection change.", "Disassemble dumped region separately."],
@@ -216,7 +216,7 @@ GUIDANCE = {
     "registry_persistence": {
         "look_at": "Registry set-value calls and strings around Run/RunOnce locations.",
         "why": "Run/RunOnce values are common persistence locations.",
-        "watchers": ["registry_persistence_watch.js"],
+        "behavior_hints": ["registry_persistence"],
         "dump": ["registry key path", "value name", "value data"],
         "expect_iocs": ["autorun key", "payload path", "persistence value name"],
         "next": ["Break on RegSetValueEx/NtSetValueKey.", "Capture full key/value/data.", "Map written path to dropped file if available."],
@@ -224,7 +224,7 @@ GUIDANCE = {
     "http_c2": {
         "look_at": "WinINet/WinHTTP open/connect/request/send sequence.",
         "why": "This sequence often maps to downloader or HTTP C2 behavior.",
-        "watchers": ["network_http_watch.js", "wininet_winhttp_watch.js"],
+        "behavior_hints": ["network_http"],
         "dump": ["hostname", "URI path", "headers", "POST body", "response buffer"],
         "expect_iocs": ["domain", "URL", "URI path", "User-Agent", "HTTP method"],
         "next": ["Break on InternetConnect/WinHttpConnect for host/port.", "Break on HttpSendRequest/WinHttpSendRequest for URI/body.", "Correlate response buffer with crypto/decode functions."],
@@ -232,7 +232,7 @@ GUIDANCE = {
     "socket_network": {
         "look_at": "DNS/getaddrinfo/connect and send/recv sequence.",
         "why": "Raw socket APIs can indicate custom C2 protocol or beaconing.",
-        "watchers": ["network_socket_watch.js"],
+        "behavior_hints": ["network_socket"],
         "dump": ["destination IP/port", "send payload", "recv response"],
         "expect_iocs": ["IP", "port", "binary protocol payload", "beacon interval"],
         "next": ["Break on connect/WSAConnect.", "Dump send/recv buffers.", "Check if payload is encrypted and correlate with crypto API calls."],
@@ -240,7 +240,7 @@ GUIDANCE = {
     "crypto_config": {
         "look_at": "Crypto API call sites and callers that use decrypted output.",
         "why": "Malware commonly decrypts embedded configuration, C2 endpoints or payloads at runtime.",
-        "watchers": ["crypto_runtime_decode_watch.js"],
+        "behavior_hints": ["crypto_runtime_decode"],
         "dump": ["CryptDecrypt/BCryptDecrypt output buffer", "result length", "plaintext preview", "key material if available"],
         "expect_iocs": ["domain", "URL", "IP", "campaign id", "mutex", "bot id", "embedded PE/payload"],
         "next": ["Break/hook CryptDecrypt or BCryptDecrypt.", "Dump output buffer after the API returns successfully.", "Run IOC extraction over plaintext and dumped buffers."],
@@ -248,7 +248,7 @@ GUIDANCE = {
     "anti_debug": {
         "look_at": "Debugger-check API and conditional branches after return value is tested.",
         "why": "Anti-debug checks may hide later behavior or terminate execution under analysis.",
-        "watchers": ["anti_debug_watch.js"],
+        "behavior_hints": ["anti_debug"],
         "dump": ["return value", "branch destination", "exit path"],
         "expect_iocs": ["analysis-evasion branch", "early termination behavior"],
         "next": ["Break on IsDebuggerPresent/CheckRemoteDebuggerPresent/NtQueryInformationProcess.", "Force benign return value and compare behavior.", "Inspect conditional jump immediately after the check."],
@@ -256,7 +256,7 @@ GUIDANCE = {
     "exception_anti_analysis": {
         "look_at": "Exception/unwind helper function and surrounding control flow.",
         "why": "Can be compiler/runtime noise, but unusual use may indicate exception-driven anti-analysis.",
-        "watchers": ["anti_debug_watch.js"],
+        "behavior_hints": ["anti_debug"],
         "dump": ["context record", "exception path", "return address chain"],
         "expect_iocs": ["exception-based control flow", "anti-analysis bypass point"],
         "next": ["Treat as low priority unless paired with debugger checks or abnormal control flow.", "Inspect callers rather than this helper alone."],
@@ -264,7 +264,7 @@ GUIDANCE = {
     "keylogging_stealer": {
         "look_at": "Keyboard/clipboard collection loops and exfiltration path.",
         "why": "Keyboard state and clipboard APIs are common in stealers and keyloggers.",
-        "watchers": ["stealer_keylogger_watch.js"],
+        "behavior_hints": ["keylogging_clipboard"],
         "dump": ["clipboard data", "captured keystroke buffer", "destination network write"],
         "expect_iocs": ["clipboard content access", "keylog buffer", "exfil endpoint"],
         "next": ["Break on GetAsyncKeyState/GetClipboardData.", "Follow buffer to file/network write."],
@@ -272,7 +272,7 @@ GUIDANCE = {
     "screenshot_capture": {
         "look_at": "Screen/device-context capture calls and later file/network write.",
         "why": "Screen capture APIs can indicate RAT surveillance capability.",
-        "watchers": ["screenshot_rat_watch.js"],
+        "behavior_hints": ["screen_capture"],
         "dump": ["bitmap buffer", "image file output", "network exfil buffer"],
         "expect_iocs": ["screenshot bitmap", "image save path", "C2 upload endpoint"],
         "next": ["Break on BitBlt/GetDIBits/PrintWindow.", "Follow bitmap buffer to WriteFile/send/HttpSendRequest."],
@@ -482,7 +482,7 @@ def build_analyst_guidance(rule_id: str, function_name: str, function_entry: str
         "primary_breakpoint": primary_bp,
         "x64dbg_breakpoints": [f"bp {a}" for a in addresses[:12]],
         "ida_breakpoints": [f"set breakpoint at {a}" for a in addresses[:12]],
-        "frida_watchers": g.get("watchers", []),
+        "behavior_hints": g.get("behavior_hints", []),
         "buffers_to_dump": g.get("dump", []),
         "expected_iocs": g.get("expect_iocs", []),
         "next_actions": g.get("next", []),
@@ -662,7 +662,7 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
                     "what_to_verify": "Open this function in Ghidra and resolve DAT_/IAT call targets, or validate dynamically with Frida Stalker/API resolver hooks.",
                     "because_apis": [], "breakpoint_addresses": addresses, "primary_breakpoint": c["function"].get("entry"),
                     "x64dbg_breakpoints": [f"bp {c['function'].get('entry')}"] if c["function"].get("entry") else [],
-                    "frida_watchers": ["dynamic_resolver_watch.js"],
+                    "behavior_hints": ["dynamic_api_resolution"],
                     "buffers_to_dump": ["resolved function pointer targets"], "expected_iocs": ["late-resolved API names"],
                     "next_actions": ["Improve import/IAT recovery.", "Inspect call targets in Ghidra UI.", "Run dynamic resolver watcher."],
                     "confidence_note": "Low confidence because targets are unresolved.",
@@ -1261,7 +1261,7 @@ def build_behavior_chain_for_finding(f: Dict[str, Any], ctx: Dict[str, Dict[str,
                 "return_tracking": return_tracking_for_api(api),
                 "dump_targets": dump_targets_for_api(api),
                 "expected_iocs": expected_iocs_for_api(api),
-                "frida_watchers": watchers_for_api(api),
+                "behavior_hints": behavior_hints_for_api(api),
             })
     if not steps and f.get("addresses"):
         for a in f.get("addresses", [])[:6]:
@@ -1318,7 +1318,7 @@ def build_behavior_chain_for_finding(f: Dict[str, Any], ctx: Dict[str, Dict[str,
         "analyst_steps": analyst_steps,
         "recommended_route": build_recommended_route(fname, upstream, downstream, steps),
         "dynamic_plan": f.get("analyst_guidance", {}).get("next_actions", []),
-        "frida_watchers": sorted(set(w for s in steps for w in (s.get("frida_watchers") or [])) | set(f.get("analyst_guidance", {}).get("frida_watchers", []))),
+        "behavior_hints": sorted(set(w for s in steps for w in (s.get("behavior_hints") or [])) | set(f.get("analyst_guidance", {}).get("behavior_hints", []))),
         "expected_evidence": {
             "buffers_to_dump": sorted(set(x for s in steps for x in (s.get("dump_targets") or [])) | set(f.get("analyst_guidance", {}).get("buffers_to_dump", []))),
             "expected_iocs": sorted(set(x for s in steps for x in (s.get("expected_iocs") or [])) | set(f.get("analyst_guidance", {}).get("expected_iocs", []))),
@@ -1424,7 +1424,7 @@ def build_function_summaries(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]
             "analyst_focus": {
                 "should_review": bool(ffindings),
                 "primary_finding": ffindings[0].get("behavior") if ffindings else None,
-                "watchers": sorted(set(w for f in ffindings for w in f.get("analyst_guidance", {}).get("frida_watchers", []))),
+                "behavior_hints": sorted(set(w for f in ffindings for w in f.get("analyst_guidance", {}).get("behavior_hints", []))),
                 "breakpoints": sorted(set(a for f in ffindings for a in f.get("addresses", [])), key=hex_int)[:12],
                 "expected_iocs": sorted(set(i for f in ffindings for i in f.get("analyst_guidance", {}).get("expected_iocs", []))),
             },
@@ -1459,7 +1459,7 @@ def annotate_instructions(raw: Dict[str, Any], findings: List[Dict[str, Any]]) -
                 item["return_tracking"] = return_tracking_for_api(api)
                 item["dump_targets"] = dump_targets_for_api(api)
                 item["expected_iocs"] = expected_iocs_for_api(api)
-                item["frida_watchers"] = watchers_for_api(api)
+                item["behavior_hints"] = behavior_hints_for_api(api)
         if str(item.get("flow_type", "")).lower().find("jump") >= 0 or str(item.get("mnemonic", "")).lower().startswith("j"):
             tags.add("control_flow_branch")
         if item.get("is_function_entry"):
@@ -1474,7 +1474,7 @@ def annotate_instructions(raw: Dict[str, Any], findings: List[Dict[str, Any]]) -
             confidence = int(top.get("confidence", 0))
             item["behavior"] = top["behavior"]
             item["why_important"] = top.get("analyst_guidance", {}).get("why_important")
-            item["frida_watchers"] = sorted(set(item.get("frida_watchers", [])) | set(top.get("analyst_guidance", {}).get("frida_watchers", [])))
+            item["behavior_hints"] = sorted(set(item.get("behavior_hints", [])) | set(top.get("analyst_guidance", {}).get("behavior_hints", [])))
             item["buffers_to_dump"] = sorted(set(item.get("dump_targets", [])) | set(top.get("analyst_guidance", {}).get("buffers_to_dump", [])))
             item["expected_iocs"] = sorted(set(item.get("expected_iocs", [])) | set(top.get("analyst_guidance", {}).get("expected_iocs", [])))
         item["semantic_tags"] = sorted(tags)
@@ -1496,7 +1496,7 @@ def build_breakpoint_candidates(raw: Dict[str, Any], findings: List[Dict[str, An
                     "address": a, "function": f.get("function"), "api": api, "reason": f.get("behavior"),
                     "severity": f.get("severity"), "confidence": f.get("confidence"),
                     "x64dbg": f"bp {a}", "ida": f"set breakpoint at {a}",
-                    "frida_watchers": sorted(set(g.get("frida_watchers", [])) | set(watchers_for_api(api))),
+                    "behavior_hints": sorted(set(g.get("behavior_hints", [])) | set(behavior_hints_for_api(api))),
                     "dump_targets": sorted(set(g.get("buffers_to_dump", [])) | set(dump_targets_for_api(api))),
                     "expected_iocs": sorted(set(g.get("expected_iocs", [])) | set(expected_iocs_for_api(api))),
                     "analyst_action": action_for_api(api),
@@ -1588,11 +1588,11 @@ def build_ioc_function_map(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], 
 
             # Frida watcher suggestion based on context
             if network_match:
-                suggested_watcher = "network_http_watch.js or network_socket_watch.js"
+                suggested_watcher = "network_http or network_socket"
             elif crypto_match:
-                suggested_watcher = "crypto_runtime_decode_watch.js"
+                suggested_watcher = "crypto_runtime_decode"
             elif registry_match:
-                suggested_watcher = "registry_persistence_watch.js"
+                suggested_watcher = "registry_persistence"
             else:
                 suggested_watcher = None
 
@@ -1690,7 +1690,7 @@ def build_analyst_workflow(findings: List[Dict[str, Any]], chains: List[Dict[str
         "top_function": top.get("function"),
         "why": g.get("why_important"),
         "break_here_first": g.get("primary_breakpoint"),
-        "run_watchers": g.get("frida_watchers", []),
+        "run_behavior_hints": g.get("behavior_hints", []),
         "dump_these": g.get("buffers_to_dump", []),
         "expect_iocs": g.get("expected_iocs", []),
         "next_steps": g.get("next_actions", []),

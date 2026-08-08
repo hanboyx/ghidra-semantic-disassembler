@@ -33,20 +33,24 @@ Bu fonksiyona bak
 Call chain / behavior chain
 ```
 
-## Önerilen Frida watcher eşlemesi
+## Davranış kategorileri (`behavior_hints`)
 
-| Behavior | Watcher |
+Bu servis başka bir projenin dosya adlarını üretmez. Aşağıdaki tool-neutral
+kategorileri emit eder; tüketici bunları kendi watcher'larına kendisi eşler.
+Eşleme tablosu tüketicide durur, burada değil.
+
+| Behavior | behavior_hints |
 |---|---|
-| Dynamic API Resolution | dynamic_resolver_watch.js |
-| Crypto / Config Decode | crypto_runtime_decode_watch.js |
-| Process Injection | process_injection_watch.js |
-| Process Hollowing | process_hollowing_watch.js |
-| Shellcode / Unpacking | memory_watch.js, loader_unpacker_watch.js |
-| HTTP C2 | network_http_watch.js |
-| Socket C2 | network_socket_watch.js |
-| Registry Persistence | registry_persistence_watch.js |
-| Anti-Debug | anti_debug_watch.js |
-| Screenshot/RAT | screenshot_rat_watch.js |
+| Dynamic API Resolution | dynamic_api_resolution |
+| Crypto / Config Decode | crypto_runtime_decode |
+| Process Injection | process_injection |
+| Process Hollowing | process_hollowing |
+| Shellcode / Unpacking | memory_activity, unpacking |
+| HTTP C2 | network_http |
+| Socket C2 | network_socket |
+| Registry Persistence | registry_persistence |
+| Anti-Debug | anti_debug |
+| Screenshot/RAT | screen_capture |
 
 ## Güven notu
 

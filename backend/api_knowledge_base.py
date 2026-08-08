@@ -12,14 +12,38 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 
+# Tool-neutral behaviour categories. This service deliberately does not name any
+# consumer's watcher/script files: it reports what behaviour an API belongs to and
+# the consumer maps that to whatever it actually runs. Previously these were
+# literal *_watch.js filenames, 9 of the 14 of which existed in no project.
+BEHAVIOR_HINTS = frozenset({
+    "dynamic_api_resolution",
+    "crypto_runtime_decode",
+    "process_injection",
+    "process_hollowing",
+    "memory_activity",
+    "unpacking",
+    "network_socket",
+    "network_http",
+    "registry_persistence",
+    "file_activity",
+    "keylogging_clipboard",
+    "screen_capture",
+    "anti_debug",
+})
+
+
 def _entry(category: str, purpose: str, analyst_question: str, params: list[dict], ret: dict,
-           action: str, dump: list[str], expect: list[str], follow: list[str], watchers: list[str],
+           action: str, dump: list[str], expect: list[str], follow: list[str], hints: list[str],
            chain_role: str = "api") -> Dict[str, Any]:
+    unknown = [h for h in hints if h not in BEHAVIOR_HINTS]
+    if unknown:
+        raise ValueError("unknown behaviour hint(s) %r; add them to BEHAVIOR_HINTS" % unknown)
     return {
         "category": category, "purpose": purpose, "analyst_question": analyst_question,
         "important_params": params, "return_value": ret, "analyst_action": action,
         "dump_targets": dump, "expected_iocs": expect, "follow_up": follow,
-        "frida_watchers": watchers, "chain_role": chain_role,
+        "behavior_hints": hints, "chain_role": chain_role,
     }
 
 
@@ -35,7 +59,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Capture DLL name and returned module handle; follow later GetProcAddress calls.",
         ["DLL name/path", "module base"], ["late-loaded DLL", "capability DLL"],
         ["Follow GetProcAddress/LdrGetProcedureAddress using the returned module."],
-        ["dynamic_resolver_watch.js"], "load_module"),
+        ["dynamic_api_resolution"], "load_module"),
     "LoadLibraryW": {}, "LoadLibraryExA": {}, "LoadLibraryExW": {}, "LdrLoadDll": {},
 
     "GetProcAddress": _entry("Dynamic API Resolution",
@@ -50,7 +74,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Log lpProcName/ordinal and returned pointer; follow indirect calls using that pointer.",
         ["resolved API name", "returned function pointer"], ["hidden API name", "API hash mapping"],
         ["Look for CALL RAX/CALL [mem] shortly after the return value is stored."],
-        ["dynamic_resolver_watch.js"], "resolve_api"),
+        ["dynamic_api_resolution"], "resolve_api"),
     "LdrGetProcedureAddress": {},
 
     # ── Memory / Unpacking ──────────────────────────────────────────────────
@@ -73,7 +97,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["Look for memcpy-like writes to returned base.",
          "Look for VirtualProtect changing region to executable.",
          "Set breakpoint on indirect call/jump into returned region."],
-        ["memory_watch.js", "loader_unpacker_watch.js"], "alloc_local"),
+        ["memory_activity", "unpacking"], "alloc_local"),
     "VirtualAllocEx": _entry("Memory / Unpacking",
         "Allocates memory in a remote process address space.",
         "Which remote process and base address is being allocated for injection payload?",
@@ -91,7 +115,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["remote allocation base", "remote allocation size", "target process"],
         ["remote allocation for injection", "injected payload destination"],
         ["Correlate returned address with WriteProcessMemory lpBaseAddress."],
-        ["process_injection_watch.js", "memory_watch.js"], "alloc_remote"),
+        ["process_injection", "memory_activity"], "alloc_remote"),
     "VirtualProtect": _entry("Memory / Unpacking",
         "Changes protection on a memory region.",
         "Is memory becoming executable after being written/decrypted?",
@@ -109,7 +133,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["protected memory region", "old protection", "new protection", "bytes after transition"],
         ["unpacked code", "shellcode bytes"],
         ["Disassemble dumped region.", "Follow next CALL/JMP into the protected range."],
-        ["memory_watch.js"], "protect_exec"),
+        ["memory_activity"], "protect_exec"),
     "VirtualProtectEx": {}, "NtAllocateVirtualMemory": {}, "NtProtectVirtualMemory": {},
     "NtMapViewOfSection": _entry("Memory / Unpacking",
         "Maps a section object into a process address space (used in hollowing).",
@@ -125,7 +149,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Capture mapped base, target process and section handle; correlate with unmap/write/resume.",
         ["mapped base", "section handle", "target process"], ["mapped payload", "hollowing section"],
         ["Follow NtWriteVirtualMemory and SetThreadContext/ResumeThread."],
-        ["process_hollowing_watch.js"], "map_section"),
+        ["process_hollowing"], "map_section"),
     "NtUnmapViewOfSection": {}, "ZwUnmapViewOfSection": {},
 
     # ── Process Injection ───────────────────────────────────────────────────
@@ -142,7 +166,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["target PID", "target process name", "desired access mask", "process handle"],
         ["injection target process", "PROCESS_ALL_ACCESS", "target PID"],
         ["Correlate returned handle with VirtualAllocEx/WriteProcessMemory/CreateRemoteThread."],
-        ["process_injection_watch.js"], "open_remote_process"),
+        ["process_injection"], "open_remote_process"),
     "NtOpenProcess": {},
     "WriteProcessMemory": _entry("Process Injection",
         "Writes bytes into another process address space.",
@@ -163,7 +187,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["lpBuffer bytes", "remote destination address", "written byte count"],
         ["MZ header", "shellcode header", "injected payload", "target process"],
         ["Search following chain for CreateRemoteThread/NtCreateThreadEx/QueueUserAPC/SetThreadContext."],
-        ["process_injection_watch.js", "memory_watch.js"], "remote_write"),
+        ["process_injection", "memory_activity"], "remote_write"),
     "NtWriteVirtualMemory": {},
     "CreateRemoteThread": _entry("Process Injection",
         "Starts a new thread in another process.",
@@ -180,7 +204,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["remote start address", "thread parameter", "target PID"],
         ["remote execution start", "injection confirmation", "injected thread"],
         ["If start address equals written region, raise injection confidence."],
-        ["process_injection_watch.js"], "remote_execute"),
+        ["process_injection"], "remote_execute"),
     "NtCreateThreadEx": {}, "CreateRemoteThreadEx": {}, "RtlCreateUserThread": {},
     "QueueUserAPC": _entry("Process Injection",
         "Queues an asynchronous procedure call (APC) for a thread.",
@@ -196,7 +220,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["APC function address", "target thread", "APC parameter"],
         ["APC injection target", "shellcode entry point"],
         ["Correlate pfnAPC with remote allocation base."],
-        ["process_injection_watch.js"], "remote_apc"),
+        ["process_injection"], "remote_apc"),
     "NtQueueApcThread": {}, "SetThreadContext": {}, "ResumeThread": {},
     "CreateProcessA": _entry("Process Hollowing",
         "Creates a new process (used as hollowing victim).",
@@ -212,7 +236,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["target process path", "creation flags", "PID", "TID", "process handle"],
         ["suspended process creation", "hollowing victim path"],
         ["Watch for NtUnmapViewOfSection on hProcess shortly after."],
-        ["process_hollowing_watch.js"], "create_suspended"),
+        ["process_hollowing"], "create_suspended"),
     "CreateProcessW": {}, "NtCreateUserProcess": {},
 
     # ── Crypto / Config Decode ──────────────────────────────────────────────
@@ -231,7 +255,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["pbData after return", "pdwDataLen result", "key material"],
         ["domain", "URL", "IP:port", "mutex", "campaign ID", "bot ID", "embedded PE"],
         ["Follow pbData consumers after return.", "Check if plaintext flows into network/registry/file APIs."],
-        ["crypto_runtime_decode_watch.js"], "decrypt_buffer"),
+        ["crypto_runtime_decode"], "decrypt_buffer"),
     "BCryptDecrypt": _entry("Crypto / Config Decode",
         "Decrypts data using CNG BCrypt API.",
         "What plaintext appears in pbOutput and how long is it?",
@@ -249,7 +273,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["pbOutput after return", "pcbResult length", "pbInput ciphertext", "pbIV"],
         ["domain", "URL", "IP:port", "config key", "embedded PE"],
         ["Follow pbOutput consumers and compare with HTTP/socket call parameters."],
-        ["crypto_runtime_decode_watch.js"], "decrypt_buffer"),
+        ["crypto_runtime_decode"], "decrypt_buffer"),
     "CryptEncrypt": {}, "BCryptEncrypt": {},
     "CryptAcquireContextA": _entry("Crypto / Config Decode",
         "Acquires a handle to a cryptographic service provider (CSP).",
@@ -266,7 +290,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["CSP name", "provider type", "context handle"],
         ["cryptographic provider", "key container name"],
         ["Follow into CryptCreateHash → CryptHashData → CryptDeriveKey → CryptDecrypt."],
-        ["crypto_runtime_decode_watch.js"], "crypto_setup"),
+        ["crypto_runtime_decode"], "crypto_setup"),
     "CryptAcquireContextW": {},
     "CryptCreateHash": _entry("Crypto / Config Decode",
         "Creates a hash object for key derivation.",
@@ -279,7 +303,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Record algorithm ID; follow into CryptHashData and CryptDeriveKey.",
         ["algorithm ID", "hash handle"], ["hash algorithm", "key derivation algorithm"],
         ["Correlate hHash with CryptDeriveKey to understand full key derivation path."],
-        ["crypto_runtime_decode_watch.js"], "crypto_setup"),
+        ["crypto_runtime_decode"], "crypto_setup"),
     "CryptHashData": {}, "CryptDeriveKey": {}, "CryptDestroyHash": {}, "CryptDestroyKey": {},
 
     # ── HTTP C2 ─────────────────────────────────────────────────────────────
@@ -295,7 +319,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Capture User-Agent; follow session handle into InternetConnect.",
         ["User-Agent string", "session handle"], ["User-Agent IOC", "custom User-Agent"],
         ["Correlate User-Agent with known malware families."],
-        ["network_http_watch.js", "wininet_winhttp_watch.js"], "http_setup"),
+        ["network_http"], "http_setup"),
     "InternetOpenW": {}, "WinHttpOpen": {},
     "InternetConnectA": _entry("HTTP C2",
         "Opens WinINet connection to a server.",
@@ -310,7 +334,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Capture hostname and port; follow connection handle into request creation/send.",
         ["hostname", "port", "connection handle"], ["domain IOC", "C2 domain", "C2 port"],
         ["Correlate hostname with decrypted config or static strings."],
-        ["network_http_watch.js", "wininet_winhttp_watch.js"], "connect_http"),
+        ["network_http"], "connect_http"),
     "InternetConnectW": {}, "WinHttpConnect": {},
     "HttpOpenRequestA": _entry("HTTP C2",
         "Creates an HTTP request object.",
@@ -329,7 +353,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["HTTP method", "URI path", "request flags", "request handle"],
         ["C2 URL path", "HTTP method", "HTTPS flag"],
         ["Follow request handle into HttpSendRequest and response reads."],
-        ["network_http_watch.js"], "open_http_request"),
+        ["network_http"], "open_http_request"),
     "HttpOpenRequestW": {}, "WinHttpOpenRequest": {},
     "HttpSendRequestA": _entry("HTTP C2",
         "Sends an HTTP request with optional headers/body.",
@@ -346,7 +370,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["HTTP headers", "POST body", "request handle"],
         ["C2 URL", "User-Agent", "beacon payload", "POST body IOC"],
         ["Follow InternetReadFile/recv for response handling.", "Compare body with crypto output."],
-        ["network_http_watch.js", "wininet_winhttp_watch.js"], "send_http"),
+        ["network_http"], "send_http"),
     "HttpSendRequestW": {}, "WinHttpSendRequest": {},
 
     # ── Raw Socket / DNS ────────────────────────────────────────────────────
@@ -365,7 +389,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["destination IP", "destination port", "socket handle"],
         ["C2 IP", "C2 port", "raw C2 endpoint"],
         ["Break on send/WSASend and recv/WSARecv after successful connect."],
-        ["network_socket_watch.js"], "connect_socket"),
+        ["network_socket"], "connect_socket"),
     "send": _entry("Raw Socket C2",
         "Sends data on a connected socket.",
         "What payload is sent (beacon/exfil/command)?",
@@ -377,7 +401,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Dump send buffer; correlate with crypto output for config/beacon.",
         ["send buffer bytes", "send length"], ["beacon payload", "exfil data", "command bytes"],
         ["Correlate send buffer with preceding crypto/decode output."],
-        ["network_socket_watch.js"], "socket_send"),
+        ["network_socket"], "socket_send"),
     "recv": _entry("Raw Socket C2",
         "Receives data on a connected socket.",
         "What command or data is received from C2?",
@@ -389,7 +413,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Dump recv buffer after return; run IOC/command extraction.",
         ["recv buffer bytes", "bytes received"], ["C2 command", "C2 response", "encrypted payload"],
         ["Follow buffer consumers (decode/exec path)."],
-        ["network_socket_watch.js"], "socket_recv"),
+        ["network_socket"], "socket_recv"),
     "WSASend": {}, "WSARecv": {},
     "getaddrinfo": _entry("Raw Socket C2",
         "Resolves a hostname to IP address(es).",
@@ -402,7 +426,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Capture hostname and resolved IPs; flag DGA-pattern names.",
         ["hostname string", "resolved IPs"], ["domain IOC", "DGA hostname", "resolved IP"],
         ["Correlate resolved IPs with connect() calls."],
-        ["network_socket_watch.js"], "dns_resolve"),
+        ["network_socket"], "dns_resolve"),
     "DnsQuery_A": {}, "DnsQuery_W": {},
 
     # ── Registry Persistence ────────────────────────────────────────────────
@@ -421,7 +445,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["registry key path", "key handle", "access rights"],
         ["autorun key path", "persistence registry key", "service registry key"],
         ["Follow phkResult into RegSetValueEx for value/data."],
-        ["registry_persistence_watch.js"], "registry_open"),
+        ["registry_persistence"], "registry_open"),
     "RegCreateKeyExW": {}, "NtCreateKey": {},
     "RegSetValueExA": _entry("Registry Persistence",
         "Writes registry value data.",
@@ -440,7 +464,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["registry key path", "value name", "value type", "value data"],
         ["autorun key", "payload persistence path", "persistence value name"],
         ["Correlate value data with dropped file path.", "Map key path to known persistence locations."],
-        ["registry_persistence_watch.js"], "registry_write"),
+        ["registry_persistence"], "registry_write"),
     "RegSetValueExW": {}, "NtSetValueKey": {},
 
     # ── Filesystem ──────────────────────────────────────────────────────────
@@ -459,7 +483,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["file path", "file handle", "read/write buffer"],
         ["payload drop path", "config file path", "dropped executable path"],
         ["If followed by CryptDecrypt, file may contain encrypted config/payload."],
-        ["file_activity_watch.js"], "file_open"),
+        ["file_activity"], "file_open"),
     "CreateFileW": {}, "ReadFile": {}, "WriteFile": {}, "DeleteFileA": {}, "DeleteFileW": {},
     "CloseHandle": {},
 
@@ -475,7 +499,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["anti-debug branch", "early termination indicator"],
         ["Look for JE/JNE immediately after call.",
          "Compare execution path with return forced to 0."],
-        ["anti_debug_watch.js"], "anti_debug_check"),
+        ["anti_debug"], "anti_debug_check"),
     "CheckRemoteDebuggerPresent": _entry("Anti-analysis",
         "Checks for remote debugger via NtQueryInformationProcess.",
         "What branch follows the debugger check and does it change behavior?",
@@ -489,7 +513,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["pbDebuggerPresent value", "branch target"],
         ["remote debugger check", "anti-analysis bypass point"],
         ["Patch *pbDebuggerPresent to 0.", "Compare execution path."],
-        ["anti_debug_watch.js"], "anti_debug_check"),
+        ["anti_debug"], "anti_debug_check"),
     "NtQueryInformationProcess": _entry("Anti-analysis",
         "Queries process information; ProcessDebugPort (7) detects debuggers.",
         "Which ProcessInformationClass is queried (debugger, heap flags, parent PID)?",
@@ -503,7 +527,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["ProcessInformationClass", "output buffer value"],
         ["debug port check", "heap flag check", "anti-analysis probe"],
         ["Patch ProcessDebugPort output to 0.", "Patch ProcessDebugFlags to PROCESS_NO_DEBUG_INHERIT."],
-        ["anti_debug_watch.js"], "anti_debug_check"),
+        ["anti_debug"], "anti_debug_check"),
     "RtlVirtualUnwind": {}, "RtlCaptureContext": {}, "RtlLookupFunctionEntry": {},
 
     # ── Stealer / Keylogger ──────────────────────────────────────────────────
@@ -518,7 +542,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["key code", "keystate buffer", "downstream write buffer"],
         ["keylog buffer", "captured keystrokes", "clipboard access"],
         ["Follow write operations with captured key data."],
-        ["stealer_keylogger_watch.js"], "capture_input"),
+        ["keylogging_clipboard"], "capture_input"),
     "GetKeyState": {},
     "OpenClipboard": _entry("Keylogger / Stealer",
         "Opens the clipboard for access.",
@@ -530,7 +554,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Follow into GetClipboardData; capture clipboard content and exfil destination.",
         ["clipboard handle"], ["clipboard access event"],
         ["Follow GetClipboardData for data type and buffer."],
-        ["stealer_keylogger_watch.js"], "capture_clipboard"),
+        ["keylogging_clipboard"], "capture_clipboard"),
     "GetClipboardData": _entry("Keylogger / Stealer",
         "Retrieves clipboard data in a specified format.",
         "What clipboard format is read and where is it written (exfil path)?",
@@ -542,7 +566,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["clipboard format", "clipboard data buffer"],
         ["clipboard content", "pasted credentials", "clipboard text IOC"],
         ["Follow GlobalLock on returned handle.", "Trace buffer to file/network write."],
-        ["stealer_keylogger_watch.js"], "capture_clipboard"),
+        ["keylogging_clipboard"], "capture_clipboard"),
 
     # ── Screenshot / RAT ─────────────────────────────────────────────────────
     "BitBlt": _entry("Screenshot / RAT",
@@ -562,7 +586,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["bitmap buffer", "capture dimensions", "source DC type"],
         ["screenshot bitmap", "screen capture event"],
         ["Follow bitmap handle into GetDIBits or WriteFile/send."],
-        ["screenshot_rat_watch.js"], "capture_screen"),
+        ["screen_capture"], "capture_screen"),
     "GetDC": {}, "GetWindowDC": {}, "CreateDCA": {}, "CreateDCW": {},
     "CreateCompatibleDC": {}, "CreateCompatibleBitmap": {},
     "GetDIBits": _entry("Screenshot / RAT",
@@ -580,7 +604,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         ["pixel data buffer", "bitmap dimensions", "output buffer"],
         ["screen capture bytes", "bitmap file contents"],
         ["Trace lpvBits to WriteFile or network send."],
-        ["screenshot_rat_watch.js"], "capture_screen"),
+        ["screen_capture"], "capture_screen"),
     "PrintWindow": {},
 
     # ── Process / Handle ─────────────────────────────────────────────────────
@@ -593,7 +617,7 @@ API_KB: Dict[str, Dict[str, Any]] = {
         "Check whether this call is reachable only via anti-debug branch.",
         ["exit code", "call path context"], ["anti-debug exit branch"],
         ["Map call path back to preceding debugger check."],
-        ["anti_debug_watch.js"], "process_exit"),
+        ["anti_debug"], "process_exit"),
     "TerminateProcess": {}, "GetCurrentProcess": {},
 }
 
@@ -682,6 +706,6 @@ def dump_targets_for_api(api: Optional[str]) -> list:
     return kb.get("dump_targets", []) if kb else []
 
 
-def watchers_for_api(api: Optional[str]) -> list:
+def behavior_hints_for_api(api: Optional[str]) -> list:
     kb = get_api_knowledge(api)
-    return kb.get("frida_watchers", []) if kb else []
+    return kb.get("behavior_hints", []) if kb else []

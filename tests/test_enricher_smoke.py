@@ -6,7 +6,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich, SCHEMA_VERSION
+from semantic_enricher import enrich, SCHEMA_VERSION, GUIDANCE
+from api_knowledge_base import BEHAVIOR_HINTS, API_KB
 
 raw = json.loads((ROOT / "examples" / "sample_raw_ghidra.json").read_text())
 out = enrich(raw)
@@ -18,6 +19,9 @@ assert out["schema_version"] == SCHEMA_VERSION, "emitted schema_version must be 
 schema_doc = (ROOT / "docs" / "SCHEMA.md").read_text(encoding="utf-8")
 assert SCHEMA_VERSION in schema_doc, \
     "docs/SCHEMA.md must document the current %s" % SCHEMA_VERSION
+example = json.loads((ROOT / "examples" / "sample_semantic_disasm.json").read_text(encoding="utf-8"))
+assert example["schema_version"] == SCHEMA_VERSION, \
+    "examples/sample_semantic_disasm.json is still %s" % example["schema_version"]
 for stale in (ROOT / "README.md", ROOT / "docs" / "FRIDASCOPE_INTEGRATION.md"):
     text = stale.read_text(encoding="utf-8")
     for hit in re.findall(r"fridascope\.semantic_disasm\.v\d+", text):
@@ -55,6 +59,65 @@ blind["sample"].pop("entry_point", None)
 blind["sample"].pop("entry_function", None)
 assert enrich(blind)["interprocedural_graph"]["analyst_path"]["entry_address"] is None, \
     "sanity check: without sample.entry_point this fixture has no other way to resolve the entry"
+
+# ── Tool independence ─────────────────────────────────────────────────────────
+# This service must not name another project's files. It used to emit 14 literal
+# *_watch.js names, 9 of which existed nowhere, so its own UI told analysts to
+# run scripts that did not exist.
+def walk(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k, v
+            yield from walk(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from walk(v)
+
+emitted = set()
+for key, value in walk(out):
+    if key == "behavior_hints":
+        assert isinstance(value, list), "behavior_hints must be a list"
+        emitted.update(value)
+    if key in ("frida_watchers", "watchers", "run_watchers"):
+        raise AssertionError("output still carries the old key %r" % key)
+
+unknown = emitted - set(BEHAVIOR_HINTS)
+assert not unknown, "behavior_hints outside the documented vocabulary: %s" % sorted(unknown)
+
+# The fixture only trips one of the 14 rules, so checking emitted output alone
+# leaves 13 rule tables unvalidated. Check both source tables directly instead.
+for rule_id, rule in GUIDANCE.items():
+    bad = set(rule.get("behavior_hints", [])) - set(BEHAVIOR_HINTS)
+    assert not bad, "GUIDANCE[%r] has unknown behavior_hints %s" % (rule_id, sorted(bad))
+for api, entry in API_KB.items():
+    bad = set((entry or {}).get("behavior_hints", [])) - set(BEHAVIOR_HINTS)
+    assert not bad, "API_KB[%r] has unknown behavior_hints %s" % (api, sorted(bad))
+
+# Every documented category should be reachable from at least one rule or API,
+# so the vocabulary cannot quietly accumulate dead entries.
+declared = set()
+for rule in GUIDANCE.values():
+    declared.update(rule.get("behavior_hints", []))
+for entry in API_KB.values():
+    declared.update((entry or {}).get("behavior_hints", []))
+assert not (set(BEHAVIOR_HINTS) - declared), \
+    "BEHAVIOR_HINTS entries used nowhere: %s" % sorted(set(BEHAVIOR_HINTS) - declared)
+
+# A watcher filename inside a string literal is what actually reaches output or
+# the UI; prose explaining why they were removed is fine, so only literals count.
+# In markdown any mention counts, since docs have no other way to emit one.
+LITERAL = re.compile(r"""["'][^"'\n]*_watch\.js[^"'\n]*["']""")
+for path in ROOT.rglob("*"):
+    if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+        continue
+    if path.resolve() == Path(__file__).resolve():
+        continue  # this guard necessarily spells out the pattern it forbids
+    try:
+        body = path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError):
+        continue
+    hit = LITERAL.search(body) or (path.suffix == ".md" and "_watch.js" in body)
+    assert not hit, "%s names a consumer's watcher file" % path.name
 
 # ── Exporter contract ─────────────────────────────────────────────────────────
 # ExportSemanticDisasm.py only runs inside Ghidra, so guard its side of the

@@ -1,5 +1,5 @@
 {
-  "schema_version": "fridascope.semantic_disasm.v7",
+  "schema_version": "fridascope.semantic_disasm.v8",
   "engine": {
     "base": "ghidra-headless",
     "enrichment": "fridascope-semantic-rules-v7-interprocedural-graph"
@@ -16,9 +16,9 @@
     "top_function": "sub_401000",
     "why": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
     "break_here_first": "0x00401000",
-    "run_watchers": [
-      "dynamic_resolver_watch.js",
-      "loader_unpacker_watch.js"
+    "run_behavior_hints": [
+      "dynamic_api_resolution",
+      "unpacking"
     ],
     "dump_these": [
       "Resolved DLL names",
@@ -81,8 +81,8 @@
             "late-loaded DLL",
             "capability DLL"
           ],
-          "frida_watchers": [
-            "dynamic_resolver_watch.js"
+          "behavior_hints": [
+            "dynamic_api_resolution"
           ]
         },
         {
@@ -119,8 +119,8 @@
             "hidden API name",
             "API hash mapping"
           ],
-          "frida_watchers": [
-            "dynamic_resolver_watch.js"
+          "behavior_hints": [
+            "dynamic_api_resolution"
           ]
         }
       ],
@@ -139,9 +139,9 @@
         "Log lpProcName/hash source and returned pointer.",
         "Follow callers that immediately call the resolved pointer."
       ],
-      "frida_watchers": [
-        "dynamic_resolver_watch.js",
-        "loader_unpacker_watch.js"
+      "behavior_hints": [
+        "dynamic_api_resolution",
+        "unpacking"
       ],
       "expected_evidence": {
         "buffers_to_dump": [
@@ -175,9 +175,9 @@
         "confidence": 84,
         "x64dbg": "bp 0x00401010",
         "ida": "set breakpoint at 0x00401010",
-        "frida_watchers": [
-          "dynamic_resolver_watch.js",
-          "loader_unpacker_watch.js"
+        "behavior_hints": [
+          "dynamic_api_resolution",
+          "unpacking"
         ],
         "dump_targets": [
           "DLL name/path",
@@ -219,9 +219,9 @@
         "confidence": 84,
         "x64dbg": "bp 0x00401028",
         "ida": "set breakpoint at 0x00401028",
-        "frida_watchers": [
-          "dynamic_resolver_watch.js",
-          "loader_unpacker_watch.js"
+        "behavior_hints": [
+          "dynamic_api_resolution",
+          "unpacking"
         ],
         "dump_targets": [
           "Resolved DLL names",
@@ -440,8 +440,8 @@
         "should_review": true,
         "primary_finding": "Dynamic API Resolution",
         "watchers": [
-          "dynamic_resolver_watch.js",
-          "loader_unpacker_watch.js"
+          "dynamic_api_resolution",
+          "unpacking"
         ],
         "breakpoints": [
           "0x00401000",
@@ -506,9 +506,9 @@
         "late-loaded DLL",
         "late-loaded modules"
       ],
-      "frida_watchers": [
-        "dynamic_resolver_watch.js",
-        "loader_unpacker_watch.js"
+      "behavior_hints": [
+        "dynamic_api_resolution",
+        "unpacking"
       ],
       "behavior": "Dynamic API Resolution",
       "why_important": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
@@ -576,9 +576,9 @@
         "hidden API name",
         "late-loaded modules"
       ],
-      "frida_watchers": [
-        "dynamic_resolver_watch.js",
-        "loader_unpacker_watch.js"
+      "behavior_hints": [
+        "dynamic_api_resolution",
+        "unpacking"
       ],
       "behavior": "Dynamic API Resolution",
       "why_important": "Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation.",
@@ -705,9 +705,9 @@
           "set breakpoint at 0x00401010",
           "set breakpoint at 0x00401028"
         ],
-        "frida_watchers": [
-          "dynamic_resolver_watch.js",
-          "loader_unpacker_watch.js"
+        "behavior_hints": [
+          "dynamic_api_resolution",
+          "unpacking"
         ],
         "buffers_to_dump": [
           "Resolved DLL names",
@@ -843,8 +843,8 @@
             "late-loaded DLL",
             "capability DLL"
           ],
-          "frida_watchers": [
-            "dynamic_resolver_watch.js"
+          "behavior_hints": [
+            "dynamic_api_resolution"
           ]
         },
         {
@@ -881,8 +881,8 @@
             "hidden API name",
             "API hash mapping"
           ],
-          "frida_watchers": [
-            "dynamic_resolver_watch.js"
+          "behavior_hints": [
+            "dynamic_api_resolution"
           ]
         }
       ],
@@ -901,9 +901,9 @@
         "Log lpProcName/hash source and returned pointer.",
         "Follow callers that immediately call the resolved pointer."
       ],
-      "frida_watchers": [
-        "dynamic_resolver_watch.js",
-        "loader_unpacker_watch.js"
+      "behavior_hints": [
+        "dynamic_api_resolution",
+        "unpacking"
       ],
       "expected_evidence": {
         "buffers_to_dump": [
@@ -1017,9 +1017,9 @@
       "confidence": 84,
       "x64dbg": "bp 0x00401010",
       "ida": "set breakpoint at 0x00401010",
-      "frida_watchers": [
-        "dynamic_resolver_watch.js",
-        "loader_unpacker_watch.js"
+      "behavior_hints": [
+        "dynamic_api_resolution",
+        "unpacking"
       ],
       "dump_targets": [
         "DLL name/path",
@@ -1061,9 +1061,9 @@
       "confidence": 84,
       "x64dbg": "bp 0x00401028",
       "ida": "set breakpoint at 0x00401028",
-      "frida_watchers": [
-        "dynamic_resolver_watch.js",
-        "loader_unpacker_watch.js"
+      "behavior_hints": [
+        "dynamic_api_resolution",
+        "unpacking"
       ],
       "dump_targets": [
         "Resolved DLL names",

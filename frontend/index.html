@@ -669,7 +669,7 @@
       <p class="small muted">Export findings, breakpoints and IOCs for use in other tools.</p>
       <button class="export-btn" onclick="exportIDA()">📋 Export IDA Breakpoints (.idc script)</button>
       <button class="export-btn" onclick="exportX64dbg()">📋 Export x64dbg Breakpoints (.txt script)</button>
-      <button class="export-btn" onclick="exportFrida()">🔌 Export Frida Watcher List (.json)</button>
+      <button class="export-btn" onclick="exportFrida()">🔌 Export Behavior Hints (.json)</button>
       <button class="export-btn" onclick="exportIOCs()">🔎 Export IOCs (.json)</button>
       <button class="export-btn" onclick="exportFull()">💾 Export Full Enriched JSON</button>
       <button class="export-btn" onclick="exportFridaScope()">🔗 Export FridaScope Session (.json)</button>
@@ -1851,7 +1851,7 @@ function renderFindings(data){
       <p class="small"><b>Function:</b> <span class="mono">${esc(g.look_at_function||f.function)}</span>${g.primary_breakpoint?` <button class="small" onclick="event.stopPropagation();gotoAddress('${esc(g.primary_breakpoint)}')">bp ${esc(g.primary_breakpoint)}</button>`:''}</p>
       <p class="small"><b>Why:</b> ${esc(g.why_important||f.summary)}</p>
       <div style="margin:3px 0">${(f.evidence||[]).slice(0,10).map(x=>tag(x,f.severity)).join('')}</div>
-      <div>${(g.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+      <div>${(g.behavior_hints||[]).map(x=>tag(x,'watch')).join('')}</div>
       <details><summary>Evidence detail</summary>${renderEvidenceBlock(f)}</details>
     </div>`;
   }).join('')||'<p class="muted small">No findings. Check API tab and function summaries; import resolution may be incomplete.</p>';
@@ -1980,7 +1980,7 @@ function inspect(ins){
     <p><b>Analyst question:</b> ${esc(ins.analyst_question||'—')}</p>
     <p><b>Action:</b> <span class="ok">${esc(ins.analyst_action||'—')}</span></p>
     <p><b>Why important:</b> ${esc(ins.why_important||'—')}</p>
-    <div style="margin:4px 0">${(ins.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+    <div style="margin:4px 0">${(ins.behavior_hints||[]).map(x=>tag(x,'watch')).join('')}</div>
     <div>${(ins.buffers_to_dump||ins.dump_targets||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
     <div>${(ins.expected_iocs||[]).map(x=>tag('expect: '+x,'action')).join('')}</div>
     ${branchHtml}
@@ -2031,7 +2031,7 @@ function renderGuide(data){
       <div class="guide-row"><b>Why important</b> ${esc(g.why_important||f.summary||'')}</div>
       <div class="guide-row"><b>What to verify</b> ${esc(g.what_to_verify||'')}</div>
       <div class="guide-section-title">Runtime collection hints</div>
-      <div class="guide-row"><b>Frida watchers</b> ${(g.frida_watchers||[]).map(x=>tag(x,'watch')).join('')||'<span class="muted small">none</span>'}</div>
+      <div class="guide-row"><b>Behavior hints</b> ${(g.behavior_hints||[]).map(x=>tag(x,'watch')).join('')||'<span class="muted small">none</span>'}</div>
       <div class="guide-row"><b>Buffers to dump</b> ${(g.buffers_to_dump||[]).map(x=>tag(x,'dump')).join('')||'<span class="muted small">none</span>'}</div>
       <div class="guide-row"><b>Expected IOCs</b> ${(g.expected_iocs||[]).map(x=>tag(x,'action')).join('')||'<span class="muted small">none</span>'}</div>
       <details open><summary>Evidence detail (direct / inferred)</summary>${renderEvidenceBlock(f)}</details>
@@ -2074,7 +2074,7 @@ function renderChains(data){
           </div>
         </div>`).join('')}
       </details>
-      <div style="margin:4px 0">${(ch.frida_watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+      <div style="margin:4px 0">${(ch.behavior_hints||[]).map(x=>tag(x,'watch')).join('')}</div>
       <div>${(ch.expected_evidence?.buffers_to_dump||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
     </div>`).join('')||'<p class="muted">No behavior chains.</p>';
 }
@@ -2096,7 +2096,7 @@ function renderBreakpoints(data){
       <div style="margin:3px 0">
         <span class="mono small muted">x64dbg: ${esc(bp.x64dbg)}</span>
       </div>
-      <div>${(bp.frida_watchers||[]).map(x=>tag(x,'watch')).join('')} ${(bp.dump_targets||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
+      <div>${(bp.behavior_hints||[]).map(x=>tag(x,'watch')).join('')} ${(bp.dump_targets||[]).map(x=>tag('dump: '+x,'dump')).join('')}</div>
     </div>`).join('')||'<p class="muted">No breakpoint candidates.</p>';
 }
 
@@ -2111,7 +2111,7 @@ function renderFunctions(data){
       ${(fn.behavior_tags||[]).map(x=>tag(x,fn.severity)).join('')}
       <p class="small"><b>Direct APIs:</b> ${(d.direct_api_names||fn.imports||[]).slice(0,14).map(x=>tag(x,'api')).join('')||'<span class="muted">None resolved</span>'}</p>
       <p class="small">${esc(fn.summary)}</p>
-      <div>${(fn.analyst_focus?.watchers||[]).map(x=>tag(x,'watch')).join('')}</div>
+      <div>${(fn.analyst_focus?.behavior_hints||[]).map(x=>tag(x,'watch')).join('')}</div>
     </div>`;
   }).join('')||'<p class="muted">No function summaries.</p>';
 }
@@ -2200,10 +2200,10 @@ function exportX64dbg(){
 function exportFrida(){
   if(!current){ alert('Load analysis first.'); return; }
   const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
-  const watchers = new Set();
-  (current.breakpoint_candidates||[]).forEach(bp=>(bp.frida_watchers||[]).forEach(w=>watchers.add(w)));
-  (current.findings||[]).forEach(f=>(f.analyst_guidance?.frida_watchers||[]).forEach(w=>watchers.add(w)));
-  downloadJson(`${sample}_frida_watchers.json`, { sample, watchers: [...watchers], breakpoints: (current.breakpoint_candidates||[]).map(bp=>({ address:bp.address, api:bp.api, watchers:bp.frida_watchers, dump:bp.dump_targets })) });
+  const hints = new Set();
+  (current.breakpoint_candidates||[]).forEach(bp=>(bp.behavior_hints||[]).forEach(w=>hints.add(w)));
+  (current.findings||[]).forEach(f=>(f.analyst_guidance?.behavior_hints||[]).forEach(w=>hints.add(w)));
+  downloadJson(`${sample}_behavior_hints.json`, { sample, behavior_hints: [...hints], breakpoints: (current.breakpoint_candidates||[]).map(bp=>({ address:bp.address, api:bp.api, watchers:bp.behavior_hints, dump:bp.dump_targets })) });
 }
 
 function exportIOCs(){

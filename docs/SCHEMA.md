@@ -5,7 +5,7 @@ The version string is defined once, as `SCHEMA_VERSION` in
 every result document. This file is the human-readable side of that constant;
 `tests/test_enricher_smoke.py` fails if the two drift apart.
 
-**Current: `fridascope.semantic_disasm.v7`**
+**Current: `fridascope.semantic_disasm.v8`**
 
 Bump the version on any change that removes or renames a field, or changes the
 meaning of an existing one. Adding new fields is additive and does not need a
@@ -17,6 +17,13 @@ bump.
 |---|---|
 | v6 | Baseline of the first tagged build (`v1.0`). |
 | v7 | Interprocedural graph added (`v3-interprocedural-graph`). |
+| v8 | `frida_watchers` replaced by `behavior_hints` (tool-neutral categories). |
+
+> The unmerged `feat/copilot-simplified-graph` branch also labels itself v8, for
+> a different shape. Its dominator-tree and SESE-group output is purely additive;
+> the seven `interprocedural_graph` exit-path fields it removes are an unrelated
+> regression. When that branch is merged those fields should be restored and it
+> should not re-bump — v8 means what this table says.
 
 ## Notes for consumers
 

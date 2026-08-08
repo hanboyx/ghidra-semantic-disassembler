@@ -56,7 +56,7 @@ analyst_workflow
 findings[].analyst_guidance
 findings[].evidence_calls
 behavior_chains
-breakpoint_candidates[].frida_watchers
+breakpoint_candidates[].behavior_hints
 breakpoint_candidates[].dump_targets
 breakpoint_candidates[].expected_iocs
 function_summaries[].analyst_focus
@@ -79,7 +79,7 @@ Function: FUN_140002c50
 Behavior: Crypto / Config Decode Candidate
 Why: Windows CryptoAPI kullanıyor; config veya payload decode edebilir.
 Breakpoint: CryptDecrypt call site
-Watcher: crypto_runtime_decode_watch.js
+Behavior hint: crypto_runtime_decode
 Dump: CryptDecrypt output buffer
 Expected IOC: domain, URL, IP, campaign id, mutex, embedded payload
 ```
