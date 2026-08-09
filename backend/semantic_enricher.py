@@ -5,7 +5,7 @@ Consumes raw Ghidra export and produces analyst-facing output:
 - resolved API/import evidence per function
 - behavior findings
 - function summaries ranked by suspicion
-- analyst guidance: why this matters, where to break, which Frida watcher to run,
+- analyst guidance: why this matters, where to break, which behavior to observe,
   which buffer to dump, and which IOC to expect
 - call chain / behavior chain guidance for triage workflows
 - breakpoint candidates for Frida/x64dbg/IDA follow-up
@@ -25,11 +25,12 @@ from api_knowledge_base import (
     parameter_tracking_for_api, return_tracking_for_api, expected_iocs_for_api,
     dump_targets_for_api, behavior_hints_for_api,
 )
+from pipeline import SEMANTIC_SCHEMA_VERSION, run_static_pipeline
 
 # The only place the output schema version is defined. Bump it on any breaking
 # change to the emitted document, and update docs/SCHEMA.md in the same commit —
 # tests/test_enricher_smoke.py fails if the two disagree.
-SCHEMA_VERSION = "fridascope.semantic_disasm.v8"
+SCHEMA_VERSION = SEMANTIC_SCHEMA_VERSION
 
 SEVERITY_ORDER = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
 BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$")
@@ -1483,6 +1484,134 @@ def annotate_instructions(raw: Dict[str, Any], findings: List[Dict[str, Any]]) -
         annotated.append(item)
     return annotated
 
+def resolve_internal_call_target(raw: Dict[str, Any], instruction: Dict[str, Any]) -> Optional[str]:
+    """Resolve a CALL/JMP target to an exported internal function conservatively."""
+    mnemonic = str(instruction.get("mnemonic") or "").strip().lower()
+    if not (mnemonic.startswith("call") or mnemonic == "jmp"):
+        return None
+    functions = raw.get("functions", []) or []
+    names = [str(fn.get("name")) for fn in functions if fn.get("name")]
+    candidates = [
+        instruction.get("target_function"), instruction.get("function_target"),
+        instruction.get("call_target_name"), instruction.get("resolved_target"),
+        instruction.get("raw_target"), instruction.get("target"),
+        instruction.get("operands"), instruction.get("text"),
+    ]
+    candidates.extend(instruction.get("refs_to") or [])
+    for candidate in candidates:
+        text = str(candidate or "").strip()
+        if not text:
+            continue
+        bare = text.split("!")[-1]
+        for name in names:
+            if bare == name or re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), text):
+                return name
+        for address_text in re.findall(r"(?:0x)?[0-9A-Fa-f]{6,16}", text):
+            address = hex_int(address_text)
+            for fn in functions:
+                start = hex_int(fn.get("entry"))
+                end = hex_int(fn.get("end")) or start + int(fn.get("size") or 0)
+                if start and start <= address <= end:
+                    return fn.get("name")
+    return None
+
+def build_call_transitions(
+    raw: Dict[str, Any],
+    instructions: List[Dict[str, Any]],
+    function_summaries: List[Dict[str, Any]],
+    findings: List[Dict[str, Any]],
+    function_details: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Explain why an internal call transition is worth following.
+
+    The explanation is evidence-bounded: a detected behavior or resolved API in
+    the callee can support a concrete purpose; otherwise the output says that
+    the purpose is not yet proven instead of inventing intent from a FUN_ name.
+    """
+    summary_by_name = {item.get("name"): item for item in function_summaries}
+    findings_by_name: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for finding in findings:
+        if finding.get("function"):
+            findings_by_name[finding["function"]].append(finding)
+    ordered_by_function: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for instruction in instructions:
+        if instruction.get("function"):
+            ordered_by_function[instruction["function"]].append(instruction)
+    next_address: Dict[Tuple[str, str], Optional[str]] = {}
+    for function, rows in ordered_by_function.items():
+        rows.sort(key=lambda item: hex_int(item.get("address")))
+        for index, row in enumerate(rows):
+            next_address[(function, row.get("address"))] = rows[index + 1].get("address") if index + 1 < len(rows) else None
+
+    transitions = []
+    for instruction in instructions:
+        caller = instruction.get("function")
+        callee = resolve_internal_call_target(raw, instruction)
+        if not caller or not callee or caller == callee:
+            continue
+        summary = summary_by_name.get(callee) or {}
+        target_findings = sorted(
+            findings_by_name.get(callee, []),
+            key=lambda item: (-SEVERITY_ORDER.get(item.get("severity"), 0), -int(item.get("confidence") or 0)),
+        )
+        imports = list(summary.get("imports") or [])
+        evidence = [{
+            "kind": "direct_call_site",
+            "address": instruction.get("address"),
+            "detail": "%s transfers control to %s." % (instruction.get("mnemonic") or "CALL", callee),
+        }]
+        if target_findings:
+            top = target_findings[0]
+            purpose = "Continue the statically detected %s behavior inside %s." % (top.get("behavior"), callee)
+            basis = "callee_finding"
+            confidence = min(95, max(70, int(top.get("confidence") or 0)))
+            evidence.append({
+                "kind": "callee_finding", "behavior": top.get("behavior"),
+                "severity": top.get("severity"), "detail": top.get("summary"),
+            })
+        elif imports:
+            shown = ", ".join(imports[:4])
+            purpose = "%s delegates work to a helper that directly references %s." % (caller, shown)
+            basis = "callee_api_evidence"
+            confidence = 68
+            evidence.append({"kind": "callee_apis", "apis": imports[:8], "detail": summary.get("summary")})
+        elif summary.get("code_class") == "compiler_runtime":
+            purpose = "Enter a compiler/runtime helper used for startup, cleanup, or language support."
+            basis = "callee_code_class"
+            confidence = 60
+            evidence.append({"kind": "callee_class", "code_class": "compiler_runtime"})
+        else:
+            purpose = "Enter internal helper %s; its precise purpose is not yet proven by static evidence." % callee
+            basis = "direct_call_only"
+            confidence = 42
+        kind = "tail_jump" if str(instruction.get("mnemonic") or "").lower() == "jmp" else "call"
+        transition = {
+            "id": "transition:%s:%s:%s" % (caller, instruction.get("address"), callee),
+            "caller": caller,
+            "callee": callee,
+            "call_site": instruction.get("address"),
+            "callee_entry": (function_details.get(callee) or {}).get("entry") or summary.get("entry"),
+            "return_to": None if kind == "tail_jump" else next_address.get((caller, instruction.get("address"))),
+            "kind": kind,
+            "purpose": purpose,
+            "purpose_basis": basis,
+            "confidence": confidence,
+            "evidence": evidence,
+            "analyst_guidance": [
+                "Before following the edge, record the argument registers/stack values at the call site.",
+                "Inside the callee, confirm which incoming values reach resolved APIs, comparisons, or memory writes.",
+                ("After RET, continue at %s and track the return value and mutated arguments." % next_address.get((caller, instruction.get("address"))))
+                if kind == "call" and next_address.get((caller, instruction.get("address")))
+                else "This is a tail transfer; control is not expected to return to the caller at this site.",
+            ],
+        }
+        instruction["call_transition"] = transition
+        instruction["semantic_tags"] = sorted(set(instruction.get("semantic_tags") or []) | {"internal_call_transition"})
+        transitions.append(transition)
+        function_details.setdefault(caller, {}).setdefault("outgoing_transitions", []).append(transition)
+        function_details.setdefault(callee, {}).setdefault("incoming_transitions", []).append(transition)
+    return transitions
+
 def build_breakpoint_candidates(raw: Dict[str, Any], findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     by_addr = {ins.get("address"): ins for ins in raw.get("instructions", [])}
     candidates: List[Dict[str, Any]] = []
@@ -1717,7 +1846,7 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
                 ii = by_addr.get(bi.get("address"))
                 item = dict(bi)
                 if ii:
-                    item.update({k: ii.get(k) for k in ("section", "section_class", "code_class", "resolved_api", "resolved_target", "behavior", "severity", "semantic_tags", "analyst_action", "api_purpose", "return_tracking", "parameter_tracking") if k in ii})
+                    item.update({k: ii.get(k) for k in ("section", "section_class", "code_class", "resolved_api", "resolved_target", "behavior", "severity", "semantic_tags", "analyst_action", "api_purpose", "return_tracking", "parameter_tracking", "call_transition") if k in ii})
                     node_tags.update(ii.get("semantic_tags") or [])
                     node_code_class = ii.get("code_class") or node_code_class
                 enriched_instr.append(item)
@@ -1771,6 +1900,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             tags = set(item.get("semantic_tags") or [])
             tags.add(item["code_class"])
             item["semantic_tags"] = sorted(tags)
+    call_transitions = build_call_transitions(raw, instructions, function_summaries, findings, function_details)
     basic_blocks = enrich_basic_blocks(raw, instructions, fn_class_map)
     breakpoint_candidates = build_breakpoint_candidates({**raw, "instructions": instructions}, findings)
     api_counter = Counter()
@@ -1780,10 +1910,12 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     ioc_function_map = build_ioc_function_map(raw, ctx, iocs)
     analyst_workflow = build_analyst_workflow(findings, behavior_chains, breakpoint_candidates, iocs)
     interprocedural_graph = build_interprocedural_graph(raw, ctx, function_summaries, findings)
+    static_pipeline = run_static_pipeline(raw, instructions, findings, instruction_api)
     return {
         "schema_version": SCHEMA_VERSION,
-        "engine": {"base": "ghidra-headless", "enrichment": "fridascope-semantic-rules-v8-analyst-path-branch-explainer"},
+        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v9-static-pcode-pipeline"},
         "sample": raw.get("sample", {}),
+        "pipeline": static_pipeline["pipeline"],
         "analyst_workflow": analyst_workflow,
         "executive_summary": {
             "finding_count": len(findings),
@@ -1796,6 +1928,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "sections": raw.get("sections", []),
         "functions": raw.get("functions", []),
         "function_details": function_details,
+        "call_transitions": call_transitions,
         "function_summaries": function_summaries,
         "instructions": instructions,
         "imports": raw.get("imports", []),
@@ -1809,6 +1942,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "findings": findings,
         "behavior_chains": behavior_chains,
         "interprocedural_graph": interprocedural_graph,
+        "pcode_analysis": static_pipeline["pcode_analysis"],
+        "evidence_graph": static_pipeline["evidence_graph"],
         "breakpoint_candidates": breakpoint_candidates,
         "raw_stats": {
             "function_count": len(raw.get("functions", [])), "instruction_count": len(raw.get("instructions", [])),
@@ -1820,8 +1955,13 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "xref_count": len(raw.get("xrefs", [])), "finding_count": len(findings),
             "behavior_chain_count": len(behavior_chains),
             "breakpoint_candidate_count": len(breakpoint_candidates), "ioc_count": sum(len(v) for v in iocs.values()),
+            "call_transition_count": len(call_transitions),
             "interprocedural_node_count": interprocedural_graph["stats"]["node_count"],
             "interprocedural_edge_count": interprocedural_graph["stats"]["edge_count"],
+            "raw_pcode_op_count": static_pipeline["pcode_analysis"]["stats"]["raw_op_count"],
+            "high_pcode_op_count": static_pipeline["pcode_analysis"]["stats"]["high_op_count"],
+            "evidence_graph_node_count": static_pipeline["evidence_graph"]["stats"]["node_count"],
+            "evidence_graph_edge_count": static_pipeline["evidence_graph"]["stats"]["edge_count"],
         },
     }
 

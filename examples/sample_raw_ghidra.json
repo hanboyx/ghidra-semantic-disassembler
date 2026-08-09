@@ -1,5 +1,5 @@
 {
-  "schema_version": "ghidra.raw_semantic_export.v1",
+  "schema_version": "ghidra.raw_semantic_export.v3",
   "sample": {
     "filename": "demo.exe",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -12,6 +12,7 @@
   "functions": [
     {
       "name": "sub_401000",
+      "signature": "void sub_401000(void)",
       "entry": "0x00401000",
       "end": "0x00401080",
       "size": 128,
@@ -27,7 +28,93 @@
       "strings": [
         "kernel32.dll"
       ],
-      "decompiled": "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }"
+      "parameters": [],
+      "decompiled": "void sub_401000(void) { HMODULE module = LoadLibraryA(\"kernel32.dll\"); GetProcAddress(module, ...); }",
+      "decompile_completed": true,
+      "high_pcode_complete": true,
+      "high_pcode": [
+        {
+          "id": "0x00401008:0",
+          "address": "0x00401008",
+          "sequence_time": 0,
+          "mnemonic": "COPY",
+          "output": {
+            "id": "unique:0x100:4",
+            "space": "unique",
+            "offset": "0x100",
+            "size": 4,
+            "kind": "unique"
+          },
+          "inputs": [
+            {
+              "id": "const:0x403000:4",
+              "space": "const",
+              "offset": "0x403000",
+              "size": 4,
+              "kind": "constant",
+              "is_constant": true
+            }
+          ]
+        },
+        {
+          "id": "0x00401010:0",
+          "address": "0x00401010",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": {
+            "id": "register:0x0:4",
+            "space": "register",
+            "offset": "0x0",
+            "size": 4,
+            "kind": "register",
+            "is_register": true,
+            "high_name": "module",
+            "data_type": "HMODULE"
+          },
+          "inputs": [
+            {
+              "id": "ram:0x4020a0:4",
+              "space": "ram",
+              "offset": "0x4020a0",
+              "size": 4,
+              "kind": "address"
+            },
+            {
+              "id": "unique:0x100:4",
+              "space": "unique",
+              "offset": "0x100",
+              "size": 4,
+              "kind": "unique"
+            }
+          ]
+        },
+        {
+          "id": "0x00401028:0",
+          "address": "0x00401028",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": null,
+          "inputs": [
+            {
+              "id": "ram:0x4020a4:4",
+              "space": "ram",
+              "offset": "0x4020a4",
+              "size": 4,
+              "kind": "address"
+            },
+            {
+              "id": "register:0x0:4",
+              "space": "register",
+              "offset": "0x0",
+              "size": 4,
+              "kind": "register",
+              "is_register": true,
+              "high_name": "module",
+              "data_type": "HMODULE"
+            }
+          ]
+        }
+      ]
     }
   ],
   "instructions": [
@@ -46,7 +133,17 @@
       ],
       "refs_to": [],
       "resolved_target": "KERNEL32.dll!LoadLibraryA",
-      "semantic_tags": []
+      "semantic_tags": [],
+      "raw_pcode": [
+        {
+          "id": "0x00401010:0",
+          "address": "0x00401010",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": null,
+          "inputs": []
+        }
+      ]
     },
     {
       "address": "0x00401028",
@@ -63,7 +160,17 @@
       ],
       "refs_to": [],
       "resolved_target": "KERNEL32.dll!GetProcAddress",
-      "semantic_tags": []
+      "semantic_tags": [],
+      "raw_pcode": [
+        {
+          "id": "0x00401028:0",
+          "address": "0x00401028",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": null,
+          "inputs": []
+        }
+      ]
     }
   ],
   "imports": [

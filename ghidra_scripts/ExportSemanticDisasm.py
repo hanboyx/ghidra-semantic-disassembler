@@ -12,6 +12,9 @@ import os
 import hashlib
 import re
 
+RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"
+MAX_HIGH_PCODE_OPS_PER_FUNCTION = 25000
+
 BAD_LABEL_PREFIXES = ("DAT_", "LAB_", "UNK_", "PTR_", "OFF_", "BYTE_", "WORD_", "DWORD_", "QWORD_")
 
 
@@ -455,21 +458,140 @@ def imported_apis_in_function(f):
     return sorted(list(apis))
 
 
+def varnode_kind(v):
+    try:
+        if v.isConstant():
+            return "constant"
+        if v.isRegister():
+            return "register"
+        if v.isUnique():
+            return "unique"
+        if v.isAddress():
+            return "memory"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def export_varnode(v):
+    if v is None:
+        return None
+    try:
+        a = v.getAddress()
+        space = safe(a.getAddressSpace().getName()) if a is not None else "unknown"
+        offset = int(v.getOffset())
+        size = int(v.getSize())
+        out = {
+            "id": "%s:%s:%s" % (space, offset, size),
+            "space": space,
+            "offset": "0x%x" % offset,
+            "address": safe(a),
+            "size": size,
+            "kind": varnode_kind(v),
+            "is_address": bool(v.isAddress()),
+            "is_constant": bool(v.isConstant()),
+            "is_register": bool(v.isRegister()),
+            "is_unique": bool(v.isUnique()),
+            "is_input": bool(v.isInput()),
+            "is_persistent": bool(v.isPersistent()),
+        }
+        try:
+            high = v.getHigh()
+            if high is not None:
+                out["high_name"] = safe(high.getName())
+                out["data_type"] = safe(high.getDataType())
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {"id": safe(v), "kind": "unknown", "text": safe(v)}
+
+
+def export_pcode_op(op, representation):
+    try:
+        seq = op.getSeqnum()
+        target = addr(seq.getTarget()) if seq is not None else None
+        order = int(seq.getTime()) if seq is not None else 0
+        inputs = []
+        for i in range(int(op.getNumInputs())):
+            inputs.append(export_varnode(op.getInput(i)))
+        return {
+            "id": "%s:%s" % (target or "unknown", order),
+            "address": target,
+            "order": order,
+            "opcode": int(op.getOpcode()),
+            "mnemonic": safe(op.getMnemonic()),
+            "representation": representation,
+            "output": export_varnode(op.getOutput()),
+            "inputs": inputs,
+        }
+    except Exception:
+        return {"id": safe(op), "mnemonic": safe(op), "representation": representation}
+
+
+def raw_pcode_for_instruction(ins):
+    out = []
+    try:
+        for op in ins.getPcode():
+            out.append(export_pcode_op(op, "raw"))
+    except Exception:
+        pass
+    return out
+
+
+def export_function_parameters(f):
+    out = []
+    try:
+        for p in f.getParameters():
+            out.append({
+                "ordinal": int(p.getOrdinal()),
+                "name": safe(p.getName()),
+                "data_type": safe(p.getDataType()),
+                "storage": safe(p.getVariableStorage()),
+            })
+    except Exception:
+        pass
+    return out
+
+
 def decompile_function(decompiler, f):
+    artifacts = {
+        "decompiled": None,
+        "high_pcode": [],
+        "high_pcode_complete": False,
+        "decompile_completed": False,
+    }
     try:
         if f.isExternal():
-            return None
+            return artifacts
         res = decompiler.decompileFunction(f, 15, monitor)
-        if res is not None and res.decompileCompleted() and res.getDecompiledFunction() is not None:
+        if res is None:
+            return artifacts
+        artifacts["decompile_completed"] = bool(res.decompileCompleted())
+        if res.decompileCompleted() and res.getDecompiledFunction() is not None:
             code = res.getDecompiledFunction().getC()
             if code is not None:
                 code = str(code)
                 if len(code) > 12000:
                     code = code[:12000] + "\n/* truncated */"
-                return code
-    except Exception:
-        pass
-    return None
+                artifacts["decompiled"] = code
+        high = res.getHighFunction()
+        if high is not None:
+            it = high.getPcodeOps()
+            while it.hasNext() and not monitor.isCancelled():
+                if len(artifacts["high_pcode"]) >= MAX_HIGH_PCODE_OPS_PER_FUNCTION:
+                    break
+                artifacts["high_pcode"].append(export_pcode_op(it.next(), "high"))
+            artifacts["high_pcode_complete"] = not it.hasNext()
+        try:
+            error_message = safe(res.getErrorMessage())
+            if error_message:
+                artifacts["decompile_error"] = error_message
+        except Exception:
+            pass
+    except Exception as e:
+        artifacts["decompile_error"] = safe(e)
+    return artifacts
 
 
 def nearest_referencing_function(target):
@@ -654,8 +776,10 @@ def export_functions(decompiler):
         fit = currentProgram.getFunctionManager().getFunctions(True)
         while fit.hasNext() and not monitor.isCancelled():
             f = fit.next()
-            out.append({
+            artifacts = decompile_function(decompiler, f)
+            item = {
                 "name": safe(f.getName()),
+                "signature": safe(f.getSignature()),
                 "entry": addr(f.getEntryPoint()),
                 "section": section_name(f.getEntryPoint()),
                 "section_info": section_info_for_address(f.getEntryPoint()),
@@ -670,8 +794,10 @@ def export_functions(decompiler):
                 "callees": callees_of(f),
                 "imports": imported_apis_in_function(f),
                 "strings": strings_in_function(f),
-                "decompiled": decompile_function(decompiler, f),
-            })
+                "parameters": export_function_parameters(f),
+            }
+            item.update(artifacts)
+            out.append(item)
     except Exception as e:
         println("WARN export_functions failed: %s" % e)
     return out
@@ -704,6 +830,7 @@ def export_instructions(function_entries):
                 "refs_to": refs_to(ins.getAddress()),
                 "raw_target": raw_reference_target(ins),
                 "resolved_target": resolved,
+                "raw_pcode": raw_pcode_for_instruction(ins),
                 "semantic_tags": [],
             })
     except Exception as e:
@@ -790,7 +917,7 @@ except Exception:
     pass
 
 root = {
-    "schema_version": "ghidra.raw_semantic_export.v2",
+    "schema_version": RAW_SCHEMA_VERSION,
     "exporter": "ExportSemanticDisasm.py",
     "sample": export_sample(),
 }
@@ -799,6 +926,10 @@ root["imports"] = export_imports()
 root["exports"] = export_exports()
 root["basic_blocks"] = export_basic_blocks()
 root["functions"] = export_functions(decompiler)
+try:
+    decompiler.dispose()
+except Exception:
+    pass
 root["instructions"] = export_instructions(function_entries)
 root["xrefs"] = export_xrefs()
 root["strings"] = export_strings()
@@ -811,6 +942,9 @@ root["stats"] = {
     "basic_block_function_count": len(root.get("basic_blocks", {})),
     "xref_count": len(root["xrefs"]),
     "string_count": len(root["strings"]),
+    "raw_pcode_op_count": sum(len(i.get("raw_pcode", [])) for i in root["instructions"]),
+    "high_pcode_op_count": sum(len(f.get("high_pcode", [])) for f in root["functions"]),
+    "function_with_high_pcode_count": sum(1 for f in root["functions"] if f.get("high_pcode")),
 }
 
 parent = os.path.dirname(output_path)

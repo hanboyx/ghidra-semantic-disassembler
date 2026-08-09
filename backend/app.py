@@ -11,11 +11,13 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Literal, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+
+from .exporters import build_ai_corpus_zip, corpus_filename
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "runner" / "run_ghidra_export.py"
@@ -92,6 +94,28 @@ def health():
         "runner": str(RUNNER),
         "ghidra_headless_default": os.environ.get("GHIDRA_HEADLESS", "analyzeHeadless"),
     }
+
+
+@app.post("/exports/ai-corpus")
+def export_ai_corpus(
+    analysis: Dict[str, Any] = Body(...),
+    mode: Literal["compact", "full"] = Query(default="compact"),
+):
+    """Package an enriched static result without sending it to an AI service."""
+    try:
+        content = build_ai_corpus_zip(analysis, mode)
+        filename = corpus_filename(analysis, mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"error": "invalid_ai_corpus_input", "message": str(exc)})
+    return Response(
+        content=content,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s"' % filename,
+            "Cache-Control": "no-store",
+            "X-AI-Corpus-Schema": "ghidra.semantic_ai_corpus.v1",
+        },
+    )
 
 
 @app.post("/analyze_async")

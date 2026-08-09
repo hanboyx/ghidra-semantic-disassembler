@@ -1,15 +1,60 @@
 {
-  "schema_version": "fridascope.semantic_disasm.v8",
+  "schema_version": "fridascope.semantic_disasm.v9",
   "engine": {
     "base": "ghidra-headless",
-    "enrichment": "fridascope-semantic-rules-v7-interprocedural-graph"
+    "enrichment": "semantic-rules-v9-static-pcode-pipeline"
   },
   "sample": {
     "filename": "demo.exe",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "image_base": "0x00400000",
     "language": "x86:LE:32:default",
-    "executable_format": "Portable Executable (PE)"
+    "executable_format": "Portable Executable (PE)",
+    "entry_point": "0x00401000",
+    "entry_function": "sub_401000"
+  },
+  "pipeline": {
+    "version": "static-pcode-v1",
+    "mode": "static_only",
+    "input_schema_version": "ghidra.raw_semantic_export.v3",
+    "expected_input_schema_version": "ghidra.raw_semantic_export.v3",
+    "stages": [
+      {
+        "id": "input_contract",
+        "status": "completed",
+        "input_schema_version": "ghidra.raw_semantic_export.v3",
+        "expected_schema_version": "ghidra.raw_semantic_export.v3"
+      },
+      {
+        "id": "pcode_normalization",
+        "status": "completed",
+        "metrics": {
+          "function_count": 1,
+          "function_with_high_pcode_count": 1,
+          "raw_op_count": 2,
+          "high_op_count": 3,
+          "api_call_count": 2,
+          "traced_argument_count": 2
+        }
+      },
+      {
+        "id": "evidence_graph",
+        "status": "completed",
+        "metrics": {
+          "node_count": 6,
+          "edge_count": 6,
+          "api_call_node_count": 2,
+          "value_origin_node_count": 2
+        }
+      }
+    ],
+    "capabilities": {
+      "raw_pcode": true,
+      "high_pcode": true,
+      "intraprocedural_origin_tracing": true,
+      "interprocedural_data_flow": false,
+      "dynamic_evidence": false
+    }
   },
   "analyst_workflow": {
     "priority": "Start with sub_401000 because it matched Dynamic API Resolution.",
@@ -287,6 +332,7 @@
   "functions": [
     {
       "name": "sub_401000",
+      "signature": "void sub_401000(void)",
       "entry": "0x00401000",
       "end": "0x00401080",
       "size": 128,
@@ -302,7 +348,93 @@
       "strings": [
         "kernel32.dll"
       ],
-      "decompiled": "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }",
+      "parameters": [],
+      "decompiled": "void sub_401000(void) { HMODULE module = LoadLibraryA(\"kernel32.dll\"); GetProcAddress(module, ...); }",
+      "decompile_completed": true,
+      "high_pcode_complete": true,
+      "high_pcode": [
+        {
+          "id": "0x00401008:0",
+          "address": "0x00401008",
+          "sequence_time": 0,
+          "mnemonic": "COPY",
+          "output": {
+            "id": "unique:0x100:4",
+            "space": "unique",
+            "offset": "0x100",
+            "size": 4,
+            "kind": "unique"
+          },
+          "inputs": [
+            {
+              "id": "const:0x403000:4",
+              "space": "const",
+              "offset": "0x403000",
+              "size": 4,
+              "kind": "constant",
+              "is_constant": true
+            }
+          ]
+        },
+        {
+          "id": "0x00401010:0",
+          "address": "0x00401010",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": {
+            "id": "register:0x0:4",
+            "space": "register",
+            "offset": "0x0",
+            "size": 4,
+            "kind": "register",
+            "is_register": true,
+            "high_name": "module",
+            "data_type": "HMODULE"
+          },
+          "inputs": [
+            {
+              "id": "ram:0x4020a0:4",
+              "space": "ram",
+              "offset": "0x4020a0",
+              "size": 4,
+              "kind": "address"
+            },
+            {
+              "id": "unique:0x100:4",
+              "space": "unique",
+              "offset": "0x100",
+              "size": 4,
+              "kind": "unique"
+            }
+          ]
+        },
+        {
+          "id": "0x00401028:0",
+          "address": "0x00401028",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": null,
+          "inputs": [
+            {
+              "id": "ram:0x4020a4:4",
+              "space": "ram",
+              "offset": "0x4020a4",
+              "size": 4,
+              "kind": "address"
+            },
+            {
+              "id": "register:0x0:4",
+              "space": "register",
+              "offset": "0x0",
+              "size": 4,
+              "kind": "register",
+              "is_register": true,
+              "high_name": "module",
+              "data_type": "HMODULE"
+            }
+          ]
+        }
+      ],
       "code_class": "unknown",
       "is_user_code": false
     }
@@ -407,6 +539,7 @@
       "navigation_hint": "You are inside sub_401000. Direct API calls are listed separately from internal callees. Use API call rows as breakpoint targets; use internal callees to continue the call path."
     }
   },
+  "call_transitions": [],
   "function_summaries": [
     {
       "name": "sub_401000",
@@ -435,11 +568,11 @@
         "KERNEL32.dll!LoadLibraryA",
         "KERNEL32.dll!GetProcAddress"
       ],
-      "decompiled": "void sub_401000(void) { LoadLibraryA(\"kernel32.dll\"); GetProcAddress(...); }",
+      "decompiled": "void sub_401000(void) { HMODULE module = LoadLibraryA(\"kernel32.dll\"); GetProcAddress(module, ...); }",
       "analyst_focus": {
         "should_review": true,
         "primary_finding": "Dynamic API Resolution",
-        "watchers": [
+        "behavior_hints": [
           "dynamic_api_resolution",
           "unpacking"
         ],
@@ -476,6 +609,16 @@
       "semantic_tags": [
         "resolved_import_call",
         "suspicious_behavior"
+      ],
+      "raw_pcode": [
+        {
+          "id": "0x00401010:0",
+          "address": "0x00401010",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": null,
+          "inputs": []
+        }
       ],
       "resolved_api": "LoadLibraryA",
       "api_category": "Dynamic API Resolution",
@@ -541,6 +684,16 @@
       "semantic_tags": [
         "resolved_import_call",
         "suspicious_behavior"
+      ],
+      "raw_pcode": [
+        {
+          "id": "0x00401028:0",
+          "address": "0x00401028",
+          "sequence_time": 0,
+          "mnemonic": "CALL",
+          "output": null,
+          "inputs": []
+        }
       ],
       "resolved_api": "GetProcAddress",
       "api_category": "Dynamic API Resolution",
@@ -945,10 +1098,50 @@
           "Dynamic API Resolution"
         ],
         "finding_count": 1,
+        "role": "Entry Point",
+        "priority": "critical",
+        "reasons": [
+          "Loaded from PE entry point 0x00401000. This is where initial control begins.",
+          "Entry/root candidate: no internal caller was exported for this function.",
+          "String/xref signal: references 1 string value(s)."
+        ],
+        "warnings": [],
+        "recommendation": "API resolver function and callers that consume resolved function pointers.",
+        "why_start_here": "Entry/root candidate: no internal caller was exported for this function.",
+        "direct_api_names": [
+          "GetProcAddress",
+          "LoadLibraryA"
+        ],
+        "string_count": 1,
+        "caller_count": 0,
+        "callee_count": 0,
         "out_degree": 2,
         "in_degree": 0,
         "is_root": true,
-        "is_leaf": false
+        "is_leaf": false,
+        "next": [
+          {
+            "target": "GetProcAddress",
+            "kind": "call_api",
+            "role": "Dynamic API Resolution",
+            "priority": "context",
+            "call_sites": [
+              "0x00401028"
+            ],
+            "why": "Resolves an exported function address from a loaded module."
+          },
+          {
+            "target": "LoadLibraryA",
+            "kind": "call_api",
+            "role": "Dynamic API Resolution",
+            "priority": "context",
+            "call_sites": [
+              "0x00401010"
+            ],
+            "why": "Loads a DLL/module into the process."
+          }
+        ],
+        "path_role": "Entry Point"
       },
       {
         "id": "GetProcAddress",
@@ -957,8 +1150,34 @@
         "code_class": "system_api",
         "severity": "info",
         "score": 0,
-        "behavior_tags": [],
+        "behavior_tags": [
+          "resolve_api"
+        ],
         "finding_count": 0,
+        "role": "Dynamic API Resolution",
+        "priority": "context",
+        "reasons": [
+          "Resolves an exported function address from a loaded module."
+        ],
+        "warnings": [],
+        "recommendation": "Which API name/hash is resolved and where is the returned function pointer called?",
+        "return_tracking": {
+          "name": "FARPROC",
+          "meaning": "Resolved function pointer",
+          "track": "Track storage location and later CALL/JMP through this pointer."
+        },
+        "parameter_tracking": [
+          {
+            "name": "hModule",
+            "meaning": "Module handle",
+            "track": "Map to previous LoadLibrary return or loaded module."
+          },
+          {
+            "name": "lpProcName",
+            "meaning": "API name or ordinal",
+            "track": "Capture exact name/ordinal; if hashed inspect name reconstruction."
+          }
+        ],
         "out_degree": 0,
         "in_degree": 1,
         "is_root": false,
@@ -971,8 +1190,29 @@
         "code_class": "system_api",
         "severity": "info",
         "score": 0,
-        "behavior_tags": [],
+        "behavior_tags": [
+          "load_module"
+        ],
         "finding_count": 0,
+        "role": "Dynamic API Resolution",
+        "priority": "context",
+        "reasons": [
+          "Loads a DLL/module into the process."
+        ],
+        "warnings": [],
+        "recommendation": "Which DLL is loaded and does it enable later hidden API resolution?",
+        "return_tracking": {
+          "name": "HMODULE",
+          "meaning": "Loaded module base",
+          "track": "Follow into GetProcAddress calls using this handle."
+        },
+        "parameter_tracking": [
+          {
+            "name": "lpLibFileName",
+            "meaning": "DLL path/name",
+            "track": "Capture exact DLL name/path; late-loaded DLLs reveal hidden capability."
+          }
+        ],
         "out_degree": 0,
         "in_degree": 1,
         "is_root": false,
@@ -999,12 +1239,374 @@
         ]
       }
     ],
+    "analyst_path": {
+      "node_ids": [
+        "GetProcAddress",
+        "LoadLibraryA",
+        "sub_401000"
+      ],
+      "edge_keys": [
+        [
+          "sub_401000",
+          "GetProcAddress",
+          "call_api"
+        ],
+        [
+          "sub_401000",
+          "LoadLibraryA",
+          "call_api"
+        ]
+      ],
+      "roots": [
+        "sub_401000"
+      ],
+      "entry_address": "0x00401000",
+      "entry_function": "sub_401000",
+      "startup_function": null,
+      "main_candidate": null,
+      "steps": [
+        {
+          "function": "sub_401000",
+          "role": "Entry Point",
+          "entry": "0x00401000",
+          "why": "Loaded from PE entry point 0x00401000. This is where initial control begins.",
+          "next": [
+            {
+              "target": "GetProcAddress",
+              "kind": "call_api",
+              "role": "Dynamic API Resolution",
+              "priority": "context",
+              "call_sites": [
+                "0x00401028"
+              ],
+              "why": "Resolves an exported function address from a loaded module."
+            },
+            {
+              "target": "LoadLibraryA",
+              "kind": "call_api",
+              "role": "Dynamic API Resolution",
+              "priority": "context",
+              "call_sites": [
+                "0x00401010"
+              ],
+              "why": "Loads a DLL/module into the process."
+            }
+          ]
+        }
+      ],
+      "summary": "Default view is an Entry Point → CRT startup bridge → possible Main Function route, then only nearby suspicious/API paths. Full raw graph remains available."
+    },
     "stats": {
       "node_count": 3,
       "edge_count": 2,
       "function_node_count": 1,
       "api_node_count": 2,
-      "root_function_count": 1
+      "root_function_count": 1,
+      "analyst_path_node_count": 3
+    }
+  },
+  "pcode_analysis": {
+    "functions": [
+      {
+        "function": "sub_401000",
+        "entry": "0x00401000",
+        "high_pcode_op_count": 3,
+        "high_pcode_complete": true,
+        "api_calls": [
+          {
+            "id": "api_call:sub_401000:0x401010:LoadLibraryA",
+            "function": "sub_401000",
+            "address": "0x00401010",
+            "api": "LoadLibraryA",
+            "pcode_op": "0x00401010:0",
+            "arguments": [
+              {
+                "index": 0,
+                "varnode": {
+                  "id": "unique:0x100:4",
+                  "space": "unique",
+                  "offset": "0x100",
+                  "size": 4,
+                  "kind": "unique"
+                },
+                "origins": [
+                  {
+                    "id": "const:0x403000:4",
+                    "space": "const",
+                    "offset": "0x403000",
+                    "size": 4,
+                    "kind": "constant",
+                    "is_constant": true,
+                    "origin_kind": "string",
+                    "string": "kernel32.dll",
+                    "string_address": "0x00403000"
+                  }
+                ],
+                "definition_trace": [
+                  "0x00401008:0"
+                ]
+              }
+            ],
+            "evidence_strength": "direct_high_pcode"
+          },
+          {
+            "id": "api_call:sub_401000:0x401028:GetProcAddress",
+            "function": "sub_401000",
+            "address": "0x00401028",
+            "api": "GetProcAddress",
+            "pcode_op": "0x00401028:0",
+            "arguments": [
+              {
+                "index": 0,
+                "varnode": {
+                  "id": "register:0x0:4",
+                  "space": "register",
+                  "offset": "0x0",
+                  "size": 4,
+                  "kind": "register",
+                  "is_register": true,
+                  "high_name": "module",
+                  "data_type": "HMODULE"
+                },
+                "origins": [
+                  {
+                    "id": "register:0x0:4",
+                    "space": "register",
+                    "offset": "0x0",
+                    "size": 4,
+                    "kind": "register",
+                    "is_register": true,
+                    "high_name": "module",
+                    "data_type": "HMODULE",
+                    "origin_kind": "call_result",
+                    "producer_pcode_op": "0x00401010:0",
+                    "producer_address": "0x00401010",
+                    "producer_api": "LoadLibraryA"
+                  }
+                ],
+                "definition_trace": [
+                  "0x00401010:0"
+                ]
+              }
+            ],
+            "evidence_strength": "direct_high_pcode"
+          }
+        ],
+        "memory_op_count": 0
+      }
+    ],
+    "api_calls": [
+      {
+        "id": "api_call:sub_401000:0x401010:LoadLibraryA",
+        "function": "sub_401000",
+        "address": "0x00401010",
+        "api": "LoadLibraryA",
+        "pcode_op": "0x00401010:0",
+        "arguments": [
+          {
+            "index": 0,
+            "varnode": {
+              "id": "unique:0x100:4",
+              "space": "unique",
+              "offset": "0x100",
+              "size": 4,
+              "kind": "unique"
+            },
+            "origins": [
+              {
+                "id": "const:0x403000:4",
+                "space": "const",
+                "offset": "0x403000",
+                "size": 4,
+                "kind": "constant",
+                "is_constant": true,
+                "origin_kind": "string",
+                "string": "kernel32.dll",
+                "string_address": "0x00403000"
+              }
+            ],
+            "definition_trace": [
+              "0x00401008:0"
+            ]
+          }
+        ],
+        "evidence_strength": "direct_high_pcode"
+      },
+      {
+        "id": "api_call:sub_401000:0x401028:GetProcAddress",
+        "function": "sub_401000",
+        "address": "0x00401028",
+        "api": "GetProcAddress",
+        "pcode_op": "0x00401028:0",
+        "arguments": [
+          {
+            "index": 0,
+            "varnode": {
+              "id": "register:0x0:4",
+              "space": "register",
+              "offset": "0x0",
+              "size": 4,
+              "kind": "register",
+              "is_register": true,
+              "high_name": "module",
+              "data_type": "HMODULE"
+            },
+            "origins": [
+              {
+                "id": "register:0x0:4",
+                "space": "register",
+                "offset": "0x0",
+                "size": 4,
+                "kind": "register",
+                "is_register": true,
+                "high_name": "module",
+                "data_type": "HMODULE",
+                "origin_kind": "call_result",
+                "producer_pcode_op": "0x00401010:0",
+                "producer_address": "0x00401010",
+                "producer_api": "LoadLibraryA"
+              }
+            ],
+            "definition_trace": [
+              "0x00401010:0"
+            ]
+          }
+        ],
+        "evidence_strength": "direct_high_pcode"
+      }
+    ],
+    "shared_value_evidence": [],
+    "stats": {
+      "function_count": 1,
+      "function_with_high_pcode_count": 1,
+      "raw_op_count": 2,
+      "high_op_count": 3,
+      "api_call_count": 2,
+      "traced_argument_count": 2
+    },
+    "limitations": [
+      "Origin tracing is currently intraprocedural and follows only transparent SSA operations.",
+      "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
+      "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation."
+    ]
+  },
+  "evidence_graph": {
+    "nodes": [
+      {
+        "id": "api_call:sub_401000:0x401010:LoadLibraryA",
+        "kind": "api_call",
+        "label": "LoadLibraryA",
+        "function": "sub_401000",
+        "address": "0x00401010",
+        "provenance": {
+          "source": "ghidra_high_pcode",
+          "confidence": "direct"
+        }
+      },
+      {
+        "id": "api_call:sub_401000:0x401028:GetProcAddress",
+        "kind": "api_call",
+        "label": "GetProcAddress",
+        "function": "sub_401000",
+        "address": "0x00401028",
+        "provenance": {
+          "source": "ghidra_high_pcode",
+          "confidence": "direct"
+        }
+      },
+      {
+        "id": "finding:dynamic_api_resolution:sub_401000",
+        "kind": "finding",
+        "label": "Dynamic API Resolution",
+        "function": "sub_401000",
+        "severity": "medium",
+        "confidence": 84,
+        "provenance": {
+          "source": "semantic_rule",
+          "confidence": 84
+        }
+      },
+      {
+        "id": "function:sub_401000",
+        "kind": "function",
+        "label": "sub_401000"
+      },
+      {
+        "id": "varnode:sub_401000:const:0x403000:4",
+        "kind": "value_origin",
+        "label": "kernel32.dll",
+        "function": "sub_401000",
+        "origin_kind": "string",
+        "string": "kernel32.dll",
+        "producer_api": null,
+        "producer_address": null,
+        "provenance": {
+          "source": "ghidra_high_pcode",
+          "confidence": "direct"
+        }
+      },
+      {
+        "id": "varnode:sub_401000:register:0x0:4",
+        "kind": "value_origin",
+        "label": "return of LoadLibraryA",
+        "function": "sub_401000",
+        "origin_kind": "call_result",
+        "string": null,
+        "producer_api": "LoadLibraryA",
+        "producer_address": "0x00401010",
+        "provenance": {
+          "source": "ghidra_high_pcode",
+          "confidence": "direct"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "api_call:sub_401000:0x401010:LoadLibraryA",
+        "to": "finding:dynamic_api_resolution:sub_401000",
+        "kind": "supports"
+      },
+      {
+        "from": "api_call:sub_401000:0x401028:GetProcAddress",
+        "to": "finding:dynamic_api_resolution:sub_401000",
+        "kind": "supports"
+      },
+      {
+        "from": "function:sub_401000",
+        "to": "api_call:sub_401000:0x401010:LoadLibraryA",
+        "kind": "contains"
+      },
+      {
+        "from": "function:sub_401000",
+        "to": "api_call:sub_401000:0x401028:GetProcAddress",
+        "kind": "contains"
+      },
+      {
+        "from": "varnode:sub_401000:const:0x403000:4",
+        "to": "api_call:sub_401000:0x401010:LoadLibraryA",
+        "kind": "passed_as_argument",
+        "argument_index": 0,
+        "provenance": {
+          "source": "ghidra_high_pcode",
+          "confidence": "direct"
+        }
+      },
+      {
+        "from": "varnode:sub_401000:register:0x0:4",
+        "to": "api_call:sub_401000:0x401028:GetProcAddress",
+        "kind": "passed_as_argument",
+        "argument_index": 0,
+        "provenance": {
+          "source": "ghidra_high_pcode",
+          "confidence": "direct"
+        }
+      }
+    ],
+    "stats": {
+      "node_count": 6,
+      "edge_count": 6,
+      "api_call_node_count": 2,
+      "value_origin_node_count": 2
     }
   },
   "breakpoint_candidates": [
@@ -1118,7 +1720,12 @@
     "behavior_chain_count": 1,
     "breakpoint_candidate_count": 2,
     "ioc_count": 0,
+    "call_transition_count": 0,
     "interprocedural_node_count": 3,
-    "interprocedural_edge_count": 2
+    "interprocedural_edge_count": 2,
+    "raw_pcode_op_count": 2,
+    "high_pcode_op_count": 3,
+    "evidence_graph_node_count": 6,
+    "evidence_graph_edge_count": 6
   }
 }

@@ -8,9 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from semantic_enricher import enrich, SCHEMA_VERSION, GUIDANCE
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB
+from schemas import SemanticDisasmResult
 
 raw = json.loads((ROOT / "examples" / "sample_raw_ghidra.json").read_text())
 out = enrich(raw)
+SemanticDisasmResult.model_validate(out)
 
 # ── Schema version ────────────────────────────────────────────────────────────
 # README and docs/FRIDASCOPE_INTEGRATION.md both claimed v3 while the code
@@ -30,6 +32,102 @@ for stale in (ROOT / "README.md", ROOT / "docs" / "FRIDASCOPE_INTEGRATION.md"):
 
 assert out["findings"], "expected at least one finding"
 assert out["findings"][0]["behavior"] == "Dynamic API Resolution"
+
+# -- Static P-code pipeline ---------------------------------------------------
+pipeline = out["pipeline"]
+assert pipeline["mode"] == "static_only"
+assert pipeline["input_schema_version"] == "ghidra.raw_semantic_export.v3"
+assert pipeline["expected_input_schema_version"] == "ghidra.raw_semantic_export.v3"
+assert pipeline["capabilities"]["raw_pcode"] is True
+assert pipeline["capabilities"]["high_pcode"] is True
+assert pipeline["capabilities"]["intraprocedural_origin_tracing"] is True
+assert pipeline["capabilities"]["interprocedural_data_flow"] is False
+assert pipeline["capabilities"]["dynamic_evidence"] is False
+assert not any(stage["status"] == "failed" for stage in pipeline["stages"])
+
+pcode = out["pcode_analysis"]
+assert pcode["stats"]["raw_op_count"] == 2
+assert pcode["stats"]["high_op_count"] == 3
+load_library = next(call for call in pcode["api_calls"] if call["api"].endswith("LoadLibraryA"))
+assert load_library["address"] == "0x00401010"
+assert load_library["arguments"], "expected High P-code call arguments"
+assert load_library["arguments"][0]["definition_trace"] == ["0x00401008:0"]
+assert any(origin.get("origin_kind") == "string" and origin.get("string") == "kernel32.dll"
+           for origin in load_library["arguments"][0]["origins"]), \
+    "expected COPY-traced kernel32.dll origin for LoadLibraryA argument 0"
+get_proc = next(call for call in pcode["api_calls"] if call["api"].endswith("GetProcAddress"))
+assert any(origin.get("origin_kind") == "call_result" and origin.get("producer_api") == "LoadLibraryA"
+           for origin in get_proc["arguments"][0]["origins"]), \
+    "expected LoadLibraryA return value to reach GetProcAddress argument 0"
+
+evidence = out["evidence_graph"]
+assert any(node["kind"] == "api_call" and node["provenance"]["source"] == "ghidra_high_pcode"
+           for node in evidence["nodes"])
+assert any(edge["kind"] == "passed_as_argument" and edge["argument_index"] == 0
+           for edge in evidence["edges"])
+assert any(node["kind"] == "value_origin" and node.get("producer_api") == "LoadLibraryA"
+           for node in evidence["nodes"])
+assert out["call_transitions"] == [], "base fixture has no internal CALL edge"
+
+# Older raw exports remain consumable, but capability loss must be explicit.
+legacy_raw = json.loads(json.dumps(raw))
+legacy_raw["schema_version"] = "ghidra.raw_semantic_export.v2"
+for function in legacy_raw["functions"]:
+    function.pop("high_pcode", None)
+    function.pop("high_pcode_complete", None)
+for instruction in legacy_raw["instructions"]:
+    instruction.pop("raw_pcode", None)
+legacy = enrich(legacy_raw)
+assert legacy["pipeline"]["stages"][0]["status"] == "degraded"
+assert legacy["pipeline"]["capabilities"]["high_pcode"] is False
+assert legacy["pcode_analysis"]["api_calls"] == []
+
+# A malformed optional P-code payload must not suppress the established rules.
+malformed_raw = json.loads(json.dumps(raw))
+malformed_raw["functions"][0]["high_pcode"] = ["not-an-operation"]
+malformed = enrich(malformed_raw)
+assert malformed["findings"], "pipeline failure must not suppress semantic-rule output"
+assert next(stage for stage in malformed["pipeline"]["stages"]
+            if stage["id"] == "pcode_normalization")["status"] == "failed"
+
+# Internal CALL navigation carries an evidence-bounded purpose and return site.
+transition_raw = json.loads(json.dumps(raw))
+transition_raw["functions"][0]["callees"].append("sub_401100")
+transition_raw["functions"].append({
+    "name": "sub_401100", "entry": "0x00401100", "end": "0x00401140", "size": 64,
+    "callers": ["sub_401000"], "callees": ["ADVAPI32.dll!CryptDecrypt"],
+    "imports": ["ADVAPI32.dll!CryptDecrypt"], "strings": [], "parameters": [],
+    "decompiled": "void sub_401100(void) { CryptDecrypt(...); }",
+    "decompile_completed": True, "high_pcode_complete": False, "high_pcode": [],
+})
+transition_raw["instructions"].extend([
+    {
+        "address": "0x00401040", "mnemonic": "CALL", "operands": "sub_401100",
+        "text": "CALL sub_401100", "flow_type": "CALL", "function": "sub_401000",
+        "resolved_target": "sub_401100", "semantic_tags": [], "raw_pcode": [],
+    },
+    {
+        "address": "0x00401045", "mnemonic": "MOV", "operands": "eax, 1",
+        "text": "MOV eax, 1", "flow_type": "FALL_THROUGH", "function": "sub_401000",
+        "semantic_tags": [], "raw_pcode": [],
+    },
+    {
+        "address": "0x00401110", "mnemonic": "CALL", "operands": "CryptDecrypt",
+        "text": "CALL CryptDecrypt", "flow_type": "CALL", "function": "sub_401100",
+        "resolved_target": "ADVAPI32.dll!CryptDecrypt", "semantic_tags": [], "raw_pcode": [],
+    },
+])
+transition_out = enrich(transition_raw)
+transition = next(item for item in transition_out["call_transitions"]
+                  if item["call_site"] == "0x00401040")
+assert transition["caller"] == "sub_401000" and transition["callee"] == "sub_401100"
+assert transition["return_to"] == "0x00401045"
+assert "Crypt" in transition["purpose"] or "Decryption" in transition["purpose"]
+assert transition["purpose_basis"] in ("callee_finding", "callee_api_evidence")
+transition_ins = next(item for item in transition_out["instructions"]
+                      if item["address"] == "0x00401040")
+assert transition_ins["call_transition"]["callee"] == "sub_401100"
+assert transition_out["function_details"]["sub_401000"]["outgoing_transitions"]
 
 graph = out["interprocedural_graph"]
 assert graph["nodes"], "expected interprocedural_graph nodes"
@@ -126,5 +224,23 @@ exporter = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_text(encod
 for field in ("entry_point", "entry_function"):
     assert re.search(r'm\["%s"\]\s*=' % field, exporter), \
         "ExportSemanticDisasm.py must emit sample.%s" % field
+for field in ("raw_pcode", "high_pcode", "high_pcode_complete", "decompile_completed"):
+    assert '"%s"' % field in exporter, \
+        "ExportSemanticDisasm.py must emit %s" % field
+assert 'RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"' in exporter
+assert "getHighFunction" in exporter, "High P-code must come from Ghidra's decompiler result"
+assert '"signature": safe(f.getSignature())' in exporter
+
+# Frontend contract: the final renderer must keep CFG fallback and contextual CALL navigation.
+frontend = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+for token in (
+    "layoutIdaGraph", "idaGraphPath", "ida-graph-shell", "getFunctionGraph(fn)",
+    "openCallTransitionByElement", "renderCallTransitionCard", "graphReturnToCaller",
+    "Why control enters this function", "static evidence, not confirmed runtime intent",
+    "exportAICorpus", "/exports/ai-corpus", "AI Corpus — Compact", "AI Corpus — Full Static",
+):
+    assert token in frontend, "frontend IDA graph/navigation contract missing %r" % token
+assert frontend.rfind("function renderGraphView(el)") > frontend.find("function callTransitionForInstruction"), \
+    "IDA renderer must be the final renderGraphView override"
 
 print("ok")

@@ -517,6 +517,48 @@
 
   
 .asm-click{cursor:pointer;border-radius:4px;padding:1px 2px}.asm-click:hover{background:rgba(166,124,82,.13)}.branch-buttons button{margin:3px 4px 0 0}.path-step{cursor:pointer;border-left:3px solid var(--accent);padding-left:8px;margin:8px 0}.path-step:hover{background:rgba(166,124,82,.08)}
+
+/* v9 IDA-style control-flow graph and evidence-bounded call navigation */
+.graph-shell.ida-graph-shell{
+  background-color:#eaf5f8;
+  background-image:radial-gradient(circle,rgba(48,84,96,.20) .7px,transparent .8px);
+  background-size:8px 8px;
+}
+body.theme-dark .graph-shell.ida-graph-shell{
+  background-color:#0b1320;
+  background-image:radial-gradient(circle,rgba(133,162,190,.18) .7px,transparent .8px);
+}
+.ida-node.cfg-node{
+  min-width:0;max-width:none;padding:0;border:1px solid #66727a;border-left-width:1px;
+  border-radius:2px;background:#fff;box-shadow:3px 4px 3px rgba(0,0,0,.23);
+  overflow:hidden;transform:none;
+}
+.ida-node.cfg-node:hover{transform:none;box-shadow:0 0 0 2px rgba(49,92,255,.25),3px 5px 5px rgba(0,0,0,.24)}
+.ida-node.cfg-node.selected{border-color:#315cff;box-shadow:0 0 0 2px rgba(49,92,255,.30),3px 5px 5px rgba(0,0,0,.22)}
+.ida-node.cfg-node.entry{border-top:3px solid #315cff}
+.ida-node.cfg-node.branch{border-bottom:3px solid #d2a027}
+.ida-node.cfg-node.suspicious{border-left:4px solid #d43f3a}
+body.theme-dark .ida-node.cfg-node{background:#111b2b;border-color:#61728a;color:#d9e5f2}
+.ida-node-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 7px;background:#e5ebee;border-bottom:1px solid #aab4ba;font-size:10px;line-height:1.25}
+body.theme-dark .ida-node-header{background:#1b2a3e;border-color:#465970}
+.ida-node-body{padding:5px 6px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.35;overflow:auto}
+.ida-ins{display:grid;grid-template-columns:92px 58px minmax(110px,1fr) auto;gap:5px;align-items:start;min-height:16px;padding:1px 2px;white-space:nowrap}
+.ida-ins:hover{background:rgba(49,92,255,.10)}
+.ida-ins .address{color:#596f7b}.ida-ins .mnemonic{color:#245b9b;font-weight:700}.ida-ins .operands{overflow:hidden;text-overflow:ellipsis}.ida-ins.branch .mnemonic{color:#b26c00}.ida-ins.call .mnemonic{color:#7e45a8}
+body.theme-dark .ida-ins .address{color:#8da5ba}body.theme-dark .ida-ins .mnemonic{color:#75b5ff}body.theme-dark .ida-ins.call .mnemonic{color:#c58af0}
+.ida-call-hop{border:1px solid #8f71a8;background:#f5eef9;color:#5f327c;border-radius:3px;padding:0 5px;font-size:9px;cursor:pointer;white-space:nowrap}
+body.theme-dark .ida-call-hop{background:#2b1e38;color:#ddb7f2;border-color:#77558f}
+.ida-trimmed{padding:3px 5px;color:var(--muted);font-size:10px;border-top:1px dotted var(--line)}
+.ida-node-note{padding:4px 7px;border-top:1px solid var(--line);font-size:10px;color:var(--muted);background:rgba(127,127,127,.05)}
+.graph-legend{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:10px;color:var(--muted)}
+.graph-legend span::before{content:"";display:inline-block;width:18px;height:3px;margin-right:4px;vertical-align:middle;background:currentColor}.graph-legend .leg-true{color:#20a34a}.graph-legend .leg-false{color:#ef3e3e}.graph-legend .leg-flow{color:#315cff}.graph-legend .leg-loop{color:#ff3030}
+.cfg-edge.ida-edge{stroke-width:2.1;opacity:.94;stroke-linejoin:round;stroke-linecap:square}
+.cfg-edge.ida-edge.true{color:#20a34a}.cfg-edge.ida-edge.false{color:#ef3e3e}.cfg-edge.ida-edge.fallthrough,.cfg-edge.ida-edge.jump{color:#315cff}.cfg-edge.ida-edge.loop{color:#ff3030;stroke-dasharray:none}
+.ida-edge-label{paint-order:stroke;stroke:#eaf5f8;stroke-width:4px;stroke-linejoin:round;font-weight:700}
+body.theme-dark .ida-edge-label{stroke:#0b1320}
+.graph-transition-card{display:grid;grid-template-columns:minmax(250px,1.2fr) minmax(280px,1fr);gap:10px;border:1px solid #8f71a8;border-left:5px solid #7e45a8;border-radius:5px;padding:9px 11px;margin:0 0 9px;background:linear-gradient(90deg,rgba(126,69,168,.10),rgba(49,92,255,.05))}
+.transition-route{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:3px 0 6px}.transition-route .arrow{color:#7e45a8;font-size:17px}.transition-purpose{font-size:12px;line-height:1.4}.transition-evidence{font-size:10px;color:var(--muted);margin-top:5px}.transition-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}.transition-guide{margin:0;padding-left:18px;font-size:11px;color:var(--muted)}.transition-guide li{margin:2px 0}
+@media(max-width:900px){.graph-transition-card{grid-template-columns:1fr}}
 </style>
 </head>
 <body class="theme-dark">
@@ -672,6 +714,9 @@
       <button class="export-btn" onclick="exportFrida()">🔌 Export Behavior Hints (.json)</button>
       <button class="export-btn" onclick="exportIOCs()">🔎 Export IOCs (.json)</button>
       <button class="export-btn" onclick="exportFull()">💾 Export Full Enriched JSON</button>
+      <button class="export-btn" onclick="exportAICorpus('compact',this)">AI Corpus — Compact (.zip)</button>
+      <button class="export-btn" onclick="exportAICorpus('full',this)">AI Corpus — Full Static (.zip)</button>
+      <p class="small muted">Compact exports priority/user-code functions plus one-hop call context. Full Static exports every function and High P-code. No data is sent to an AI service.</p>
       <button class="export-btn" onclick="exportFridaScope()">🔗 Export FridaScope Session (.json)</button>
     </div>
   </aside>
@@ -1346,6 +1391,7 @@ function renderInstructionLine(ins){
 }
 function inspectByAddress(addr){ const ins=findInstructionByAddress(addr); if(ins) inspect(ins); }
 let graphState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null};
+var graphTransition = null;
 function edgeKind(e){
   const t=String(e.type||e.flow_type||e.kind||'').toLowerCase();
   if(t.includes('true')) return 'true';
@@ -2158,6 +2204,12 @@ function downloadJson(filename, obj){
   a.href = URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));
   a.download = filename; a.click();
 }
+function downloadBlob(filename, blob){
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download=filename; a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 
 function exportIDA(){
   if(!current){ alert('Load analysis first.'); return; }
@@ -2216,6 +2268,32 @@ function exportFull(){
   if(!current){ alert('Load analysis first.'); return; }
   const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
   downloadJson(`${sample}_semantic_disasm.json`, current);
+}
+
+async function exportAICorpus(mode='compact', button=null){
+  if(!current){ alert('Load analysis first.'); return; }
+  const normalized=mode==='full'?'full':'compact';
+  const original=button?.textContent;
+  if(button){ button.disabled=true; button.textContent=`Building ${normalized} corpus...`; }
+  try{
+    const response=await fetch(`/exports/ai-corpus?mode=${encodeURIComponent(normalized)}`,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(current)
+    });
+    if(!response.ok){
+      let detail='';
+      try{ detail=JSON.stringify(await response.json()); }catch{ detail=await response.text(); }
+      throw new Error(detail||`HTTP ${response.status}`);
+    }
+    const disposition=response.headers.get('Content-Disposition')||'';
+    const match=disposition.match(/filename="?([^";]+)"?/i);
+    const sample=(current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+    const filename=match?.[1]||`${sample}-semantic-ai-${normalized}.zip`;
+    downloadBlob(filename,await response.blob());
+  }catch(error){
+    alert(`AI Corpus export failed. Run the UI through the FastAPI service and try again.\n\n${String(error)}`);
+  }finally{
+    if(button){ button.disabled=false; button.textContent=original; }
+  }
 }
 
 function exportFridaScope(){
@@ -2385,7 +2463,7 @@ showTab('inspectorTab', document.getElementById('tab-insp'));
 function v5FindFunctionByEntryAddress(addr){
   const n=normalizeAddr(addr||'');
   if(!n) return null;
-  return (current?.functions||[]).find(f=>normalizeAddr(f.entry)===n || (hexNum(f.entry)<=hexNum(addr) && hexNum(addr)<=hexNum(f.end||f.entry)))?.name || null;
+  return (current?.functions||[]).find(f=>normalizeAddr(f.entry)===n || (hexInt(f.entry)<=hexInt(addr) && hexInt(addr)<=hexInt(f.end||f.entry)))?.name || null;
 }
 function v5EntryFunctionName(){
   const g=current?.interprocedural_graph||{}; const p=g.analyst_path||{};
@@ -2393,6 +2471,7 @@ function v5EntryFunctionName(){
 }
 function setData(data){
   current=data;
+  graphTransition=null;
   const p=(data.interprocedural_graph||{}).analyst_path||{};
   selectedFunction = p.entry_function || p.startup_function || p.main_candidate || v5FindFunctionByEntryAddress(p.entry_address || getEntryAddress()) || (data.analyst_workflow||{}).top_function || null;
   selectedAddress = p.entry_address || (fnDetails(selectedFunction)||{}).entry || null;
@@ -2403,8 +2482,8 @@ function setData(data){
   showWorkspaceTab('graph');
   if(selectedAddress) setTimeout(()=>scrollToAddr(selectedAddress), 120);
 }
-function openFunctionFromGraph(id){ selectedFunction=id; selectedAddress=(fnDetails(id)||{}).entry||selectedAddress; showWorkspaceTab('graph'); renderWorkspaceTab(); }
-function gotoFunctionOrAddress(fn, addr){ if(fn){ selectedFunction=fn; selectedAddress=addr || (fnDetails(fn)||{}).entry || null; showWorkspaceTab('graph'); renderWorkspaceTab(); } else if(addr) gotoAddress(addr); }
+function openFunctionFromGraph(id){ graphTransition=null; selectedFunction=id; selectedAddress=(fnDetails(id)||{}).entry||selectedAddress; showWorkspaceTab('graph'); renderWorkspaceTab(); }
+function gotoFunctionOrAddress(fn, addr){ if(fn){ graphTransition=null; selectedFunction=fn; selectedAddress=addr || (fnDetails(fn)||{}).entry || null; showWorkspaceTab('graph'); renderWorkspaceTab(); } else if(addr) gotoAddress(addr); }
 function v5TargetFunctionFromIns(ins){
   if(!ins) return null;
   const t=(ins.resolved_target||ins.target||ins.operands||'').toString();
@@ -2448,6 +2527,125 @@ function renderGraphView(el){
   const mini=nodes.map(n=>{const p=pos[n.id];return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(8,nodeW*miniScale)}px;height:${Math.max(5,nodeH*miniScale)}px"></div>`;}).join('');
   const cf=g.control_flow_summary||{};
   el.innerHTML=`<div class="graph-toolbar"><div><h3>Function Flow: ${esc(fn)}</h3><span class="muted small mono">Scoped to one selected function · ${nodes.length} blocks, ${edges.length} edges · ${cf.branch_explanation_count||0} explained branch(es)</span></div><div class="graph-controls"><button onclick="selectedFunction=v5EntryFunctionName();showWorkspaceTab('graph');renderWorkspaceTab();">Entry</button><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'Click CALL/JMP targets to open the callee function flow. Branch nodes explain compared values, taken path and fallthrough path.')}</div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
+  bindGraphPanZoom();
+}
+function callTransitionForInstruction(ins){
+  if(ins?.call_transition) return ins.call_transition;
+  const mnemonic=String(ins?.mnemonic||'').toLowerCase();
+  if(!(mnemonic.startsWith('call')||mnemonic==='jmp')) return null;
+  const direct=(current?.call_transitions||[]).find(t=>t.call_site===ins?.address && t.caller===ins?.function);
+  if(direct) return direct;
+  const callee=v5TargetFunctionFromIns(ins) || instructionTargetFunction(ins);
+  if(!callee || callee===ins?.function) return null;
+  return {
+    id:`fallback:${ins?.function||'unknown'}:${ins?.address||'unknown'}:${callee}`,
+    caller:ins?.function,callee,call_site:ins?.address,callee_entry:(fnDetails(callee)||{}).entry,
+    kind:String(ins?.mnemonic||'').toLowerCase()==='jmp'?'tail_jump':'call',confidence:35,
+    purpose:`Enter internal function ${callee}. The purpose is not proven in this older analysis result.`,
+    purpose_basis:'ui_fallback',evidence:[{kind:'direct_call_site',detail:`${ins?.mnemonic||'CALL'} target resolves to ${callee}.`}],
+    analyst_guidance:['Record incoming arguments at the call site.','Identify which arguments reach API calls, comparisons, and memory writes inside the callee.','Return to the caller and track the return value or mutated arguments.']
+  };
+}
+function callTransitionById(id, callSite, caller, callee){
+  let t=(current?.call_transitions||[]).find(x=>x.id===id);
+  if(!t && callSite){
+    const ins=(current?.instructions||[]).find(x=>x.address===callSite && (!caller||x.function===caller));
+    t=callTransitionForInstruction(ins);
+  }
+  if(!t && callee) t={id,caller,callee,call_site:callSite,callee_entry:(fnDetails(callee)||{}).entry,kind:'call',confidence:30,purpose:`Enter ${callee}; purpose is not yet proven.`,purpose_basis:'ui_fallback',evidence:[],analyst_guidance:['Inspect arguments at the call site and confirm their use in the callee.']};
+  return t;
+}
+function openCallTransitionByElement(el){
+  const t=callTransitionById(el.dataset.transitionId,el.dataset.callSite,el.dataset.caller,el.dataset.callee);
+  if(!t) return;
+  graphTransition=t;
+  if(t.caller) pushFunctionCrumb(t.caller);
+  if(t.callee) pushFunctionCrumb(t.callee);
+  selectedFunction=t.callee;
+  selectedAddress=t.callee_entry || (fnDetails(t.callee)||{}).entry || selectedAddress;
+  graphState={...graphState,scale:1,x:24,y:24,selected:null};
+  activeWorkspaceTab='graph'; viewMode.value='function';
+  renderListing(current); renderFunctionNav(current); showWorkspaceTab('graph'); renderPseudoForFunction(t.callee);
+  setTimeout(()=>graphFit(),80);
+}
+function graphReturnToCaller(useReturnSite=false){
+  if(!graphTransition) return;
+  const t=graphTransition; graphTransition=null;
+  selectedFunction=t.caller;
+  selectedAddress=(useReturnSite && t.return_to) ? t.return_to : t.call_site;
+  graphState={...graphState,scale:1,x:24,y:24,selected:null};
+  renderListing(current); renderFunctionNav(current); showWorkspaceTab('graph'); renderPseudoForFunction(t.caller);
+  setTimeout(()=>graphFit(),80);
+}
+function renderCallTransitionCard(fn){
+  const t=graphTransition;
+  if(!t || t.callee!==fn) return '';
+  const evidence=(t.evidence||[]).slice(0,4).map(e=>`<div class="transition-evidence"><b>${esc((e.kind||'evidence').replaceAll('_',' '))}:</b> ${esc(e.detail||e.behavior||(e.apis||[]).join(', ')||'')}</div>`).join('');
+  const guide=(t.analyst_guidance||[]).slice(0,4).map(x=>`<li>${esc(x)}</li>`).join('');
+  const returnButton=t.return_to?`<button onclick="graphReturnToCaller(true)">Continue after RET at ${esc(t.return_to)}</button>`:'';
+  return `<div class="graph-transition-card"><div><b>Why control enters this function</b><div class="transition-route"><span class="mono">${esc(t.caller||'unknown')}</span><span class="muted mono">${esc(t.call_site||'')}</span><span class="arrow">&#8594;</span><span class="mono warn">${esc(t.callee||fn)}</span><span class="tag ${Number(t.confidence||0)>=70?'action':'internal'}">${esc(t.confidence||0)}% static confidence</span></div><div class="transition-purpose">${esc(t.purpose||'Purpose is not yet proven statically.')}</div>${evidence}<div class="transition-actions"><button onclick="graphReturnToCaller(false)">Back to CALL site</button>${returnButton}</div></div><div><b>Analyst hand-off</b><ol class="transition-guide">${guide}</ol><div class="small muted">Basis: ${esc((t.purpose_basis||'unknown').replaceAll('_',' '))}. This describes static evidence, not confirmed runtime intent.</div></div></div>`;
+}
+function idaInstructionRow(ins){
+  const m=String(ins?.mnemonic||'');
+  const lower=m.toLowerCase();
+  const transition=callTransitionForInstruction(ins);
+  const classes=[lower.startsWith('call')?'call':'',lower.startsWith('j')?'branch':'',selectedAddress===ins?.address?'selected':''].filter(Boolean).join(' ');
+  const button=transition?`<button class="ida-call-hop" data-transition-id="${esc(transition.id||'')}" data-call-site="${esc(transition.call_site||ins.address||'')}" data-caller="${esc(transition.caller||ins.function||'')}" data-callee="${esc(transition.callee||'')}" onclick="event.stopPropagation();openCallTransitionByElement(this)" title="${esc(transition.purpose||'Open callee with call context')}">follow call</button>`:'';
+  return `<div class="ida-ins ${classes}" onclick="event.stopPropagation();inspectByAddress('${esc(ins?.address||'')}')"><span class="address">${esc(ins?.address||'')}</span><span class="mnemonic">${esc(m)}</span><span class="operands" title="${esc(ins?.operands||'')}">${esc(ins?.operands||'')}</span>${button}</div>`;
+}
+function idaNodeMetrics(node){
+  const rows=(node.instructions||[]).slice(0,18);
+  const longest=rows.reduce((n,x)=>Math.max(n,`${x.address||''} ${x.mnemonic||''} ${x.operands||''}`.length),24);
+  const w=Math.max(300,Math.min(470,120+longest*5.5));
+  const note=node.branch_explanation?38:0;
+  return {w,h:34+Math.max(2,rows.length)*18+(rows.length<(node.instructions||[]).length?20:0)+note};
+}
+function layoutIdaGraph(nodes,edges){
+  const ids=new Set(nodes.map(n=>n.id));
+  const adj=Object.fromEntries(nodes.map(n=>[n.id,[]]));
+  const parents=Object.fromEntries(nodes.map(n=>[n.id,[]]));
+  edges.forEach(e=>{if(ids.has(e.from)&&ids.has(e.to)){adj[e.from].push(e.to);parents[e.to].push(e.from);}});
+  const depth={}; const entry=nodes[0]?.id;
+  if(entry){depth[entry]=0;const queue=[entry];for(let i=0;i<queue.length&&i<10000;i++){const id=queue[i];(adj[id]||[]).forEach(to=>{if(depth[to]===undefined){depth[to]=depth[id]+1;queue.push(to);}});}}
+  let maxDepth=Math.max(0,...Object.values(depth));
+  nodes.forEach((n,i)=>{if(depth[n.id]===undefined)depth[n.id]=++maxDepth;});
+  const levels={}; nodes.forEach((n,i)=>{n.__original=i;(levels[depth[n.id]]||=[]).push(n);});
+  const levelKeys=Object.keys(levels).map(Number).sort((a,b)=>a-b);
+  const order={}; levelKeys.forEach(l=>levels[l].forEach((n,i)=>order[n.id]=i));
+  for(let pass=0;pass<3;pass++) levelKeys.slice(1).forEach(l=>{levels[l].sort((a,b)=>{const pa=parents[a.id]||[],pb=parents[b.id]||[];const av=pa.length?pa.reduce((s,x)=>s+(order[x]??0),0)/pa.length:a.__original;const bv=pb.length?pb.reduce((s,x)=>s+(order[x]??0),0)/pb.length:b.__original;return av-bv||a.__original-b.__original;});levels[l].forEach((n,i)=>order[n.id]=i);});
+  const metrics=Object.fromEntries(nodes.map(n=>[n.id,idaNodeMetrics(n)]));
+  const gapX=78,gapY=80,padX=90,padY=45;
+  const rowWidths=levelKeys.map(l=>levels[l].reduce((s,n)=>s+metrics[n.id].w,0)+Math.max(0,levels[l].length-1)*gapX);
+  const contentW=Math.max(720,...rowWidths); const pos={}; let y=padY;
+  levelKeys.forEach((l,li)=>{const row=levels[l],rowW=rowWidths[li],rowH=Math.max(...row.map(n=>metrics[n.id].h));let x=padX+(contentW-rowW)/2;row.forEach(n=>{const m=metrics[n.id];pos[n.id]={x,y:y+(rowH-m.h)/2,w:m.w,h:m.h,level:l};x+=m.w+gapX;});y+=rowH+gapY;});
+  return {pos,width:contentW+padX*2+180,height:y+padY,contentRight:padX+contentW};
+}
+function idaEdgeKind(edge,a,b){return b.level<=a.level?'loop':edgeKind(edge);}
+function idaGraphPath(a,b,kind,index,contentRight){
+  if(kind==='loop'){
+    const outer=contentRight+42+(index%9)*16, y1=a.y+a.h/2, x2=b.x+b.w/2, y2=b.y;
+    return {d:`M${a.x+a.w},${y1} H${outer} V${y2-18} H${x2} V${y2}`,lx:outer-22,ly:(y1+y2)/2};
+  }
+  const x1=a.x+a.w/2,y1=a.y+a.h,x2=b.x+b.w/2,y2=b.y;
+  let mid=y1+Math.max(22,(y2-y1)/2)+((index%3)-1)*6; mid=Math.min(y2-16,Math.max(y1+16,mid));
+  return {d:`M${x1},${y1} V${mid} H${x2} V${y2}`,lx:(x1+x2)/2,ly:mid-4};
+}
+function renderGraphView(el){
+  const fn=selectedFnName(); const g=getFunctionGraph(fn);
+  if(!fn||!g||(g.nodes||[]).length===0){el.innerHTML=`<div class="empty-state"><h3>Function Graph</h3><p class="small muted">No Ghidra basic blocks or fallback instructions are available for ${esc(fn||'the selected function')}.</p></div>`;return;}
+  if(lastGraphFn!==fn){graphState={...graphState,scale:1,x:24,y:24,selected:null};lastGraphFn=fn;}
+  let nodes=[...(g.nodes||[])],edges=[...(g.edges||[])];
+  const q=(document.getElementById('graphSearch')?.value||'').trim().toLowerCase();
+  if(q){const hits=new Set(nodes.filter(n=>JSON.stringify(n).toLowerCase().includes(q)).map(n=>n.id));edges.forEach(e=>{if(hits.has(e.from))hits.add(e.to);if(hits.has(e.to))hits.add(e.from);});if(hits.size)nodes=nodes.filter(n=>hits.has(n.id));}
+  const ids=new Set(nodes.map(n=>n.id));edges=edges.filter(e=>ids.has(e.from)&&ids.has(e.to));
+  const layout=layoutIdaGraph(nodes,edges);const {pos,width,height,contentRight}=layout;
+  const paths=edges.map((e,i)=>{const a=pos[e.from],b=pos[e.to];if(!a||!b)return'';const kind=idaEdgeKind(e,a,b);const route=idaGraphPath(a,b,kind,i,contentRight);const label=kind==='true'?'T':kind==='false'?'F':kind==='loop'?'loop':'';return `<path class="cfg-edge ida-edge ${kind}" d="${route.d}" marker-end="url(#ida-arrow-${kind})"/>${label?`<text x="${route.lx}" y="${route.ly}" class="cfg-edge-label ida-edge-label ${kind}">${label}</text>`:''}`;}).join('');
+  const htmlNodes=nodes.map((n,i)=>{const p=pos[n.id],all=n.instructions||[],shown=all.slice(0,18);const flags=nodeFlags(n,i,edges),selected=graphState.selected===n.id?'selected':'',ex=n.branch_explanation;const note=ex?`<div class="ida-node-note"><b>${esc(ex.category||'Decision point')}:</b> ${esc((ex.meaning||[])[0]||ex.analyst_guidance||'Inspect both outgoing paths.')}</div>`:'';return `<div class="cfg-node ida-node ${flags} ${selected}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${p.w}px;height:${p.h}px" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')"><div class="ida-node-header"><span class="mono">${esc(n.start||n.id)}${n.end&&n.end!==n.start?` - ${esc(n.end)}`:''}</span><span>${i===0?'<span class="tag action">entry</span>':''}${sectionBadge(n.section||all[0]?.section)} ${codeBadge(n.code_class||all[0]?.code_class||'user_code')}</span></div><div class="ida-node-body">${shown.length?shown.map(idaInstructionRow).join(''):'<span class="muted">No instructions exported</span>'}</div>${shown.length<all.length?`<div class="ida-trimmed">${all.length-shown.length} more instruction(s); open Disassembly for the full block.</div>`:''}${note}</div>`;}).join('');
+  const miniScale=Math.min(.18,150/Math.max(width,1),100/Math.max(height,1));const mini=nodes.map(n=>{const p=pos[n.id];return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(6,p.w*miniScale)}px;height:${Math.max(4,p.h*miniScale)}px"></div>`;}).join('');
+  const cf=g.control_flow_summary||{},details=fnDetails(fn)||{},transition=renderCallTransitionCard(fn);
+  const markers={true:'#20a34a',false:'#ef3e3e',fallthrough:'#315cff',jump:'#315cff',loop:'#ff3030'};
+  const defs=Object.entries(markers).map(([k,color])=>`<marker id="ida-arrow-${k}" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,8 L8,4 z" fill="${color}"/></marker>`).join('');
+  el.innerHTML=`${renderFunctionBreadcrumb(fn)}${transition}<div class="graph-toolbar"><div><h3>Function Graph <span class="subtitle">IDA-style control-flow view</span></h3><span class="muted small mono">${esc(fn)} ${esc(details.entry||g.entry||'')} | ${nodes.length} blocks, ${edges.length} edges, ${cf.branch_explanation_count||0} explained branches</span></div><div class="graph-controls"><div class="graph-legend"><span class="leg-true">true</span><span class="leg-false">false</span><span class="leg-flow">flow</span><span class="leg-loop">loop</span></div><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">+</button><button onclick="graphZoom(.87)">-</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'Green=true, red=false/back-edge, blue=normal flow. Follow an internal CALL to preserve its purpose, evidence, arguments-to-check, and return site.')}</div><div class="graph-shell ida-graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${defs}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
   bindGraphPanZoom();
 }
 function selectCallGraphNode(id){ cgState.selected=(cgState.selected===id)?null:id; if(id && (current.interprocedural_graph?.nodes||[]).find(n=>n.id===id&&n.kind==='function')){ selectedFunction=id; } renderWorkspaceTab(); }

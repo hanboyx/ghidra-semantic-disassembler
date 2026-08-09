@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 class SampleInfo(BaseModel):
@@ -20,6 +20,55 @@ class Finding(BaseModel):
     addresses: List[str] = Field(default_factory=list)
     summary: Optional[str] = None
 
+class PipelineStage(BaseModel):
+    id: str
+    status: Literal["completed", "degraded", "failed"]
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    error: Optional[Dict[str, Any]] = None
+    input_schema_version: Optional[str] = None
+    expected_schema_version: Optional[str] = None
+
+class PipelineCapabilities(BaseModel):
+    raw_pcode: bool = False
+    high_pcode: bool = False
+    intraprocedural_origin_tracing: bool = False
+    interprocedural_data_flow: bool = False
+    dynamic_evidence: bool = False
+
+class StaticPipeline(BaseModel):
+    version: str
+    mode: Literal["static_only"]
+    input_schema_version: Optional[str] = None
+    expected_input_schema_version: str
+    stages: List[PipelineStage] = Field(default_factory=list)
+    capabilities: PipelineCapabilities
+
+class PcodeStats(BaseModel):
+    function_count: int = 0
+    function_with_high_pcode_count: int = 0
+    raw_op_count: int = 0
+    high_op_count: int = 0
+    api_call_count: int = 0
+    traced_argument_count: int = 0
+
+class PcodeAnalysis(BaseModel):
+    functions: List[Dict[str, Any]] = Field(default_factory=list)
+    api_calls: List[Dict[str, Any]] = Field(default_factory=list)
+    shared_value_evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    stats: PcodeStats
+    limitations: List[str] = Field(default_factory=list)
+
+class EvidenceGraphStats(BaseModel):
+    node_count: int = 0
+    edge_count: int = 0
+    api_call_node_count: int = 0
+    value_origin_node_count: int = 0
+
+class EvidenceGraph(BaseModel):
+    nodes: List[Dict[str, Any]] = Field(default_factory=list)
+    edges: List[Dict[str, Any]] = Field(default_factory=list)
+    stats: EvidenceGraphStats
+
 class SemanticDisasmResult(BaseModel):
     schema_version: str
     engine: Dict[str, Any]
@@ -27,6 +76,7 @@ class SemanticDisasmResult(BaseModel):
     sections: List[Dict[str, Any]] = Field(default_factory=list)
     functions: List[Dict[str, Any]] = Field(default_factory=list)
     function_summaries: List[Dict[str, Any]] = Field(default_factory=list)
+    call_transitions: List[Dict[str, Any]] = Field(default_factory=list)
     instructions: List[Dict[str, Any]] = Field(default_factory=list)
     imports: List[Dict[str, Any]] = Field(default_factory=list)
     exports: List[Dict[str, Any]] = Field(default_factory=list)
@@ -36,5 +86,8 @@ class SemanticDisasmResult(BaseModel):
     findings: List[Finding] = Field(default_factory=list)
     behavior_chains: List[Dict[str, Any]] = Field(default_factory=list)
     interprocedural_graph: Dict[str, Any] = Field(default_factory=dict)
+    pipeline: StaticPipeline
+    pcode_analysis: PcodeAnalysis
+    evidence_graph: EvidenceGraph
     breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     raw_stats: Dict[str, Any] = Field(default_factory=dict)
