@@ -1,0 +1,55 @@
+{
+  "schema_version": "fridascope.semantic_benchmark_ground_truth.v1",
+  "notes": [
+    "Behavior labels are analyst ground truth and are intentionally separate from rule IDs.",
+    "Re-run the samples with schema v10 and place the result files in the benchmark results directory.",
+    "Clean MSVC cases must be produced from locally controlled benign binaries; malware or copyrighted binaries are not stored in this repository."
+  ],
+  "cases": [
+    {
+      "id": "malware-9-dropper",
+      "result_file": "9.exe_fridascope_session.json",
+      "sha256": "859082e7f389",
+      "expected_behaviors": ["security_policy_tamper", "privilege_enablement", "resource_drop", "timestamp_manipulation", "process_execution"],
+      "allowed_behaviors": ["dynamic_api_resolution"],
+      "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 0, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "malware-brbbot",
+      "result_file": "brbbot.exe_fridascope_session.json",
+      "sha256": "f47060d0f7de",
+      "expected_behaviors": ["network_http", "download_execute", "registry_persistence", "resource_drop", "crypto_config", "process_execution"],
+      "allowed_behaviors": ["dynamic_api_resolution"],
+      "max_findings_per_behavior": 2,
+      "thresholds": {"min_recall": 0.83, "min_precision": 0.85, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "malware-raas",
+      "result_file": "raas.exe_fridascope_session.json",
+      "sha256": "c04836696d71",
+      "expected_behaviors": ["environment_evasion", "process_discovery", "exception_anti_analysis"],
+      "allowed_behaviors": ["dynamic_api_resolution", "anti_debug", "executable_memory"],
+      "max_findings_per_behavior": 2,
+      "thresholds": {"min_recall": 1.0, "min_precision": 0.8, "max_runtime_findings": 3, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-msvc-console",
+      "result_file": "clean_msvc_console.json",
+      "expected_behaviors": [], "allowed_behaviors": [], "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-msvc-messagebox",
+      "result_file": "clean_msvc_messagebox.json",
+      "expected_behaviors": [], "allowed_behaviors": [], "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-msvc-exception",
+      "result_file": "clean_msvc_exception.json",
+      "expected_behaviors": [], "allowed_behaviors": [], "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+    }
+  ]
+}

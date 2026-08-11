@@ -136,6 +136,22 @@ olmadan da CLI, API ve yerleşik UI tam olarak kullanılabilir.
   caller argument to callee parameter ordinal, and internal return use. It is
   not whole-program symbolic execution and does not prove runtime reachability.
 
+## Behavior benchmark
+
+`backend.benchmark` evaluates schema-v10 result documents against analyst
+behavior labels kept in `benchmarks/ground_truth.json`. Rule IDs are projected
+to behavior labels separately, so splitting or renaming a rule does not rewrite
+ground truth. The report enforces behavior precision/recall, runtime-noise and
+duplicate ceilings, call-site-only breakpoint evidence, and the ban on trivial
+constant/register shared origins.
+
+```powershell
+python -m backend.benchmark --ground-truth benchmarks/ground_truth.json --results-dir path/to/results
+```
+
+The repository stores hashes and expectations, not malware binaries. The three
+clean MSVC result slots must be populated from locally controlled benign builds.
+
 
 ## v0.4 - API-aware Analyst Guidance
 
