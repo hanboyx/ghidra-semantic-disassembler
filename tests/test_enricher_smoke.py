@@ -6,13 +6,22 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich, SCHEMA_VERSION, GUIDANCE
+from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB
 from schemas import SemanticDisasmResult
 
 raw = json.loads((ROOT / "examples" / "sample_raw_ghidra.json").read_text())
 out = enrich(raw)
 SemanticDisasmResult.model_validate(out)
+
+edge_fixture = [
+    {"from": "a", "to": "b", "type": "CONDITIONAL_JUMP"},
+    {"from": "a", "to": "c", "type": "FALL_THROUGH"},
+    {"from": "b", "to": "d", "type": "UNCONDITIONAL_JUMP"},
+]
+assert [edge["branch_role"] for edge in normalize_cfg_edge_roles(edge_fixture)] == [
+    "taken", "not_taken", "normal",
+]
 
 # ── Schema version ────────────────────────────────────────────────────────────
 # README and docs/FRIDASCOPE_INTEGRATION.md both claimed v3 while the code
@@ -32,6 +41,49 @@ for stale in (ROOT / "README.md", ROOT / "docs" / "FRIDASCOPE_INTEGRATION.md"):
 
 assert out["findings"], "expected at least one finding"
 assert out["findings"][0]["behavior"] == "Dynamic API Resolution"
+assert out["raw_stats"]["api_count"] == len(out["api_index"])
+
+# Sparse/packed exports must still guide the analyst without fabricating a
+# malware behavior. Structural route, breakpoints and raw IOC visibility are
+# independent from semantic rule matches.
+no_signal_raw = json.loads(json.dumps(raw))
+no_signal_raw["imports"] = []
+no_signal_raw["strings"] = [{
+    "address": "0x00402000", "value": "https://fallback.example/path",
+    "function": "sub_401000", "xrefs": [],
+}]
+for function in no_signal_raw["functions"]:
+    function["imports"] = []
+    function["strings"] = []
+    function["callees"] = []
+    function["decompiled"] = "void %s(void) { return; }" % function.get("name", "function")
+    function["high_pcode"] = []
+    function["high_pcode_complete"] = False
+no_signal_raw["instructions"] = [
+    {
+        "address": "0x00401000", "mnemonic": "MOV", "operands": "eax, eax",
+        "text": "MOV eax,eax", "flow_type": "FALL_THROUGH", "function": "sub_401000",
+        "semantic_tags": [], "raw_pcode": [],
+    },
+    {
+        "address": "0x00401002", "mnemonic": "RET", "operands": "",
+        "text": "RET", "flow_type": "TERMINATOR", "function": "sub_401000",
+        "semantic_tags": [], "raw_pcode": [],
+    },
+]
+no_signal = enrich(no_signal_raw)
+assert no_signal["findings"] == [], "structural fallback must not fabricate a behavior finding"
+assert no_signal["analyst_workflow"]["mode"] == "structural_fallback"
+assert no_signal["analyst_workflow"]["top_function"] == "sub_401000"
+assert no_signal["behavior_chains"] and no_signal["behavior_chains"][0]["chain_kind"] == "structural_investigation"
+assert no_signal["behavior_chains"][0]["confirmed_behavior"] is False
+assert no_signal["breakpoint_candidates"] and no_signal["breakpoint_candidates"][0]["breakpoint_kind"] == "entry_point"
+assert all(item["semantic_fallback"] for item in no_signal["breakpoint_candidates"])
+assert no_signal["raw_stats"]["api_count"] == 0
+assert no_signal["raw_stats"]["structural_investigation_chain_count"] == 1
+assert no_signal["raw_stats"]["structural_breakpoint_candidate_count"] >= 1
+assert no_signal["raw_stats"]["ioc_count"] >= 1
+assert any(item["value"] == "https://fallback.example/path" for item in no_signal["ioc_function_map"])
 
 # -- Static P-code pipeline ---------------------------------------------------
 pipeline = out["pipeline"]
@@ -48,6 +100,8 @@ assert not any(stage["status"] == "failed" for stage in pipeline["stages"])
 pcode = out["pcode_analysis"]
 assert pcode["stats"]["raw_op_count"] == 2
 assert pcode["stats"]["high_op_count"] == 3
+assert all("high_pcode" not in function for function in out["functions"]), \
+    "main semantic JSON must keep normalized facts, not raw High P-code arrays"
 load_library = next(call for call in pcode["api_calls"] if call["api"].endswith("LoadLibraryA"))
 assert load_library["address"] == "0x00401010"
 assert load_library["arguments"], "expected High P-code call arguments"
@@ -132,6 +186,8 @@ assert transition_out["function_details"]["sub_401000"]["outgoing_transitions"]
 graph = out["interprocedural_graph"]
 assert graph["nodes"], "expected interprocedural_graph nodes"
 assert graph["edges"], "expected interprocedural_graph edges"
+assert graph["analysis_itinerary"]["schema"] == "analysis_itinerary.v1"
+assert out["analysis_itinerary"] == graph["analysis_itinerary"]
 assert any(n["kind"] == "function" for n in graph["nodes"]), "expected at least one function node"
 assert any(n["kind"] == "api" for n in graph["nodes"]), "expected at least one api node"
 assert any(e["kind"] == "call_api" and e["addresses"] for e in graph["edges"]), \
@@ -145,6 +201,78 @@ stats = graph["stats"]
 assert path["entry_address"], "expected analyst_path to resolve an entry address"
 assert path["entry_function"], "expected analyst_path to resolve an entry function"
 assert "analyst_path_node_count" in stats, "expected analyst_path node count in graph stats"
+assert path["purpose"] and len(path["methodology"]) == 4
+assert path["reviewable_node_ids"], "analyst review coverage must identify function nodes"
+assert path["main_candidate_status"] in {"proposed", "unresolved"}
+assert isinstance(path["priority_queue"], list) and isinstance(path["unresolved_calls"], list)
+assert stats["analyst_reviewable_function_count"] == len(path["reviewable_node_ids"])
+assert not path["unresolved_calls"], "resolved import API calls must not be reported as unresolved"
+entry_node = next(n for n in graph["nodes"] if n["id"] == path["entry_function"])
+for field in ("analysis_phase", "analysis_questions", "evidence_summary", "confidence", "incoming_call_sites"):
+    assert field in entry_node, "Analyst Path function node missing %s" % field
+
+# Structural itinerary: generic FUN_ names must still produce Entry -> Main ->
+# ordered behavior steps, while MSVC report-gsfailure code stays out of the route.
+itinerary_raw = json.loads(json.dumps(raw))
+itinerary_raw["sample"]["entry_point"] = "0x00401000"
+itinerary_raw["sample"]["entry_function"] = "entry"
+itinerary_raw["functions"] = [
+    {"name": "entry", "entry": "0x00401000", "end": "0x00401080", "size": 128,
+     "callers": [], "callees": ["FUN_00402000", "FUN_00409000"], "imports": [], "strings": []},
+    {"name": "FUN_00402000", "entry": "0x00402000", "end": "0x00402100", "size": 256,
+     "callers": ["entry"], "callees": ["FUN_00403000", "FUN_00404000", "GetDC"],
+     "imports": ["GetDC"], "strings": []},
+    {"name": "FUN_00403000", "entry": "0x00403000", "end": "0x00403100", "size": 256,
+     "callers": ["FUN_00402000"], "callees": ["FUN_00403100", "FUN_00403200", "RegSetValueExA", "CopyFileA"],
+     "imports": ["RegSetValueExA", "CopyFileA"],
+     "strings": ["Software\\Microsoft\\Windows\\CurrentVersion\\Run"]},
+    {"name": "FUN_00403100", "entry": "0x00403100", "end": "0x00403180", "size": 128,
+     "callers": ["FUN_00403000"], "callees": [], "imports": [], "strings": ["persistence path helper"]},
+    {"name": "FUN_00403200", "entry": "0x00403200", "end": "0x00403280", "size": 128,
+     "callers": ["FUN_00403000"], "callees": [], "imports": [], "strings": ["registry data helper"]},
+    {"name": "FUN_00404000", "entry": "0x00404000", "end": "0x00404100", "size": 256,
+     "callers": ["FUN_00402000"], "callees": ["FindResourceA", "LoadResource", "WriteFile"],
+     "imports": ["FindResourceA", "LoadResource", "WriteFile"], "strings": ["CONFIG"]},
+    {"name": "FUN_00409000", "entry": "0x00409000", "end": "0x00409100", "size": 256,
+     "callers": ["entry", "FUN_A", "FUN_B", "FUN_C"],
+     "callees": ["RtlCaptureContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind",
+                 "UnhandledExceptionFilter", "GetCurrentProcess", "TerminateProcess", "IsDebuggerPresent"],
+     "imports": ["RtlCaptureContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind",
+                 "UnhandledExceptionFilter", "GetCurrentProcess", "TerminateProcess", "IsDebuggerPresent"],
+     "strings": []},
+]
+itinerary_raw["instructions"] = [
+    {"address": "0x00401010", "mnemonic": "CALL", "operands": "FUN_00409000", "function": "entry", "resolved_target": "FUN_00409000"},
+    {"address": "0x00401040", "mnemonic": "CALL", "operands": "FUN_00402000", "function": "entry", "resolved_target": "FUN_00402000"},
+    {"address": "0x00402020", "mnemonic": "CALL", "operands": "FUN_00403000", "function": "FUN_00402000", "resolved_target": "FUN_00403000"},
+    {"address": "0x00402040", "mnemonic": "CALL", "operands": "FUN_00404000", "function": "FUN_00402000", "resolved_target": "FUN_00404000"},
+    {"address": "0x00403040", "mnemonic": "CALL", "operands": "FUN_00403100", "function": "FUN_00403000", "resolved_target": "FUN_00403100"},
+    {"address": "0x00403060", "mnemonic": "CALL", "operands": "FUN_00403200", "function": "FUN_00403000", "resolved_target": "FUN_00403200"},
+]
+itinerary_raw["strings"] = []
+itinerary_raw["basic_blocks"] = {}
+itinerary_out = enrich(itinerary_raw)
+itinerary = itinerary_out["analysis_itinerary"]
+assert itinerary["status"] == "ready"
+assert itinerary["main_candidate"]["function"] == "FUN_00402000"
+assert [step["function"] for step in itinerary["steps"]] == [
+    "entry", "FUN_00402000", "FUN_00403000", "FUN_00404000",
+]
+assert [step["call_site"] for step in itinerary["steps"][2:]] == ["0x00402020", "0x00402040"]
+topology = itinerary["call_topology"]
+assert topology["schema"] == "analysis_call_topology.v1"
+topology_pairs = {(edge["from"], edge["to"]) for edge in topology["edges"]}
+assert ("FUN_00402000", "FUN_00403000") in topology_pairs
+assert ("FUN_00402000", "FUN_00404000") in topology_pairs
+assert ("FUN_00403000", "FUN_00403100") in topology_pairs
+assert ("FUN_00403000", "FUN_00403200") in topology_pairs
+assert ("FUN_00403000", "FUN_00404000") not in topology_pairs, \
+    "ordered sibling steps must not be exported as a fake caller-to-callee edge"
+assert next(edge for edge in topology["edges"] if edge["to"] == "FUN_00403100")["call_sites"] == ["0x00403040"]
+assert any(item["function"] == "FUN_00409000" for item in itinerary["filtered_helpers"])
+assert not any(finding.get("function") == "FUN_00409000" for finding in itinerary_out["findings"])
+assert not any(finding.get("rule_id") == "screenshot_capture" for finding in itinerary_out["findings"]), \
+    "GetDC alone must not promote the Main/orchestrator as screenshot behavior"
 
 # The entry route must come from the exporter's sample.entry_point, not from
 # guessing at function names. Dropping the exporter's entry-point block silently
@@ -228,8 +356,21 @@ for field in ("raw_pcode", "high_pcode", "high_pcode_complete", "decompile_compl
     assert '"%s"' % field in exporter, \
         "ExportSemanticDisasm.py must emit %s" % field
 assert 'RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"' in exporter
-assert "getHighFunction" in exporter, "High P-code must come from Ghidra's decompiler result"
+assert "getHighFunction" in exporter, "targeted deep analysis must recover selected HighFunction trees"
+assert ".getPcode()" not in exporter, "standard export must not build Raw P-code for every instruction"
+assert "select_deep_analysis_candidates" in exporter and "export_targeted_high_pcode" in exporter
+assert "core checkpoint written" in exporter and "write_json_atomic" in exporter
 assert '"signature": safe(f.getSignature())' in exporter
+assert 'edge["branch_role"] = "taken"' in exporter
+assert 'edge["branch_role"] = "not_taken"' in exporter
+assert 'edge["branch_role"] = "normal"' in exporter
+for token in (
+    '"export_mode": "standard"', '"raw_pcode_enabled": False', '"high_pcode_enabled": True',
+    "function_instruction_preflight", "body_size_exceeds_standard_limit",
+    "instruction_count_exceeds_standard_limit", '"export_budget"', "decompiler.flushCache()",
+    "global_decompile_time_budget_exhausted", '"decompile_wall_seconds": 300',
+):
+    assert token in exporter, "memory-safe exporter contract missing %r" % token
 
 # Frontend contract: the final renderer must keep CFG fallback and contextual CALL navigation.
 frontend = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
@@ -238,9 +379,143 @@ for token in (
     "openCallTransitionByElement", "renderCallTransitionCard", "graphReturnToCaller",
     "Why control enters this function", "static evidence, not confirmed runtime intent",
     "exportAICorpus", "/exports/ai-corpus", "AI Corpus — Compact", "AI Corpus — Full Static",
+    "idaEdgeRole", "branch_role", "leg-taken", "leg-not-taken", "leg-normal",
+    "bindIdaGraphHover", "adjacent-highlight", "edge-endpoint-highlight",
+    "Analyst Path — static methodology map", "analystReviewState", "toggleAnalystReviewed",
+    "priority_queue", "reviewable_node_ids", "Selecting or opening a function never adds or removes graph nodes",
+    "Ordered Static Analysis Itinerary", "analysisItineraryForGraph", "deriveAnalysisItinerary",
+    "itinerary-repeat", "Filtered support helpers", "Analysis call topology",
+    "deriveAnalysisCallTopology", "actual CALL/JMP edges",
+    "One standard pipeline", "Deep semantic coverage", "export_mode",
+    "structural_fallback", "Structural verification", "not confirmed behavior",
+    "st.api_count ?? (data.api_index||[]).length", "structural anchor",
 ):
     assert token in frontend, "frontend IDA graph/navigation contract missing %r" % token
 assert frontend.rfind("function renderGraphView(el)") > frontend.find("function callTransitionForInstruction"), \
     "IDA renderer must be the final renderGraphView override"
+assert frontend.count("function renderAnalystPathPanel(graph)") == 1
+assert frontend.count("function renderAnalystPathPanelLegacy(graph)") == 1
+assert exporter.count("def build_interprocedural_graph(") == 0  # exporter is the Ghidra script
+enricher_source = (ROOT / "backend" / "semantic_enricher.py").read_text(encoding="utf-8")
+assert enricher_source.count("def build_interprocedural_graph(") == 1
+assert enricher_source.count("def build_interprocedural_graph_legacy_v8(") == 1
+runner_source = (ROOT / "runner" / "run_ghidra_export.py").read_text(encoding="utf-8")
+app_source = (ROOT / "backend" / "app.py").read_text(encoding="utf-8")
+assert '"--export-profile"' not in runner_source and 'GHIDRA_ANALYSIS_TIMEOUT", "1800"' in runner_source
+assert "start_new_session" in runner_source and "os.killpg" in runner_source
+assert "SEMANTIC_ENRICHMENT_TIMEOUT" in runner_source
+assert "mark_checkpoint_degraded" in runner_source and "success_degraded" in runner_source
+assert "parse_pe_metadata" in runner_source and '"--pe-metadata"' in runner_source
+for field in ("pe_metadata", "resources", "tls_callbacks", "overlay"):
+    assert field in out, "enriched schema must expose %s" % field
+assert "ghidra_heap_exhausted" in app_source and '"export_mode": "standard"' in app_source
+assert "DEFAULT_EXPORT_PROFILE" not in app_source
 
 print("ok")
+
+# -- Evidence provenance and malware-family regression fixtures -------------
+def regression_raw(functions, strings=None, instructions=None):
+    return {
+        "schema_version": "ghidra.raw_semantic_export.v3",
+        "sample": {"filename": "regression.exe", "entry_point": functions[0]["entry"]},
+        "functions": functions, "strings": strings or [], "instructions": instructions or [],
+        "imports": [], "exports": [], "sections": [{"name": ".text", "class": "code"}],
+        "xrefs": [], "basic_blocks": {}, "export_mode": "standard",
+    }
+
+
+def fn(name, entry, imports=None, callees=None, decompiled=""):
+    return {
+        "name": name, "entry": entry, "end": entry, "size": 1, "section": ".text", "section_class": "code",
+        "callers": [], "callees": callees or [], "imports": imports or [], "strings": [], "parameters": [],
+        "decompiled": decompiled, "decompile_completed": True, "high_pcode": [], "high_pcode_complete": False,
+    }
+
+
+pollution = enrich(regression_raw([
+    fn("main", "0x401000", ["s_http_string_00409000", "IMAGE_DOS_HEADER_00400000", "sub_401100"], decompiled="IsDebuggerPresent is mentioned as data")
+]))
+assert pollution["api_index"] == [], "Ghidra data labels and decompiler-only mentions must not become API calls"
+assert not any(item["rule_id"] == "anti_debug" for item in pollution["findings"])
+
+dropper = enrich(regression_raw([
+    fn("drop_resource", "0x402000", ["FindResourceA", "LoadResource", "SizeofResource", "CreateFileA", "WriteFile"])
+]))
+assert any(item["rule_id"] == "embedded_resource_drop" for item in dropper["findings"])
+
+privilege = enrich(regression_raw([
+    fn("enable_priv", "0x403000", ["OpenProcessToken", "LookupPrivilegeValueA", "AdjustTokenPrivileges"])
+], strings=[{"address": "0x409000", "function": "enable_priv", "value": "SeDebugPrivilege"}]))
+assert any(item["rule_id"] == "debug_privilege" for item in privilege["findings"])
+
+uac = enrich(regression_raw([
+    fn("uac_write", "0x404000", ["RegOpenKeyExA", "RegSetValueExA"])
+], strings=[{"address": "0x409100", "function": "uac_write", "value": "Policies\\System\\ConsentPromptBehaviorAdmin"}]))
+assert any(item["rule_id"] == "uac_policy_tamper" for item in uac["findings"])
+
+http_graph = enrich(regression_raw([
+    fn("main", "0x405000", callees=["net_open", "net_send"]),
+    fn("net_open", "0x405100", ["InternetOpenA", "InternetConnectA"]),
+    fn("net_send", "0x405200", ["HttpSendRequestA"]),
+]))
+http_finding = next(item for item in http_graph["findings"] if item["rule_id"] == "http_c2")
+assert http_finding["evidence_scope"] == "bounded_interprocedural_topology"
+assert http_finding["evidence_model"]["evidence_strength"] == "interprocedural_topology_static"
+assert http_finding["confidence_model"]["attack_mapping_used"] is False
+
+not_injection = enrich(regression_raw([
+    fn("main", "0x406000", callees=["memory_helper"]),
+    fn("memory_helper", "0x406100", ["VirtualAllocEx"]),
+], strings=[{"address": "0x409200", "function": "main", "value": "s.ocx"}]))
+assert not any(item["rule_id"] == "process_injection" for item in not_injection["findings"]), \
+    "an isolated remote-allocation API is not a complete injection chain"
+assert not_injection["iocs"]["domains"] == [], "file-like .ocx strings must not be reported as domains"
+
+injection_functions = [
+    fn("main", "0x406200", callees=["open_target", "alloc_remote", "write_remote", "run_remote"]),
+    {**fn("open_target", "0x406300", ["OpenProcess"]), "parameters": [{"ordinal": 0, "name": "target"}]},
+    {**fn("alloc_remote", "0x406400", ["VirtualAllocEx"]), "parameters": [{"ordinal": 0, "name": "target"}]},
+    {**fn("write_remote", "0x406500", ["WriteProcessMemory"]), "parameters": [{"ordinal": 0, "name": "target"}]},
+    {**fn("run_remote", "0x406600", ["CreateRemoteThread"]), "parameters": [{"ordinal": 0, "name": "target"}]},
+]
+injection_instructions = []
+injection_high = [{"id": "0x406208:0", "address": "0x406208", "mnemonic": "COPY", "output": {"id": "unique:0x300:4", "space": "unique", "offset": "0x300", "size": 4}, "inputs": [{"id": "const:0x1234:4", "space": "const", "offset": "0x1234", "size": 4, "kind": "constant", "is_constant": True}]}]
+for index, callee in enumerate(["open_target", "alloc_remote", "write_remote", "run_remote"]):
+    address = "0x%x" % (0x406210 + index * 0x10)
+    injection_instructions.append({"address": address, "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": callee, "operands": callee, "raw_pcode": []})
+    injection_high.append({"id": address + ":0", "address": address, "mnemonic": "CALL", "output": None, "inputs": [{"id": "ram:%s:4" % injection_functions[index + 1]["entry"], "space": "ram", "offset": injection_functions[index + 1]["entry"], "size": 4}, {"id": "unique:0x300:4", "space": "unique", "offset": "0x300", "size": 4}]})
+injection_functions[0]["high_pcode"] = injection_high
+injection_functions[0]["high_pcode_complete"] = True
+linked_injection = enrich(regression_raw(injection_functions, instructions=injection_instructions))
+linked_injection_finding = next(item for item in linked_injection["findings"] if item["rule_id"] == "process_injection")
+assert linked_injection_finding["evidence_scope"] == "bounded_interprocedural_parameter"
+assert linked_injection_finding["parameter_evidence"]
+assert linked_injection_finding["confidence"] < 100
+
+parameter_raw = regression_raw([
+    fn("main", "0x407000", ["CreateProcessA"], callees=["make_path"]),
+    {**fn("make_path", "0x407100"), "parameters": [{"ordinal": 0, "name": "source_path", "data_type": "char *"}]},
+], strings=[{"address": "0x409300", "function": "main", "value": "payload.exe"}], instructions=[
+    {"address": "0x407010", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "make_path", "operands": "make_path", "raw_pcode": []},
+    {"address": "0x407020", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "CreateProcessA", "operands": "CreateProcessA", "raw_pcode": []},
+])
+parameter_raw["functions"][0]["high_pcode"] = [
+    {"id": "0x407008:0", "address": "0x407008", "mnemonic": "COPY", "output": {"id": "unique:0x200:4", "space": "unique", "offset": "0x200", "size": 4}, "inputs": [{"id": "const:0x409300:4", "space": "const", "offset": "0x409300", "size": 4, "kind": "constant", "is_constant": True}]},
+    {"id": "0x407010:0", "address": "0x407010", "mnemonic": "CALL", "output": {"id": "register:0x0:4", "space": "register", "offset": "0x0", "size": 4, "kind": "register", "is_register": True}, "inputs": [{"id": "ram:0x407100:4", "space": "ram", "offset": "0x407100", "size": 4}, {"id": "unique:0x200:4", "space": "unique", "offset": "0x200", "size": 4}]},
+    {"id": "0x407020:0", "address": "0x407020", "mnemonic": "CALL", "output": None, "inputs": [{"id": "ram:0x500000:4", "space": "ram", "offset": "0x500000", "size": 4}, {"id": "register:0x0:4", "space": "register", "offset": "0x0", "size": 4, "kind": "register", "is_register": True}]},
+]
+parameter_raw["functions"][0]["high_pcode_complete"] = True
+parameter_result = enrich(parameter_raw)
+assert parameter_result["pipeline"]["capabilities"]["bounded_interprocedural_parameter_flow"] is True
+assert parameter_result["pcode_analysis"]["interprocedural_parameter_bindings"]
+assert parameter_result["pcode_analysis"]["interprocedural_parameter_bindings"][0]["callee_parameter"]["name"] == "source_path"
+assert parameter_result["pcode_analysis"]["internal_return_uses"]
+assert any(edge["kind"] == "flows_to_parameter" for edge in parameter_result["evidence_graph"]["edges"])
+constant_percent = parameter_result["pcode_analysis"]["stats"]["constant_origin_percent"]
+assert 0.0 <= constant_percent <= 100.0
+
+exporter_source = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_text(encoding="utf-8")
+assert exporter_source.index("def runtime_support_reasons") < exporter_source.index("def select_deep_analysis_candidates")
+assert '"status": "excluded_runtime_support"' in exporter_source
+assert exporter_source.index('name in runtime_names') < exporter_source.index('selected = ranked[:limit]'), \
+    "runtime/library filtering must happen before the 96-function High P-code cap"

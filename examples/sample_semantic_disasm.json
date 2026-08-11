@@ -14,7 +14,7 @@
     "entry_function": "sub_401000"
   },
   "pipeline": {
-    "version": "static-pcode-v1",
+    "version": "static-pcode-v2",
     "mode": "static_only",
     "input_schema_version": "ghidra.raw_semantic_export.v3",
     "expected_input_schema_version": "ghidra.raw_semantic_export.v3",
@@ -38,6 +38,15 @@
         }
       },
       {
+        "id": "interprocedural_parameter_binding",
+        "status": "completed",
+        "metrics": {
+          "internal_call_count": 0,
+          "parameter_binding_count": 0,
+          "internal_return_use_count": 0
+        }
+      },
+      {
         "id": "evidence_graph",
         "status": "completed",
         "metrics": {
@@ -53,6 +62,8 @@
       "high_pcode": true,
       "intraprocedural_origin_tracing": true,
       "interprocedural_data_flow": false,
+      "bounded_interprocedural_parameter_flow": false,
+      "internal_return_flow": false,
       "dynamic_evidence": false
     }
   },
@@ -1107,7 +1118,7 @@
         ],
         "warnings": [],
         "recommendation": "API resolver function and callers that consume resolved function pointers.",
-        "why_start_here": "Entry/root candidate: no internal caller was exported for this function.",
+        "why_start_here": "Look at this function because Malware often hides imports and resolves APIs at runtime. This can indicate unpacking, staged behavior, or import-obfuscation. Evidence APIs: GetProcAddress, LoadLibraryA. Next: Break on GetProcAddress/LdrGetProcedureAddress.; Log lpProcName/hash source and returned pointer.",
         "direct_api_names": [
           "GetProcAddress",
           "LoadLibraryA"
@@ -1115,6 +1126,17 @@
         "string_count": 1,
         "caller_count": 0,
         "callee_count": 0,
+        "confidence": 84,
+        "confidence_reason": "Direct evidence exists in this function: API call site and/or matching string is tied to the selected function.",
+        "analysis_questions": [
+          "API resolver function and callers that consume resolved function pointers.",
+          "Break on GetProcAddress/LdrGetProcedureAddress.",
+          "Log lpProcName/hash source and returned pointer."
+        ],
+        "evidence_summary": [
+          "Entry/root candidate: no internal caller was exported for this function.",
+          "String/xref signal: references 1 string value(s)."
+        ],
         "out_degree": 2,
         "in_degree": 0,
         "is_root": true,
@@ -1141,7 +1163,9 @@
             "why": "Loads a DLL/module into the process."
           }
         ],
-        "path_role": "Entry Point"
+        "path_role": "Entry Point",
+        "analysis_phase": "entry_to_main",
+        "incoming_call_sites": []
       },
       {
         "id": "GetProcAddress",
@@ -1240,6 +1264,7 @@
       }
     ],
     "analyst_path": {
+      "purpose": "Guide the analyst's Entry Point → Main → environment checks → core behavior methodology over a precomputed static call graph.",
       "node_ids": [
         "GetProcAddress",
         "LoadLibraryA",
@@ -1257,6 +1282,9 @@
           "call_api"
         ]
       ],
+      "reviewable_node_ids": [
+        "sub_401000"
+      ],
       "roots": [
         "sub_401000"
       ],
@@ -1264,6 +1292,7 @@
       "entry_function": "sub_401000",
       "startup_function": null,
       "main_candidate": null,
+      "main_candidate_status": "unresolved",
       "steps": [
         {
           "function": "sub_401000",
@@ -1294,7 +1323,40 @@
           ]
         }
       ],
-      "summary": "Default view is an Entry Point → CRT startup bridge → possible Main Function route, then only nearby suspicious/API paths. Full raw graph remains available."
+      "methodology": [
+        {
+          "id": "entry_to_main",
+          "order": 1,
+          "title": "Entry Point → Main",
+          "objective": "Follow startup CALL/JMP transitions until the first likely user-code main function is identified.",
+          "function_count": 1
+        },
+        {
+          "id": "environment_checks",
+          "order": 2,
+          "title": "Environment and anti-analysis gates",
+          "objective": "Review early calls that can stop, delay, redirect, or condition execution based on the host environment.",
+          "function_count": 0
+        },
+        {
+          "id": "core_behavior",
+          "order": 3,
+          "title": "Core behavior branches",
+          "objective": "Expand Main's suspicious callees and identify the file's intended actions, data flow, and side effects.",
+          "function_count": 0
+        },
+        {
+          "id": "supporting_context",
+          "order": 4,
+          "title": "Supporting and unresolved context",
+          "objective": "Close remaining helper branches and unresolved indirect calls without hiding them from coverage.",
+          "function_count": 0,
+          "unresolved_call_count": 0
+        }
+      ],
+      "priority_queue": [],
+      "unresolved_calls": [],
+      "summary": "Static map starts at the PE entry point, but no Main function was proven. Review the startup bridge and confirm a Main candidate before treating downstream calls as the primary behavior route."
     },
     "stats": {
       "node_count": 3,
@@ -1302,7 +1364,9 @@
       "function_node_count": 1,
       "api_node_count": 2,
       "root_function_count": 1,
-      "analyst_path_node_count": 3
+      "analyst_path_node_count": 3,
+      "analyst_reviewable_function_count": 1,
+      "unresolved_call_count": 0
     }
   },
   "pcode_analysis": {
@@ -1475,6 +1539,9 @@
         "evidence_strength": "direct_high_pcode"
       }
     ],
+    "internal_calls": [],
+    "interprocedural_parameter_bindings": [],
+    "internal_return_uses": [],
     "shared_value_evidence": [],
     "stats": {
       "function_count": 1,
@@ -1482,10 +1549,18 @@
       "raw_op_count": 2,
       "high_op_count": 3,
       "api_call_count": 2,
-      "traced_argument_count": 2
+      "internal_call_count": 0,
+      "parameter_binding_count": 0,
+      "internal_return_use_count": 0,
+      "traced_argument_count": 2,
+      "origin_count": 2,
+      "origin_kind_counts": {"call_result": 1, "string": 1},
+      "constant_origin_percent": 0.0,
+      "constant_origin_interpretation": "not a majority"
     },
     "limitations": [
-      "Origin tracing is currently intraprocedural and follows only transparent SSA operations.",
+      "Origin tracing inside a function follows only transparent SSA operations.",
+      "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal and internal return -> caller API use; it is not whole-program symbolic execution.",
       "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
       "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation."
     ]

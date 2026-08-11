@@ -92,6 +92,7 @@ def _trace_origins(
             "producer_pcode_op": producer.get("id"),
             "producer_address": producer.get("address"),
             "producer_api": call.get("api"),
+            "producer_function": call.get("callee"),
         })
         return [origin], [str(producer.get("id") or "")]
     if not producer or _op_name(producer) not in TRANSPARENT_OPS:
@@ -141,6 +142,29 @@ def _instruction_calls(
     return calls
 
 
+def _internal_instruction_calls(
+    instructions: Iterable[Dict[str, Any]], function_names: Set[str], function_entries: Dict[str, str],
+) -> Dict[str, Dict[str, Any]]:
+    calls: Dict[str, Dict[str, Any]] = {}
+    for instruction in instructions:
+        mnemonic = str(instruction.get("mnemonic") or "").lower()
+        if not (mnemonic.startswith("call") or mnemonic == "jmp"):
+            continue
+        transition = instruction.get("call_transition") or {}
+        callee = transition.get("callee") or instruction.get("resolved_function") or instruction.get("resolved_target")
+        if callee not in function_names:
+            callee = function_entries.get(_norm_addr(instruction.get("raw_target")))
+        if callee not in function_names:
+            continue
+        calls[_norm_addr(instruction.get("address"))] = {
+            "callee": callee,
+            "caller": instruction.get("function"),
+            "address": instruction.get("address"),
+            "kind": transition.get("kind") or ("tail_jump" if mnemonic == "jmp" else "call"),
+        }
+    return calls
+
+
 def analyze_pcode(
     raw: Dict[str, Any],
     instructions: List[Dict[str, Any]],
@@ -152,13 +176,25 @@ def analyze_pcode(
         if item.get("address")
     }
     call_index = _instruction_calls(instructions, api_resolver)
+    function_names = {str(item.get("name")) for item in raw.get("functions", []) or [] if item.get("name")}
+    function_entries = {
+        _norm_addr(item.get("entry")): str(item.get("name"))
+        for item in raw.get("functions", []) or [] if item.get("name") and item.get("entry")
+    }
+    internal_call_index = _internal_instruction_calls(instructions, function_names, function_entries)
+    for internal_site in internal_call_index:
+        call_index.pop(internal_site, None)
+    producer_index = dict(call_index)
+    producer_index.update(internal_call_index)
     all_api_calls: List[Dict[str, Any]] = []
+    internal_calls: List[Dict[str, Any]] = []
     function_rows: List[Dict[str, Any]] = []
     origin_uses: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     raw_op_count = sum(len(item.get("raw_pcode") or []) for item in raw.get("instructions", []) or [])
     high_op_count = 0
     functions_with_high = 0
     traced_argument_count = 0
+    origin_kind_counts: Dict[str, int] = defaultdict(int)
 
     for function in raw.get("functions", []) or []:
         fname = function.get("name") or function.get("entry") or "unknown"
@@ -177,12 +213,13 @@ def analyze_pcode(
                 continue
             address_key = _norm_addr(op.get("address"))
             call = call_index.get(address_key)
-            if not call:
+            internal_call = internal_call_index.get(address_key)
+            if not call and not internal_call:
                 continue
             arguments = []
             # High P-code CALL input 0 is the call target; remaining inputs are arguments.
             for index, varnode in enumerate((op.get("inputs") or [])[1:]):
-                origins, trace = _trace_origins(varnode, definitions, strings_by_address, call_index)
+                origins, trace = _trace_origins(varnode, definitions, strings_by_address, producer_index)
                 argument = {
                     "index": index,
                     "varnode": varnode,
@@ -192,25 +229,30 @@ def analyze_pcode(
                 arguments.append(argument)
                 traced_argument_count += 1
                 for origin in origins:
+                    origin_kind_counts[str(origin.get("origin_kind") or "unresolved")] += 1
                     origin_id = origin.get("id")
-                    if origin_id:
+                    if origin_id and call:
                         origin_uses["%s:%s" % (fname, origin_id)].append({
                             "function": fname,
                             "api": call["api"],
                             "address": call["address"],
                             "argument_index": index,
                         })
-            row = {
-                "id": "api_call:%s:%s:%s" % (fname, address_key, call["api"]),
-                "function": fname,
-                "address": call["address"],
-                "api": call["api"],
-                "pcode_op": op.get("id"),
-                "arguments": arguments,
-                "evidence_strength": "direct_high_pcode",
-            }
-            fn_calls.append(row)
-            all_api_calls.append(row)
+            if call:
+                row = {
+                    "id": "api_call:%s:%s:%s" % (fname, address_key, call["api"]),
+                    "function": fname, "address": call["address"], "api": call["api"],
+                    "pcode_op": op.get("id"), "arguments": arguments,
+                    "evidence_strength": "direct_high_pcode",
+                }
+                fn_calls.append(row); all_api_calls.append(row)
+            else:
+                internal_calls.append({
+                    "id": "internal_call:%s:%s:%s" % (fname, address_key, internal_call["callee"]),
+                    "caller": fname, "callee": internal_call["callee"], "address": internal_call["address"],
+                    "kind": internal_call["kind"], "pcode_op": op.get("id"), "arguments": arguments,
+                    "return_varnode": op.get("output"), "evidence_strength": "direct_high_pcode_call_site",
+                })
         function_rows.append({
             "function": fname,
             "entry": function.get("entry"),
@@ -219,6 +261,34 @@ def analyze_pcode(
             "api_calls": fn_calls,
             "memory_op_count": sum(1 for op in operations if _op_name(op) in {"LOAD", "STORE"}),
         })
+
+    function_map = {str(item.get("name")): item for item in raw.get("functions", []) or [] if item.get("name")}
+    parameter_bindings = []
+    for call in internal_calls:
+        parameters = (function_map.get(call.get("callee")) or {}).get("parameters") or []
+        for argument in call.get("arguments", []) or []:
+            index = int(argument.get("index") or 0)
+            parameter = parameters[index] if index < len(parameters) else {"ordinal": index, "name": "param_%d" % index}
+            parameter_bindings.append({
+                "caller": call.get("caller"), "callee": call.get("callee"), "call_site": call.get("address"),
+                "argument_index": index, "callee_parameter": parameter,
+                "origins": argument.get("origins") or [], "definition_trace": argument.get("definition_trace") or [],
+                "evidence_strength": "bounded_caller_argument_binding",
+                "limitations": "Maps a caller argument to a callee parameter ordinal; it does not prove how the callee uses or mutates the value.",
+            })
+
+    internal_return_uses = []
+    for call in all_api_calls:
+        for argument in call.get("arguments", []) or []:
+            for origin in argument.get("origins", []) or []:
+                if origin.get("origin_kind") == "call_result" and origin.get("producer_function"):
+                    internal_return_uses.append({
+                        "producer_function": origin.get("producer_function"),
+                        "producer_address": origin.get("producer_address"),
+                        "consumer_function": call.get("function"), "consumer_api": call.get("api"),
+                        "consumer_address": call.get("address"), "argument_index": argument.get("index"),
+                        "evidence_strength": "bounded_internal_return_use",
+                    })
 
     shared = []
     for qualified_origin, uses in sorted(origin_uses.items()):
@@ -233,17 +303,30 @@ def analyze_pcode(
             "assessment": "The same locally traced origin reaches multiple API arguments. This is shared-value evidence, not yet a proven mutation or interprocedural flow.",
         })
 
+    total_origins = sum(origin_kind_counts.values())
+    constant_count = int(origin_kind_counts.get("constant") or 0)
+    constant_percent = round(100.0 * constant_count / total_origins, 2) if total_origins else 0.0
+    if not total_origins:
+        constant_interpretation = "unavailable"
+    elif constant_percent > 50.0:
+        constant_interpretation = "majority; inspect the full origin distribution before describing dominance"
+    else:
+        constant_interpretation = "not a majority"
     limitations = []
     if high_op_count == 0:
         limitations.append("No High P-code was available. Re-run analysis with the v3 Ghidra exporter.")
     limitations.extend([
-        "Origin tracing is currently intraprocedural and follows only transparent SSA operations.",
+        "Origin tracing inside a function follows only transparent SSA operations.",
+        "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal and internal return -> caller API use; it is not whole-program symbolic execution.",
         "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
         "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation.",
     ])
     return {
         "functions": function_rows,
         "api_calls": all_api_calls,
+        "internal_calls": internal_calls,
+        "interprocedural_parameter_bindings": parameter_bindings,
+        "internal_return_uses": internal_return_uses,
         "shared_value_evidence": shared,
         "stats": {
             "function_count": len(function_rows),
@@ -251,7 +334,14 @@ def analyze_pcode(
             "raw_op_count": raw_op_count,
             "high_op_count": high_op_count,
             "api_call_count": len(all_api_calls),
+            "internal_call_count": len(internal_calls),
+            "parameter_binding_count": len(parameter_bindings),
+            "internal_return_use_count": len(internal_return_uses),
             "traced_argument_count": traced_argument_count,
+            "origin_count": total_origins,
+            "origin_kind_counts": dict(sorted(origin_kind_counts.items())),
+            "constant_origin_percent": constant_percent,
+            "constant_origin_interpretation": constant_interpretation,
         },
         "limitations": limitations,
     }
@@ -308,6 +398,54 @@ def build_evidence_graph(
                     provenance={"source": "ghidra_high_pcode", "confidence": "direct"},
                 )
 
+    internal_by_site: Dict[Tuple[str, str], str] = {}
+    for call in pcode_analysis.get("internal_calls", []) or []:
+        caller = call.get("caller") or "unknown"
+        callee = call.get("callee") or "unknown"
+        caller_id = "function:%s" % caller
+        callee_id = "function:%s" % callee
+        add_node({"id": caller_id, "kind": "function", "label": caller})
+        add_node({"id": callee_id, "kind": "function", "label": callee})
+        add_node({
+            "id": call["id"], "kind": "internal_call", "label": "%s -> %s" % (caller, callee),
+            "function": caller, "callee": callee, "address": call.get("address"),
+            "provenance": {"source": "ghidra_high_pcode", "confidence": "direct"},
+        })
+        add_edge(caller_id, call["id"], "contains")
+        add_edge(call["id"], callee_id, "invokes", provenance={"source": "resolved_static_call", "confidence": "direct"})
+        internal_by_site[(caller, _norm_addr(call.get("address")))] = call["id"]
+
+    for binding in pcode_analysis.get("interprocedural_parameter_bindings", []) or []:
+        caller = binding.get("caller") or "unknown"
+        callee = binding.get("callee") or "unknown"
+        call_id = internal_by_site.get((caller, _norm_addr(binding.get("call_site"))))
+        if not call_id:
+            continue
+        parameter = binding.get("callee_parameter") or {}
+        ordinal = parameter.get("ordinal", binding.get("argument_index"))
+        parameter_id = "parameter:%s:%s" % (callee, ordinal)
+        add_node({
+            "id": parameter_id, "kind": "function_parameter",
+            "label": parameter.get("name") or "param_%s" % ordinal,
+            "function": callee, "ordinal": ordinal, "data_type": parameter.get("data_type"),
+            "provenance": {"source": "ghidra_function_signature", "confidence": "direct"},
+        })
+        add_edge(
+            call_id, parameter_id, "binds_parameter", argument_index=binding.get("argument_index"),
+            provenance={"source": "ghidra_high_pcode", "confidence": "bounded"},
+        )
+        for origin in binding.get("origins", []) or []:
+            origin_id = "varnode:%s:%s" % (caller, origin.get("id"))
+            add_node({
+                "id": origin_id, "kind": "value_origin", "label": origin.get("string") or origin.get("high_name") or origin.get("id"),
+                "function": caller, "origin_kind": origin.get("origin_kind"), "string": origin.get("string"),
+                "provenance": {"source": "ghidra_high_pcode", "confidence": "direct"},
+            })
+            add_edge(
+                origin_id, parameter_id, "flows_to_parameter", argument_index=binding.get("argument_index"),
+                provenance={"source": "bounded_parameter_binding", "confidence": "bounded"},
+            )
+
     for finding in findings:
         finding_id = "finding:%s" % finding.get("id")
         add_node({
@@ -331,5 +469,7 @@ def build_evidence_graph(
             "edge_count": len(edges),
             "api_call_node_count": sum(1 for node in node_list if node["kind"] == "api_call"),
             "value_origin_node_count": sum(1 for node in node_list if node["kind"] == "value_origin"),
+            "internal_call_node_count": sum(1 for node in node_list if node["kind"] == "internal_call"),
+            "function_parameter_node_count": sum(1 for node in node_list if node["kind"] == "function_parameter"),
         },
     }

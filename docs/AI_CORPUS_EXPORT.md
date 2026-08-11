@@ -4,24 +4,40 @@ The AI corpus exporter packages an enriched static-analysis result for use with
 model-assisted analysis and retrieval pipelines. It does not call, upload to,
 or depend on an AI service.
 
-**Corpus schema:** `ghidra.semantic_ai_corpus.v1`
+**Corpus schema:** `ghidra.semantic_ai_corpus.v2`
 
 ## Export modes
 
 - `compact` includes finding-bearing and user-code functions, analyst-path
-  functions, and their one-hop internal call neighbors. It keeps normalized
-  P-code facts but omits raw High P-code arrays.
-- `full` includes every exported function and its High P-code array. This can be
-  substantially larger and is intended for offline indexing or archival use.
+  functions, and their one-hop internal call neighbors. It keeps available
+  normalized evidence but omits raw High P-code arrays.
+- `full` includes every exported function and its available compact semantic
+  facts. Raw High P-code arrays are intentionally not duplicated into corpus
+  records.
 
 Dynamic traces and memory dumps are not included in either mode.
+
+Both modes preserve compact `internal_calls`,
+`interprocedural_parameter_bindings`, and `internal_return_uses` when the
+static-pcode-v2 pipeline recovered them. These are bounded static bindings, not
+dynamic observations or whole-program symbolic execution.
 
 ## Archive layout
 
 ```text
 sample-semantic-ai-compact.zip
 |-- manifest.json
+|-- pe-metadata.json
+|-- sections.json
+|-- imports.json
+|-- exports.json
+|-- resources.json
+|-- tls.json
+|-- overlay.json
 |-- functions.jsonl
+|-- assembly.jsonl
+|-- strings.jsonl
+|-- xrefs.jsonl
 |-- callgraph.json
 |-- evidence-graph.json
 |-- analysis-summary.md
@@ -30,15 +46,28 @@ sample-semantic-ai-compact.zip
 
 `functions.jsonl` is the primary machine-readable corpus. Each line represents
 one function with its pseudocode, address range, decompiler-quality flags,
-callers/callees, call-transition explanations, API/P-code facts, findings,
+callers/callees, call-transition explanations, API/evidence facts, findings,
 strings, CFG, and selected instruction evidence.
+
+`pe-metadata.json` contains architecture, ImageBase, EntryPoint, subsystem,
+header timestamp, COFF/DLL flags, checksum, section summaries, TLS directory,
+resource inventory, certificate-table metadata, and overlay facts. Dedicated
+section/import/export/resource/TLS/overlay files make those tables easier to
+retrieve without loading the function corpus. `strings.jsonl` preserves string
+records and their available XREF ownership; `xrefs.jsonl` preserves the global
+cross-reference table; `assembly.jsonl` is the instruction stream.
+
+In `full` mode all exported strings, XREFs, and instructions are included. In
+`compact` mode those three streams are restricted to selected functions and
+high-signal instructions; `manifest.scope` records total and included counts so
+the reduction is explicit. PE structure tables remain complete in both modes.
 
 `analysis-summary.md` is a directly readable function-by-function pseudocode
 report. `callgraph.json` and `evidence-graph.json` preserve relationships that
 would be lost in a pseudocode-only export.
 
 `manifest.json` records the source schema, selected scope, file hashes, and
-quality measurements such as decompile, High P-code, truncation, and explained
+quality measurements such as decompile, available P-code, truncation, and explained
 call-transition coverage.
 
 ## UI
@@ -61,7 +90,7 @@ python backend/exporters/ai_corpus.py `
   --mode compact
 ```
 
-Use `--mode full` to retain all functions and raw High P-code arrays.
+Use `--mode full` to retain all functions and their compact semantic evidence.
 
 ## API
 
@@ -85,3 +114,9 @@ Pseudocode, symbols, and strings may contain attacker-controlled content.
 `AI-USAGE.md` instructs consumers to treat all such content as untrusted data,
 separate direct evidence from inference, and cite function names and virtual
 addresses for important claims.
+
+Host-local fields such as `sample.executable_path` are excluded from the corpus
+manifest. Embedded resources and the file overlay are not copied as raw
+payloads: only size, SHA-256, entropy, location, and a bounded 64-byte hex
+preview are exported. A PE compile timestamp is an untrusted header claim and
+may have been forged.

@@ -8,6 +8,9 @@ class SampleInfo(BaseModel):
     image_base: Optional[str] = None
     arch: Optional[str] = None
     executable_format: Optional[str] = None
+    subsystem: Optional[str] = None
+    compile_timestamp_utc: Optional[str] = None
+    dll_characteristics: List[str] = Field(default_factory=list)
 
 class Finding(BaseModel):
     id: str
@@ -33,6 +36,8 @@ class PipelineCapabilities(BaseModel):
     high_pcode: bool = False
     intraprocedural_origin_tracing: bool = False
     interprocedural_data_flow: bool = False
+    bounded_interprocedural_parameter_flow: bool = False
+    internal_return_flow: bool = False
     dynamic_evidence: bool = False
 
 class StaticPipeline(BaseModel):
@@ -50,10 +55,20 @@ class PcodeStats(BaseModel):
     high_op_count: int = 0
     api_call_count: int = 0
     traced_argument_count: int = 0
+    internal_call_count: int = 0
+    parameter_binding_count: int = 0
+    internal_return_use_count: int = 0
+    origin_count: int = 0
+    origin_kind_counts: Dict[str, int] = Field(default_factory=dict)
+    constant_origin_percent: float = 0.0
+    constant_origin_interpretation: str = "unavailable"
 
 class PcodeAnalysis(BaseModel):
     functions: List[Dict[str, Any]] = Field(default_factory=list)
     api_calls: List[Dict[str, Any]] = Field(default_factory=list)
+    internal_calls: List[Dict[str, Any]] = Field(default_factory=list)
+    interprocedural_parameter_bindings: List[Dict[str, Any]] = Field(default_factory=list)
+    internal_return_uses: List[Dict[str, Any]] = Field(default_factory=list)
     shared_value_evidence: List[Dict[str, Any]] = Field(default_factory=list)
     stats: PcodeStats
     limitations: List[str] = Field(default_factory=list)
@@ -63,6 +78,8 @@ class EvidenceGraphStats(BaseModel):
     edge_count: int = 0
     api_call_node_count: int = 0
     value_origin_node_count: int = 0
+    internal_call_node_count: int = 0
+    function_parameter_node_count: int = 0
 
 class EvidenceGraph(BaseModel):
     nodes: List[Dict[str, Any]] = Field(default_factory=list)
@@ -73,19 +90,35 @@ class SemanticDisasmResult(BaseModel):
     schema_version: str
     engine: Dict[str, Any]
     sample: SampleInfo
+    export_mode: str = "standard"
+    export_limits: Dict[str, Any] = Field(default_factory=dict)
+    export_budget: Dict[str, Any] = Field(default_factory=dict)
+    deep_analysis: Dict[str, Any] = Field(default_factory=dict)
+    export_warnings: List[Dict[str, Any]] = Field(default_factory=list)
     sections: List[Dict[str, Any]] = Field(default_factory=list)
+    pe_metadata: Dict[str, Any] = Field(default_factory=dict)
+    resources: List[Dict[str, Any]] = Field(default_factory=list)
+    tls_callbacks: List[Dict[str, Any]] = Field(default_factory=list)
+    overlay: Dict[str, Any] = Field(default_factory=dict)
     functions: List[Dict[str, Any]] = Field(default_factory=list)
     function_summaries: List[Dict[str, Any]] = Field(default_factory=list)
+    function_details: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    analyst_workflow: Dict[str, Any] = Field(default_factory=dict)
+    executive_summary: Dict[str, Any] = Field(default_factory=dict)
     call_transitions: List[Dict[str, Any]] = Field(default_factory=list)
     instructions: List[Dict[str, Any]] = Field(default_factory=list)
     imports: List[Dict[str, Any]] = Field(default_factory=list)
     exports: List[Dict[str, Any]] = Field(default_factory=list)
+    api_index: List[Dict[str, Any]] = Field(default_factory=list)
     basic_blocks: Dict[str, Any] = Field(default_factory=dict)
     strings: List[Dict[str, Any]] = Field(default_factory=list)
     xrefs: List[Dict[str, Any]] = Field(default_factory=list)
+    iocs: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
+    ioc_function_map: List[Dict[str, Any]] = Field(default_factory=list)
     findings: List[Finding] = Field(default_factory=list)
     behavior_chains: List[Dict[str, Any]] = Field(default_factory=list)
     interprocedural_graph: Dict[str, Any] = Field(default_factory=dict)
+    analysis_itinerary: Dict[str, Any] = Field(default_factory=dict)
     pipeline: StaticPipeline
     pcode_analysis: PcodeAnalysis
     evidence_graph: EvidenceGraph

@@ -21,6 +21,18 @@ from backend.exporters.ai_corpus import (
 
 
 analysis = json.loads((ROOT / "examples" / "sample_semantic_disasm.json").read_text(encoding="utf-8"))
+analysis["sample"]["executable_path"] = "/tmp/private/sample.exe"
+analysis["sample"]["subsystem"] = "windows_console"
+analysis["pe_metadata"] = {
+    "valid_pe": True, "subsystem": "windows_console", "sections": analysis.get("sections", []),
+    "resources": [{"type": "rcdata", "size": 7, "sha256": "a" * 64, "preview_hex": "00"}],
+    "tls_callbacks": [{"index": 0, "va": "0x401000", "rva": "0x1000"}],
+    "tls_directory": {"present": True, "rva": "0x2000", "size": 24},
+    "overlay": {"present": True, "offset": 1024, "size": 4, "sha256": "b" * 64},
+}
+analysis["resources"] = analysis["pe_metadata"]["resources"]
+analysis["tls_callbacks"] = analysis["pe_metadata"]["tls_callbacks"]
+analysis["overlay"] = analysis["pe_metadata"]["overlay"]
 
 # Deterministic archives are important for caching, review, and corpus versioning.
 compact_a = build_ai_corpus_zip(analysis, "compact")
@@ -29,19 +41,27 @@ assert compact_a == compact_b, "same analysis must produce byte-identical corpus
 
 with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     assert archive.namelist() == [
-        "AI-USAGE.md", "analysis-summary.md", "callgraph.json",
-        "evidence-graph.json", "functions.jsonl", "manifest.json",
+        "AI-USAGE.md", "analysis-summary.md", "assembly.jsonl", "callgraph.json",
+        "evidence-graph.json", "exports.json", "functions.jsonl", "imports.json",
+        "manifest.json", "overlay.json", "pe-metadata.json", "resources.json",
+        "sections.json", "strings.jsonl", "tls.json", "xrefs.jsonl",
     ]
     manifest = json.loads(archive.read("manifest.json"))
     assert manifest["schema_version"] == AI_CORPUS_SCHEMA_VERSION
     assert manifest["mode"] == "compact"
     assert manifest["scope"]["includes_high_pcode"] is False
     assert manifest["scope"]["includes_dynamic_evidence"] is False
+    assert manifest["scope"]["includes_pe_metadata"] is True
+    assert manifest["scope"]["includes_raw_embedded_payloads"] is False
+    assert "executable_path" not in manifest["sample"], "host paths must not leak into portable corpus metadata"
     rows = [json.loads(line) for line in archive.read("functions.jsonl").decode("utf-8").splitlines()]
     assert rows and rows[0]["name"] == "sub_401000"
     assert rows[0]["pseudocode"], "function corpus must include Ghidra pseudocode"
     assert "high_pcode" not in rows[0], "compact corpus should omit raw High P-code arrays"
     assert rows[0]["pcode_facts"]["api_calls"], "normalized argument-origin facts must remain available"
+    evidence_export = json.loads(archive.read("evidence-graph.json"))
+    assert "interprocedural_parameter_bindings" in evidence_export["pcode_analysis"]
+    assert "internal_return_uses" in evidence_export["pcode_analysis"]
     markdown = archive.read("analysis-summary.md").decode("utf-8")
     assert "## sub_401000" in markdown and "### Pseudocode" in markdown
     usage = archive.read("AI-USAGE.md").decode("utf-8")
@@ -49,8 +69,13 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
 
 full_files = build_ai_corpus_files(analysis, "full")
 full_rows = [json.loads(line) for line in full_files["functions.jsonl"].decode("utf-8").splitlines()]
-assert "high_pcode" in full_rows[0] and full_rows[0]["high_pcode"], \
-    "full corpus must retain exported High P-code"
+assert "high_pcode" not in full_rows[0], "AI corpus must not duplicate raw High P-code arrays"
+assert full_rows[0]["pcode_facts"]["api_calls"], "full corpus must retain compact normalized P-code facts"
+assert len(full_files["assembly.jsonl"].decode("utf-8").splitlines()) == len(analysis.get("instructions") or [])
+assert len(full_files["strings.jsonl"].decode("utf-8").splitlines()) == len(analysis.get("strings") or [])
+assert len(full_files["xrefs.jsonl"].decode("utf-8").splitlines()) == len(analysis.get("xrefs") or [])
+assert json.loads(full_files["resources.json"])["count"] == 1
+assert json.loads(full_files["tls.json"])["callback_count"] == 1
 
 # Compact keeps priority/user functions and one-hop context, not unrelated runtime noise.
 with_runtime = copy.deepcopy(analysis)

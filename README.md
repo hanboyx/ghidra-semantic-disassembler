@@ -1,6 +1,9 @@
 # Ghidra Semantic Disassembler
 
-Ghidra headless motorunu kullanarak PE dosyalarını analiz eder ve FridaScope için analist odaklı semantic disassembly çıktısı üretir.
+Ghidra headless motorunu kullanarak PE dosyaları için analist odaklı, ileri seviye
+**statik** semantic disassembly çıktısı üreten bağımsız bir servistir. FridaScope
+entegrasyonu isteğe bağlı bir tüketici katmanıdır; bu proje dynamic trace,
+memory-dump ingestion veya runtime doğrulama yaptığını iddia etmez.
 
 Bu sürümün amacı ham disassembly göstermek değil, analiste şu soruların cevabını vermektir:
 
@@ -41,6 +44,35 @@ python3 runner/run_ghidra_export.py \
   --sample /home/remnux/malware/day1/brbbot.exe \
   --workdir /tmp/ghidra-semantic \
   --out ~/Desktop/brbbot_semantic_disasm.json
+```
+
+## Standard export mode
+
+The UI and runner use one predictable analysis format. Function pseudocode,
+disassembly, CFG, calls, imports, strings, and the analyst workflow are exported
+without a profile selector. Giant or pathological functions are guarded by
+fixed size, instruction-count, per-function, and five-minute global decompiler
+limits; skipped pseudocode is explicit in
+`functions[].decompile_skip_reason` and `export_budget`.
+
+Automatic exhaustive Raw P-code per instruction is disabled. High P-code is
+bounded to an evidence-derived set of Entry/Main, direct API caller,
+indirect-control-transfer, data-transform, and call-path context functions. A
+durable core checkpoint is written before this 60-second deep pass, so an OOM or
+timeout returns usable pseudocode/CFG/call data with partial coverage instead of
+failing the complete analysis. Raw High P-code arrays are normalized into
+compact origin/API facts and are not copied into the main semantic JSON.
+Runner timeouts still terminate the complete Ghidra process group, preventing
+orphan Java/decompiler processes from keeping a job stuck after timeout.
+
+For REMnux, start the backend with a JVM heap appropriate to the VM and a longer
+analysis timeout, for example:
+
+```bash
+JAVA_TOOL_OPTIONS="-Xms512m -Xmx6g -XX:+UseG1GC" \
+GHIDRA_ANALYSIS_TIMEOUT=1800 \
+GHIDRA_HEADLESS=/opt/ghidra/support/analyzeHeadless \
+python3 -m uvicorn backend.app:app --host 0.0.0.0 --port 8787
 ```
 
 ## v0.3 yeni alanlar
@@ -86,7 +118,23 @@ Expected IOC: domain, URL, IP, campaign id, mutex, embedded payload
 
 ## FridaScope entegrasyon mantığı
 
-FridaScope backend bu servise PE dosyası gönderir, JSON çıktıyı alır ve DISASSEMBLER sekmesinde gösterir. Bu modül Ghidra'nın disassembler/function/xref/import çözümleme gücünü kullanır; malware davranış yorumu FridaScope semantic engine tarafından yapılır.
+Standalone servis kendi statik bulgularını ve kanıt modelini üretir. FridaScope
+isterse PE dosyasını bu servise gönderip JSON çıktısını DISASSEMBLER sekmesinde
+gösterebilir ve daha sonra ayrı dynamic kanıtlarla birleştirebilir. FridaScope
+olmadan da CLI, API ve yerleşik UI tam olarak kullanılabilir.
+
+## Scope and roadmap realism
+
+- ATT&CK mappings, when added, are descriptive taxonomy only; they never raise
+  finding confidence or replace address/function/parameter evidence.
+- Authenticode validation requires certificate-chain, digest, timestamp and
+  trust-policy handling. .NET analysis requires metadata/IL/mixed-mode support.
+  Packer work requires identification, unpacking boundaries and recursive
+  artifact lifecycle. These are separate engineering tracks, not one-day PE
+  parsing tasks.
+- Current interprocedural flow is intentionally bounded: direct static calls,
+  caller argument to callee parameter ordinal, and internal return use. It is
+  not whole-program symbolic execution and does not prove runtime reachability.
 
 
 ## v0.4 - API-aware Analyst Guidance
@@ -149,6 +197,27 @@ This version adds an analyst-facing evidence model:
 - `CTRL+G` jumps to the address typed in the search field.
 - `ESC` still clears active function filters and closes the function context popup.
 
+### Analysis service safety and lifecycle
+
+The asynchronous service keeps completed result files on disk and returns a
+`result_url`; it does not retain the full semantic JSON in the in-memory job
+registry. The UI fetches that URL after completion. Jobs and result files are
+expired by TTL, and old terminal jobs are capped.
+
+Server-side limits are configurable with:
+
+- `GHIDRA_MAX_UPLOAD_BYTES` (default 256 MiB)
+- `GHIDRA_MAX_ANALYSIS_TIMEOUT` (default 3600 seconds)
+- `GHIDRA_MAX_CONCURRENT_ANALYSES` (default 1)
+- `GHIDRA_JOB_TTL_SECONDS` (default 3600 seconds)
+- `GHIDRA_MAX_JOBS` (default 128)
+- `GHIDRA_API_KEY` (optional; clients send `X-API-Key` when configured)
+
+`POST /jobs/{job_id}/cancel` terminates the runner and its Ghidra/Java process
+tree. Client-provided `ghidra_path` is rejected; configure the trusted binary
+with `GHIDRA_HEADLESS` on the server. Artifact retention is disabled unless the
+operator explicitly sets `GHIDRA_ALLOW_KEEP_ARTIFACTS=1`.
+
 ## v0.10 Section-aware / IDA-like Graph Update
 
 Bu sürüm REDasm benzeri analiz-workspace yaklaşımından faydalanarak üç ana eksiği kapatır:
@@ -171,6 +240,19 @@ Bu sürümde Call Graph ve Block Graph, ham ilişki gösteren görünümler olma
 
 Call Graph artık varsayılan olarak bütün fonksiyon yığınını göstermeye çalışmaz. Bunun yerine entry/root/main adaylarından başlayarak şüpheli API ve davranış yollarını öne çıkaran `analyst_path` üretir. Hiçbir fonksiyon silinmez; `All functions/APIs` modu ile tüm graph tekrar görülebilir.
 
+Analyst Path bir tıklama geçmişi değildir. Graph analiz başında statik CALL/JMP/API
+kanıtından bir kez üretilir; node seçmek veya Function Graph içinde gezinmek bu
+yapıya fonksiyon eklemez ya da çıkarmaz. Panel şu metodolojiyi görünür kılar:
+
+1. Entry Point'ten startup/CRT zinciri üzerinden Main adayını bul.
+2. Çalışmayı engelleyebilecek environment ve anti-analysis çağrılarını incele.
+3. Main altındaki şüpheli davranış fonksiyonlarını ve alt çağrılarını genişlet.
+4. Helper dalları ve çözümlenemeyen indirect CALL hedeflerini kapat.
+
+İnceleme ilerlemesi yalnızca analistin açıkça **Mark reviewed** seçmesiyle artar;
+bir node'u açmak otomatik olarak incelenmiş sayılmaz. Durum örnek kimliğine göre
+yerel tarayıcıda saklanır ve analiz verisini harici bir servise göndermez.
+
 Her function node şu alanlarla zenginleştirilir:
 
 - `role`: Entry/Main candidate, Anti-analysis gate, Config/Payload decode candidate, Network/C2 candidate vb.
@@ -179,6 +261,36 @@ Her function node şu alanlarla zenginleştirilir:
 - `warnings`: possible runtime/noise uyarıları. Varsayılan gizleme yapılmaz.
 - `next`: bu fonksiyondan sonra hangi fonksiyon/API yoluna gidileceği.
 - `recommendation`: analistin doğrulaması gereken ana nokta.
+- `analysis_phase`: entry-to-main, environment checks, core behavior veya
+  supporting context sınıfı.
+- `analysis_questions` / `evidence_summary`: node incelenirken kapatılması gereken
+  sorular ve bu önceliğin statik kanıtları.
+
+### Ordered Static Analysis Itinerary
+
+`analysis_itinerary` turns the default Analyst Path into a deterministic,
+numbered review route: Entry Point, proposed Main, then significant user-code
+CALLs in caller order. Every step records caller/call-site, purpose, phase,
+confidence, evidence, expected side effects, and a concrete analyst action.
+Success, exit, and repeat edges remain explicit, so a command loop is not
+misrepresented as a flat list.
+
+The default graph is the complementary **Analysis call topology** view. It
+draws real caller → callee CALL/JMP edges and therefore branches when Main or
+any reviewed function invokes multiple meaningful functions. Edge labels show
+the exported call site, numbered badges map nodes back to the ordered text
+guide, and a bounded two-level descendant expansion exposes nested helper
+branches without forcing the analyst into the full raw graph. The former
+straight semantic sequence remains available as **Ordered guide (semantic)**;
+it is a review order, not proof that sibling functions call one another.
+
+The primary route filters compiler/runtime support code while keeping the raw
+graph available. In particular, an MSVC stack-cookie/report-gsfailure helper is
+recognized from its unwind/termination signature even when it has a generic
+`FUN_*` name. Its incidental `IsDebuggerPresent` call is therefore not promoted
+as the malware's first anti-analysis stage. Likewise, `GetDC` alone is not
+enough evidence for a screenshot capability; a concrete transfer/readback API
+such as `BitBlt`, `GetDIBits`, or `PrintWindow` is required.
 
 ### Function Control Flow Explainer
 
@@ -228,10 +340,11 @@ The Export panel can package the enriched static result as a deterministic,
 model-neutral ZIP without uploading it to an AI service:
 
 - **Compact**: priority/user-code functions plus one-hop call context and
-  normalized P-code facts.
-- **Full Static**: every function, function-by-function pseudocode, CFG,
-  evidence, call transitions, and raw High P-code.
+  available normalized evidence.
+- **Full Static**: every function, function-by-function pseudocode, full
+  exported assembly/string/XREF streams, CFG, evidence, and call transitions.
 
-The archive contains `functions.jsonl`, `analysis-summary.md`, call/evidence
-graphs, a quality manifest, and safe-use guidance. It can also be generated by
-CLI. See [docs/AI_CORPUS_EXPORT.md](docs/AI_CORPUS_EXPORT.md).
+The archive also contains PE headers, section entropy/hashes, imports/exports,
+TLS callbacks, resource metadata, and bounded overlay facts. Raw embedded
+payloads and host-local executable paths are excluded. It can also be generated
+by CLI. See [docs/AI_CORPUS_EXPORT.md](docs/AI_CORPUS_EXPORT.md).

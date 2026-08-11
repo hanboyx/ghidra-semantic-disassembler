@@ -17,6 +17,7 @@ def run_static_pipeline(
     instructions: List[Dict[str, Any]],
     findings: List[Dict[str, Any]],
     api_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+    precomputed_pcode: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     input_schema = raw.get("schema_version")
     input_status = "completed" if input_schema == RAW_GHIDRA_SCHEMA_VERSION else "degraded"
@@ -27,12 +28,24 @@ def run_static_pipeline(
         "expected_schema_version": RAW_GHIDRA_SCHEMA_VERSION,
     }]
     try:
-        pcode = analyze_pcode(raw, instructions, api_resolver)
+        pcode = precomputed_pcode if precomputed_pcode is not None else analyze_pcode(raw, instructions, api_resolver)
         pcode_status = "completed" if pcode["stats"]["high_op_count"] else "degraded"
         stages.append({
             "id": "pcode_normalization",
             "status": pcode_status,
             "metrics": pcode["stats"],
+        })
+        binding_status = "completed" if (
+            pcode["stats"].get("parameter_binding_count") or not pcode["stats"].get("internal_call_count")
+        ) else "degraded"
+        stages.append({
+            "id": "interprocedural_parameter_binding",
+            "status": binding_status,
+            "metrics": {
+                "internal_call_count": pcode["stats"].get("internal_call_count", 0),
+                "parameter_binding_count": pcode["stats"].get("parameter_binding_count", 0),
+                "internal_return_use_count": pcode["stats"].get("internal_return_use_count", 0),
+            },
         })
     except Exception as exc:
         pcode = empty_pcode_analysis()
@@ -65,7 +78,9 @@ def run_static_pipeline(
                 "raw_pcode": pcode["stats"]["raw_op_count"] > 0,
                 "high_pcode": pcode["stats"]["high_op_count"] > 0,
                 "intraprocedural_origin_tracing": pcode["stats"]["high_op_count"] > 0,
-                "interprocedural_data_flow": False,
+                "interprocedural_data_flow": pcode["stats"].get("parameter_binding_count", 0) > 0,
+                "bounded_interprocedural_parameter_flow": pcode["stats"].get("parameter_binding_count", 0) > 0,
+                "internal_return_flow": pcode["stats"].get("internal_return_use_count", 0) > 0,
                 "dynamic_evidence": False,
             },
         },

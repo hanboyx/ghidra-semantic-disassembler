@@ -402,6 +402,51 @@
     .cfg-node.dim{opacity:.28;}
     .cfg-edge.dim{opacity:.12;}
     .cg-open-btn{margin-top:6px;font-size:11px;padding:2px 8px;}
+    .analyst-path-dashboard{display:grid;grid-template-columns:minmax(300px,1.1fr) minmax(320px,1fr);gap:10px;margin-bottom:10px;}
+    .analyst-path-dashboard .card{margin:0;resize:none;min-height:0;}
+    .analyst-path-mission{border-left:4px solid var(--blue);}
+    .analyst-path-status{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-top:7px;}
+    .analyst-phase-strip{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:7px;}
+    .analyst-phase{border:1px solid var(--line);border-radius:7px;padding:8px;background:rgba(127,127,127,.045);}
+    .analyst-phase .phase-order{display:inline-flex;width:22px;height:22px;align-items:center;justify-content:center;border-radius:50%;background:rgba(49,92,255,.14);color:var(--blue);font-weight:800;margin-right:5px;}
+    .analyst-progress-track{height:8px;border-radius:999px;background:rgba(127,127,127,.16);overflow:hidden;margin:7px 0;}
+    .analyst-progress-fill{height:100%;background:linear-gradient(90deg,#315cff,#20a34a);}
+    .analyst-queue{display:grid;gap:5px;max-height:245px;overflow:auto;margin-top:7px;}
+    .analyst-queue-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:7px;border:1px solid var(--line);border-radius:6px;cursor:pointer;background:rgba(127,127,127,.035);}
+    .analyst-queue-item:hover,.analyst-queue-item.selected{border-color:var(--blue);background:rgba(49,92,255,.08);}
+    .analyst-queue-item.reviewed{border-left:4px solid #20a34a;}
+    .analyst-detail{grid-column:1/-1;border-left:4px solid var(--hi);}
+    .analyst-detail-grid{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(260px,1.2fr);gap:10px;}
+    .analyst-detail-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;}
+    .cfg-node.analyst-reviewed{box-shadow:0 0 0 2px rgba(32,163,74,.30),0 8px 18px rgba(0,0,0,.10);}
+    .review-badge{color:#20a34a;font-weight:800;}
+    .itinerary-dashboard{display:grid;grid-template-columns:minmax(420px,1.35fr) minmax(300px,.65fr);gap:10px;margin-bottom:10px;}
+    .itinerary-dashboard .card{margin:0;resize:none;min-height:0;}
+    .itinerary-mission{grid-column:1/-1;border-left:4px solid var(--blue);}
+    .itinerary-stage-strip{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;}
+    .itinerary-stage{border:1px solid var(--line);border-radius:999px;padding:5px 9px;background:rgba(49,92,255,.055);font-size:11px;}
+    .itinerary-route{position:relative;display:grid;gap:0;margin-top:8px;max-height:560px;overflow:auto;padding-right:4px;}
+    .itinerary-route:before{content:"";position:absolute;left:17px;top:18px;bottom:18px;width:2px;background:var(--line);}
+    .itinerary-step{position:relative;display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:8px;padding:8px 7px;cursor:pointer;border-radius:7px;}
+    .itinerary-step:hover,.itinerary-step.selected{background:rgba(49,92,255,.075);}
+    .itinerary-step.reviewed .itinerary-order{background:#20a34a;color:white;border-color:#20a34a;}
+    .itinerary-order{z-index:1;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--panel);border:2px solid var(--blue);font-weight:800;font-size:12px;}
+    .itinerary-step-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+    .itinerary-callsite{color:var(--blue);font-size:11px;}
+    .itinerary-purpose{font-size:12px;line-height:1.38;margin-top:2px;}
+    .itinerary-condition{font-size:11px;color:var(--muted);margin-top:3px;}
+    .itinerary-detail{border-left:4px solid var(--hi);}
+    .itinerary-evidence{margin:5px 0;padding-left:18px;max-height:125px;overflow:auto;}
+    .itinerary-filtered{max-height:160px;overflow:auto;margin-top:5px;}
+    .cfg-edge.itinerary-repeat{stroke:#8b5cf6;stroke-dasharray:7 5;}
+    .cfg-edge.itinerary-exit{stroke:#ef3e3e;}
+    .cg-edge-label{font-size:11px;fill:var(--muted);paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round;}
+    .topology-route-order{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border-radius:999px;background:var(--blue);color:#fff;font:800 11px/1 ui-monospace,SFMono-Regular,Consolas,monospace;margin-right:5px;}
+    .topology-branch-note{margin-top:5px;padding:4px 6px;border-radius:5px;background:rgba(166,124,82,.10);color:var(--muted);font-size:10px;}
+    .cfg-edge.topology-tail{stroke:#8b5cf6;stroke-dasharray:7 4;}
+    .call-topology-banner{border-left:4px solid var(--blue);}
+    @media(max-width:1050px){.analyst-path-dashboard,.analyst-detail-grid{grid-template-columns:1fr}.analyst-phase-strip{grid-template-columns:1fr 1fr}.analyst-detail{grid-column:auto}}
+    @media(max-width:1050px){.itinerary-dashboard{grid-template-columns:1fr}.itinerary-mission,.itinerary-stage-strip{grid-column:auto}}
 
     /* every major inner window can be resized and scrolled */
     .pane-card, .overview-card, .card, .finding, .guide, .disasm-panel, .pseudo-panel, .output-log-card, .function-popup, .tab > .card, .tab > .finding {
@@ -551,9 +596,13 @@ body.theme-dark .ida-call-hop{background:#2b1e38;color:#ddb7f2;border-color:#775
 .ida-trimmed{padding:3px 5px;color:var(--muted);font-size:10px;border-top:1px dotted var(--line)}
 .ida-node-note{padding:4px 7px;border-top:1px solid var(--line);font-size:10px;color:var(--muted);background:rgba(127,127,127,.05)}
 .graph-legend{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:10px;color:var(--muted)}
-.graph-legend span::before{content:"";display:inline-block;width:18px;height:3px;margin-right:4px;vertical-align:middle;background:currentColor}.graph-legend .leg-true{color:#20a34a}.graph-legend .leg-false{color:#ef3e3e}.graph-legend .leg-flow{color:#315cff}.graph-legend .leg-loop{color:#ff3030}
-.cfg-edge.ida-edge{stroke-width:2.1;opacity:.94;stroke-linejoin:round;stroke-linecap:square}
-.cfg-edge.ida-edge.true{color:#20a34a}.cfg-edge.ida-edge.false{color:#ef3e3e}.cfg-edge.ida-edge.fallthrough,.cfg-edge.ida-edge.jump{color:#315cff}.cfg-edge.ida-edge.loop{color:#ff3030;stroke-dasharray:none}
+.graph-legend span::before{content:"";display:inline-block;width:18px;height:3px;margin-right:4px;vertical-align:middle;background:currentColor}.graph-legend .leg-taken{color:#20a34a}.graph-legend .leg-not-taken{color:#ef3e3e}.graph-legend .leg-normal{color:#315cff}
+.cfg-edge.ida-edge{stroke-width:2.1;opacity:.94;stroke-linejoin:round;stroke-linecap:square;pointer-events:stroke;transition:stroke-width .12s,opacity .12s,filter .12s}
+.cfg-edge.ida-edge.taken{color:#20a34a}.cfg-edge.ida-edge.not-taken{color:#ef3e3e}.cfg-edge.ida-edge.normal{color:#315cff}
+.cfg-edge.ida-edge:hover,.cfg-edge.ida-edge.adjacent-highlight{stroke-width:4.3;opacity:1;filter:drop-shadow(0 0 2px currentColor)}
+.ida-node.edge-endpoint-highlight{box-shadow:0 0 0 3px rgba(49,92,255,.38),3px 5px 5px rgba(0,0,0,.24)}
+@keyframes ida-edge-blink{0%,100%{opacity:1}50%{opacity:.22}}
+.cfg-edge.ida-edge.debug-next{animation:ida-edge-blink .72s steps(2,end) infinite;stroke-width:4}
 .ida-edge-label{paint-order:stroke;stroke:#eaf5f8;stroke-width:4px;stroke-linejoin:round;font-weight:700}
 body.theme-dark .ida-edge-label{stroke:#0b1320}
 .graph-transition-card{display:grid;grid-template-columns:minmax(250px,1.2fr) minmax(280px,1fr);gap:10px;border:1px solid #8f71a8;border-left:5px solid #7e45a8;border-radius:5px;padding:9px 11px;margin:0 0 9px;background:linear-gradient(90deg,rgba(126,69,168,.10),rgba(49,92,255,.05))}
@@ -563,7 +612,7 @@ body.theme-dark .ida-edge-label{stroke:#0b1320}
 </head>
 <body class="theme-dark">
 <header class="app-header">
-  <div class="brand"><span class="brand-icon">◆</span><b>FridaScope</b><span>v2.0</span></div>
+  <div class="brand"><span class="brand-icon">◆</span><b>Ghidra Semantic Disassembler</b><span>static</span></div>
   <nav class="module-nav">
     <button class="module active-module" onclick="showPage('workspacePage',this)">Workspace (RE)</button>
     <button class="module" onclick="showPage('analystPage',this)">Analyst Plan</button>
@@ -584,6 +633,7 @@ body.theme-dark .ida-edge-label{stroke:#0b1320}
       <h3>Analyze PE Sample</h3>
       <form id="form">
         <input type="file" id="file" name="file" required />
+        <div class="small muted">One standard pipeline: complete pseudocode/graph metadata plus bounded, evidence-driven argument-origin analysis with explicit coverage.</div>
         <div class="grid2 action-row">
           <button type="submit" id="analyzeBtn">▶ Analyze</button>
           <button type="button" id="cancelBtn" disabled>✕ Cancel</button>
@@ -716,7 +766,7 @@ body.theme-dark .ida-edge-label{stroke:#0b1320}
       <button class="export-btn" onclick="exportFull()">💾 Export Full Enriched JSON</button>
       <button class="export-btn" onclick="exportAICorpus('compact',this)">AI Corpus — Compact (.zip)</button>
       <button class="export-btn" onclick="exportAICorpus('full',this)">AI Corpus — Full Static (.zip)</button>
-      <p class="small muted">Compact exports priority/user-code functions plus one-hop call context. Full Static exports every function and High P-code. No data is sent to an AI service.</p>
+      <p class="small muted">Both modes include PE metadata, sections, imports/exports, TLS/resource/overlay facts. Compact limits function-related strings/XREFs/assembly; Full Static includes every exported function and complete static streams. Raw embedded payloads are excluded. No data is sent to an AI service.</p>
       <button class="export-btn" onclick="exportFridaScope()">🔗 Export FridaScope Session (.json)</button>
     </div>
   </aside>
@@ -1042,11 +1092,15 @@ function renderEvidenceBlock(f){
   const strings     = de.strings || [];
   const callee      = ie.from_callees || [];
   const caller      = ie.from_callers || [];
+  const parameterBindings = f.parameter_evidence || ie.parameter_bindings || [];
+  const returnUses = f.return_evidence || ie.return_uses || [];
+  const confidenceModel = f.confidence_model || {};
   const strength    = em.evidence_strength || 'unknown';
   const strengthColor = strength==='direct'?'ok':strength==='inferred'?'warn':'muted';
   return `<div class="small">
     <p><b>Evidence strength:</b> <span class="${strengthColor}">${esc(strength)}</span></p>
     <p><b>Confidence reason:</b> ${esc(em.confidence_reason || f.confidence_reason || '')}</p>
+    ${Object.keys(confidenceModel).length ? `<p><b>Confidence model:</b> base ${esc(confidenceModel.base_rule_confidence??'—')} → final ${esc(confidenceModel.final_confidence??f.confidence??'—')}; ATT&CK used: ${confidenceModel.attack_mapping_used?'yes':'no'}</p>` : ''}
     <details open><summary>Direct evidence (call sites)</summary>
       ${directCalls.length
         ? directCalls.map(x=>`<div><span class="mono warn">${esc(x.address||'')}</span> ${tag(x.api,'api')} <span class="muted">${esc(x.operands||'')}</span> <button class="small" onclick="gotoAddress('${esc(x.address||'')}')">→</button></div>`).join('')
@@ -1054,6 +1108,11 @@ function renderEvidenceBlock(f){
       ${mentions.length ? `<details><summary>Function-level API mentions (weaker)</summary>${mentions.map(x=>`<div>${tag(x.api,'api')} <span class="muted">${esc(x.source||'')} ${esc(x.address||'')}</span></div>`).join('')}</details>` : ''}
       ${strings.length ? `<b>Matching strings</b>${strings.map(x=>`<div class="mono warn">${esc(x.address||'')}</div><div class="small">${esc(x.value||'')}</div>`).join('')}` : ''}
     </details>
+    ${(parameterBindings.length||returnUses.length) ? `<details open><summary>Bounded parameter / return flow</summary>
+      ${parameterBindings.map(x=>`<div><span class="mono warn">${esc(x.call_site||'')}</span> ${esc(x.caller||'')} → ${esc(x.callee||'')} · arg ${esc(x.argument_index)} → <b>${esc(x.callee_parameter?.name||('param_'+x.argument_index))}</b><br><span class="muted">${(x.origins||[]).map(o=>esc(o.string||o.high_name||o.id||o.origin_kind)).join(', ')}</span></div>`).join('')}
+      ${returnUses.map(x=>`<div><span class="mono warn">${esc(x.producer_address||'')}</span> return of ${esc(x.producer_function||'')} → ${tag(x.consumer_api||'API','api')} arg ${esc(x.argument_index)}</div>`).join('')}
+      <p class="muted">Static bounded binding only; runtime reachability and mutation are not proven.</p>
+    </details>` : ''}
     <details><summary>Inferred / related evidence (callers/callees)</summary>
       ${(!callee.length && !caller.length) ? '<div class="muted">No caller/callee inferred evidence.</div>' : ''}
       ${callee.map(r=>`<div><b>Callee:</b> <span class="tag internal" style="cursor:pointer" onclick="openFunction('${esc(r.callee)}')">${esc(r.callee)}</span><br>${(r.apis||[]).map(a=>tag(a,'api')).join(' ')} ${(r.api_call_sites||[]).map(x=>`<span class="mono warn small">${esc(x.address||'')}</span>`).join(' ')}</div>`).join('')}
@@ -1516,34 +1575,117 @@ function bindGraphPanZoom(){
 }
 
 // ── Interprocedural call graph (whole-binary "where does flow go" navigator) ──
-let cgState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null, mode:'path'};
+let cgState = {scale:1, x:24, y:24, dragging:false, sx:0, sy:0, ox:0, oy:0, selected:null, mode:'topology'};
+let analystReviewState = {key:'', reviewed:new Set()};
+
+function analystReviewKey(data=current){
+  const sample=data?.sample||{};
+  return `ghidra-semantic:analyst-review:${sample.sha256||sample.md5||sample.filename||'unknown'}`;
+}
+function loadAnalystReviewState(data){
+  const key=analystReviewKey(data); let reviewed=[];
+  try{ reviewed=JSON.parse(localStorage.getItem(key)||'[]'); }catch{}
+  analystReviewState={key,reviewed:new Set(Array.isArray(reviewed)?reviewed:[])};
+}
+function saveAnalystReviewState(){
+  try{ localStorage.setItem(analystReviewState.key,JSON.stringify([...analystReviewState.reviewed].sort())); }catch{}
+}
+function toggleAnalystReviewed(id,event){
+  event?.stopPropagation();
+  if(analystReviewState.reviewed.has(id)) analystReviewState.reviewed.delete(id);
+  else analystReviewState.reviewed.add(id);
+  cgState.selected=id; saveAnalystReviewState(); renderWorkspaceTab();
+}
+function selectAnalystPathNode(id){ cgState.selected=id; renderWorkspaceTab(); }
+function openAnalystFunctionGraph(id){
+  if(!id)return;
+  graphTransition=null; selectedFunction=id; selectedAddress=(fnDetails(id)||{}).entry||selectedAddress;
+  showWorkspaceTab('graph'); renderWorkspaceTab();
+}
+function openAnalystPseudocode(id){
+  if(!id)return;
+  selectedFunction=id; selectedAddress=(fnDetails(id)||{}).entry||selectedAddress;
+  showWorkspaceTab('pseudo'); renderWorkspaceTab();
+}
 
 function cgNodeLabel(n){
   const l = n.label || n.id || '';
   return l.length > 28 ? l.slice(0, 26) + '…' : l;
 }
 
+function deriveAnalysisCallTopology(graph,itinerary){
+  const nodes=graph.nodes||[], edges=graph.edges||[];
+  const nodeById=Object.fromEntries(nodes.map(node=>[node.id,node]));
+  const routeIds=(itinerary?.function_ids||[]).filter(id=>nodeById[id]);
+  if(!routeIds.length)return null;
+  const functionEdges=edges.filter(edge=>['call_function','tail_jump'].includes(edge.kind)&&nodeById[edge.from]?.kind==='function'&&nodeById[edge.to]?.kind==='function');
+  const outgoing={};functionEdges.forEach(edge=>(outgoing[edge.from]||=[]).push(edge));
+  const visible=new Set(routeIds),depth={};routeIds.forEach(id=>depth[id]=0);
+  let frontier=[...routeIds];
+  for(let level=1;level<=2&&frontier.length&&visible.size<96;level++){
+    const next=[];
+    frontier.forEach(source=>{
+      const seen=new Set();
+      const candidates=(outgoing[source]||[]).filter(edge=>{
+        if(seen.has(edge.to)||itineraryNodeIsNoise(nodeById[edge.to]))return false;
+        seen.add(edge.to);return true;
+      }).sort((a,b)=>parseInt((a.addresses||[])[0]||'0',16)-parseInt((b.addresses||[])[0]||'0',16)).slice(0,12);
+      candidates.forEach(edge=>{if(!visible.has(edge.to)&&visible.size<96){visible.add(edge.to);depth[edge.to]=level;next.push(edge.to);}});
+    });
+    frontier=next;
+  }
+  const keptEdges=functionEdges.filter(edge=>visible.has(edge.from)&&visible.has(edge.to)).map(edge=>({...edge,call_sites:edge.addresses||[],label:(edge.kind==='tail_jump'?'JMP ':'CALL ')+((edge.addresses||[])[0]||'resolved target')}));
+  const hidden=[];visible.forEach(source=>{const targets=[...new Set((outgoing[source]||[]).map(edge=>edge.to).filter(target=>!visible.has(target)&&!itineraryNodeIsNoise(nodeById[target])))];if(targets.length)hidden.push({function:source,count:targets.length,examples:targets.slice(0,8)});});
+  return {schema:'analysis_call_topology.ui_compat.v1',root:routeIds[0],node_ids:[...visible],route_node_ids:routeIds,edges:keptEdges,discovery_depth:depth,hidden_callees:hidden,limits:{extra_descendant_depth:2,children_per_function:12,node_cap:96},summary:'Actual caller-to-callee topology derived in the UI from the exported static call graph.'};
+}
+function analysisCallTopologyForGraph(graph,itinerary){return itinerary?.call_topology||deriveAnalysisCallTopology(graph,itinerary);}
+
 function cgVisibleSet(graph){
   const nodes = graph.nodes || [], edges = graph.edges || [];
   if (cgState.mode === 'all') return {nodes, edges};
+  if(cgState.mode==='topology'){
+    const itinerary=analysisItineraryForGraph(graph);
+    const topology=analysisCallTopologyForGraph(graph,itinerary);
+    if(topology&&(topology.node_ids||[]).length){
+      const nodeById=Object.fromEntries(nodes.map(node=>[node.id,node]));
+      const stepByFunction=Object.fromEntries((itinerary?.steps||[]).map(step=>[step.function,step]));
+      const routeOrder=Object.fromEntries((itinerary?.steps||[]).map(step=>[step.function,step.order]));
+      const hiddenByFunction=Object.fromEntries((topology.hidden_callees||[]).map(item=>[item.function,item]));
+      const topologyNodes=(topology.node_ids||[]).map(id=>({
+        ...(nodeById[id]||{id,label:id,kind:'function',code_class:'user_code'}),
+        itinerary_step:stepByFunction[id],topology_route_order:routeOrder[id],
+        topology_depth:(topology.discovery_depth||{})[id],topology_hidden:hiddenByFunction[id]
+      }));
+      const topologyIds=new Set(topologyNodes.map(node=>node.id));
+      const topologyEdges=(topology.edges||[]).filter(edge=>topologyIds.has(edge.from)&&topologyIds.has(edge.to)).map(edge=>({...edge,addresses:edge.addresses||edge.call_sites||[],topology:true}));
+      return {nodes:topologyNodes,edges:topologyEdges,topology};
+    }
+  }
   if (cgState.mode === 'path' || cgState.mode === 'analyst') {
+    const itinerary=analysisItineraryForGraph(graph);
+    if(itinerary && (itinerary.steps||[]).length){
+      const stepByFunction=Object.fromEntries((itinerary.steps||[]).map(step=>[step.function,step]));
+      const nodeById=Object.fromEntries(nodes.map(node=>[node.id,node]));
+      const routeNodes=(itinerary.function_ids||[]).map(id=>{
+        const step=stepByFunction[id]||{};
+        return {...(nodeById[id]||{id,label:id,kind:'function',code_class:'user_code'}),itinerary_step:step,role:step.title||nodeById[id]?.role,why_start_here:step.purpose||nodeById[id]?.why_start_here,priority:step.kind==='entry'||step.kind==='main'?'critical':nodeById[id]?.priority};
+      });
+      const routeIds=new Set(routeNodes.map(node=>node.id));
+      const routeEdges=(itinerary.edges||[]).filter(edge=>routeIds.has(edge.from)&&routeIds.has(edge.to)).map(edge=>({...edge,itinerary:true}));
+      return {nodes:routeNodes,edges:routeEdges};
+    }
     const path = graph.analyst_path || {};
     const keep = new Set(path.node_ids || []);
-    if (cgState.selected) {
-      keep.add(cgState.selected);
-      edges.forEach(e=>{ if(e.from===cgState.selected) keep.add(e.to); if(e.to===cgState.selected) keep.add(e.from); });
-    }
     const edgeKeys = new Set((path.edge_keys||[]).map(x=>x.join('|')));
     const nodeSet = new Set(nodes.filter(n => keep.has(n.id)).map(n => n.id));
     return {
       nodes: nodes.filter(n => nodeSet.has(n.id)),
-      edges: edges.filter(e => nodeSet.has(e.from) && nodeSet.has(e.to) && (edgeKeys.size===0 || edgeKeys.has([e.from,e.to,e.kind].join('|')) || cgState.selected)),
+      edges: edges.filter(e => nodeSet.has(e.from) && nodeSet.has(e.to) && (edgeKeys.size===0 || edgeKeys.has([e.from,e.to,e.kind].join('|')))),
     };
   }
   // Highlighted view: suspicious/root plus direct neighbors. No deletion; All Graph restores every node.
   const keep = new Set();
   nodes.forEach(n => { if ((n.severity && n.severity !== 'info') || n.is_root || ['critical','high','medium'].includes(n.priority)) keep.add(n.id); });
-  if (cgState.selected) keep.add(cgState.selected);
   edges.forEach(e => { if (keep.has(e.from)) keep.add(e.to); if (keep.has(e.to)) keep.add(e.from); });
   const nodeSet = new Set(nodes.filter(n => keep.has(n.id)).map(n => n.id));
   return {
@@ -1552,12 +1694,19 @@ function cgVisibleSet(graph){
   };
 }
 function cgDetailsHtml(n){
+  if(n.itinerary_step){
+    const step=n.itinerary_step;
+    const effects=(step.side_effects||[]).slice(0,2).map(item=>`<div>• ${esc(item)}</div>`).join('');
+    const hidden=n.topology_hidden?`<div class="topology-branch-note">${Number(n.topology_hidden.count||0)} additional meaningful callee(s) hidden by the bounded view: ${esc((n.topology_hidden.examples||[]).join(', '))}</div>`:'';
+    return `<div class="node-role">${esc(step.title||n.role||'Route step')}</div><div class="node-reason"><div>${esc(step.purpose||'')}</div>${step.call_site?`<div class="mono itinerary-callsite">CALL ${esc(step.call_site)}</div>`:''}${effects?`<div style="margin-top:4px"><b>Effects</b>${effects}</div>`:''}${hidden}</div>`;
+  }
   const reasons=(n.reasons||[]).slice(0,4).map(x=>`<div>• ${esc(x)}</div>`).join('');
   const warns=(n.warnings||[]).slice(0,2).map(x=>`<div class="warn">⚠ ${esc(x)}</div>`).join('');
   const next=(n.next||[]).slice(0,4).map(x=>`<div>→ <span class="mono">${esc(x.target)}</span> <span class="muted">${esc(x.role||'')}</span></div>`).join('');
-  return `<div class="node-role">${esc(n.role||'Context')}</div><div class="node-reason">${reasons}${warns}${next?`<div style="margin-top:3px"><b>Next</b>${next}</div>`:''}</div>`;
+  const hidden=n.topology_hidden?`<div class="topology-branch-note">${Number(n.topology_hidden.count||0)} additional meaningful callee(s) hidden by the bounded view: ${esc((n.topology_hidden.examples||[]).join(', '))}</div>`:'';
+  return `<div class="node-role">${esc(n.role||'Context')}</div><div class="node-reason">${reasons}${warns}${next?`<div style="margin-top:3px"><b>Next</b>${next}</div>`:''}${hidden}</div>`;
 }
-function renderAnalystPathPanel(graph){
+function renderAnalystPathPanelLegacy(graph){
   const path=graph.analyst_path||{};
   const steps=(path.steps||[]).slice(0,4).map(s=>`<div class="analysis-step"><span class="num">${esc(s.step)}</span><div><b>${esc(s.function)}</b> ${tag(s.role||'start','action')}<br><span class="small muted mono">${esc(s.entry||'')}</span><div class="small">${esc(s.why||'')}</div></div></div>`).join('');
   return `<div class="analyst-path-panel"><div class="card"><b>Entry → Main Analyst Path</b><p class="small muted">${esc(path.summary||'Shows a compact route from program entry/runtime startup into likely user-code main and suspicious API paths. Full graph remains available separately.')}</p></div><div class="card"><b>Start here</b>${steps||'<div class="small muted">No root candidate detected.</div>'}</div></div>`;
@@ -1578,17 +1727,24 @@ function layoutCallGraph(nodes, edges){
   nodes.forEach((n,i)=>{ if(depth[n.id]===undefined) depth[n.id]=Math.floor(i/4); });
   const levels={};
   nodes.forEach(n=>{ (levels[depth[n.id]] ||= []).push(n); });
-  const pos={}; const nodeW=320,nodeH=165,gapX=80,gapY=105;
+  const pos={}; const nodeW=320,nodeH=165,gapX=110,gapY=55;
   const maxPer=Math.max(1,...Object.values(levels).map(a=>a.length));
-  const canvasW=120+maxPer*(nodeW+gapX);
   Object.keys(levels).map(Number).sort((a,b)=>a-b).forEach(l=>{
     const arr=levels[l];
-    const rowW=arr.length*nodeW + Math.max(0,arr.length-1)*gapX;
-    const startX=Math.max(50,(canvasW-rowW)/2);
-    arr.forEach((n,i)=>{ pos[n.id]={x:startX+i*(nodeW+gapX), y:40+l*(nodeH+gapY)}; });
+    arr.forEach((n,i)=>{ pos[n.id]={x:50+l*(nodeW+gapX), y:40+i*(nodeH+gapY)}; });
   });
   const maxLevel=Math.max(0,...Object.keys(levels).map(Number));
-  return {pos,width:canvasW,height:100+(maxLevel+1)*(nodeH+gapY),nodeW,nodeH};
+  return {pos,width:120+(maxLevel+1)*(nodeW+gapX),height:100+maxPer*(nodeH+gapY),nodeW,nodeH};
+}
+
+function callGraphPath(a,b,nodeW,nodeH){
+  const x1=a.x+nodeW,y1=a.y+nodeH/2,x2=b.x,y2=b.y+nodeH/2;
+  if(b.x<=a.x){
+    const oy=Math.max(a.y,b.y)+nodeH+55;
+    return `M${a.x+nodeW/2},${a.y+nodeH} C${a.x+nodeW/2},${oy} ${b.x+nodeW/2},${oy} ${b.x+nodeW/2},${b.y+nodeH}`;
+  }
+  const mid=(x1+x2)/2;
+  return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
 }
 
 function cgEdgeKind(e){ return e.kind==='call_api' ? 'jump' : 'fallthrough'; }
@@ -1600,7 +1756,8 @@ function renderCallGraphView(el){
     return;
   }
   const q=(document.getElementById('cgSearch')?.value||'').trim().toLowerCase();
-  const {nodes, edges} = cgVisibleSet(graph);
+  const visible = cgVisibleSet(graph);
+  const {nodes, edges} = visible;
   const layout = layoutCallGraph(nodes, edges);
   const {pos,width,height,nodeW,nodeH} = layout;
   const neighborIds = new Set();
@@ -1610,9 +1767,13 @@ function renderCallGraphView(el){
   const paths = edges.map(e=>{
     const a=pos[e.from], b=pos[e.to]; if(!a||!b) return '';
     const kind=cgEdgeKind(e);
-    const d=graphPath(a,b,nodeW,nodeH,kind);
+    const d=callGraphPath(a,b,nodeW,nodeH);
     const dim = cgState.selected && e.from!==cgState.selected && e.to!==cgState.selected ? 'dim' : '';
-    return `<path class="cfg-edge ${kind} ${dim}" d="${d}" marker-end="url(#cg-arrow-${kind})"/>`;
+    const routeClass=e.kind==='repeat'?'itinerary-repeat':e.kind==='exit'?'itinerary-exit':e.kind==='tail_jump'?'topology-tail':'';
+    const sites=e.addresses||e.call_sites||[];
+    const label=e.label||(e.topology?`${e.kind==='tail_jump'?'JMP':'CALL'} ${sites[0]||'resolved target'}${Number(e.call_count||0)>1?` ×${Number(e.call_count)}`:''}`:'');
+    const lx=(a.x+b.x+nodeW)/2, ly=(a.y+nodeH+b.y)/2-5;
+    return `<path class="cfg-edge ${kind} ${routeClass} ${dim}" d="${d}" marker-end="url(#cg-arrow-${kind})"/>${label?`<text class="cg-edge-label" x="${lx}" y="${ly}">${esc(label)}</text>`:''}`;
   }).join('');
   const htmlNodes = nodes.map(n=>{
     const p=pos[n.id]; if(!p) return '';
@@ -1621,15 +1782,18 @@ function renderCallGraphView(el){
     const hit = q && (n.label||'').toLowerCase().includes(q);
     const sevClass = n.severity ? `cg-sev-${n.severity}` : '';
     const rootClass = n.is_root ? 'cg-root' : '';
+    const reviewedClass = analystReviewState.reviewed.has(n.id) ? 'analyst-reviewed' : '';
     const subtitle = n.kind==='function'
       ? `${esc(n.entry||'')} · in ${n.in_degree} / out ${n.out_degree}`
       : `called by ${n.in_degree} function(s)`;
-    const tags = (n.behavior_tags||[]).slice(0,2).map(t=>tag(t,'action')).join(' ') +
+    const routeBadge=Number.isFinite(Number(n.topology_route_order))?`<span class="topology-route-order" title="Ordered analyst guide step">${Number(n.topology_route_order)}</span>`:'';
+    const tags = routeBadge+(n.behavior_tags||[]).slice(0,2).map(t=>tag(t,'action')).join(' ') +
                  (n.priority ? tag(n.priority, n.priority==='critical'?'high':n.priority==='high'?'medium':'action') : '') +
-                 (n.severity && n.severity!=='info' ? tag(n.severity, n.severity) : '');
+                 (n.severity && n.severity!=='info' ? tag(n.severity, n.severity) : '') +
+                 (reviewedClass ? '<span class="review-badge">✓ reviewed</span>' : '');
     const openBtn = n.kind==='function' ? `<button class="cg-open-btn" onclick="event.stopPropagation();openFunctionFromGraph('${esc(n.id)}')">Open ↗</button>` : '';
     const focusBtn = n.kind==='function' ? `<button class="cg-focus-btn" onclick="event.stopPropagation();selectedFunction='${esc(n.id)}';showWorkspaceTab('graph');renderWorkspaceTab();">Block Flow</button>` : '';
-    return `<div class="cfg-node kind-${n.kind} ${esc(n.code_class||'unknown')} ${sevClass} ${rootClass} priority-${esc(n.priority||'context')} ${selected} ${dim}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;min-height:${nodeH}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectCallGraphNode('${esc(n.id)}')">
+    return `<div class="cfg-node kind-${n.kind} ${esc(n.code_class||'unknown')} ${sevClass} ${rootClass} ${reviewedClass} priority-${esc(n.priority||'context')} ${selected} ${dim}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;min-height:${nodeH}px;${hit?'outline:2px solid #A67C52;':''}" onclick="selectCallGraphNode('${esc(n.id)}')">
       <h4 class="mono"><span title="${esc(n.label||n.id)}">${esc(cgNodeLabel(n))}</span>${codeBadge(n.code_class)}</h4>
       <div class="small muted">${subtitle}</div>
       <div class="small">${tags}</div>
@@ -1640,18 +1804,24 @@ function renderCallGraphView(el){
   const miniScale = Math.min(0.20, 150/Math.max(width,1), 100/Math.max(height,1));
   const mini = nodes.map(n=>{ const p=pos[n.id]; if(!p) return ''; return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(6,nodeW*miniScale)}px;height:${Math.max(4,nodeH*miniScale)}px"></div>`; }).join('');
   const stats = graph.stats || {};
+  const itinerary=analysisItineraryForGraph(graph);
+  const topologyMode=cgState.mode==='topology';
+  const graphTitle=topologyMode?'Static Analysis Call Topology':itinerary?'Ordered Static Analysis Graph':'Analyst Path Graph';
+  const edgeDescription=topologyMode?'actual CALL/JMP edges':'route edges';
+  const topologyNotice=topologyMode?`<div class="banner small call-topology-banner"><b>Verification view:</b> solid edges are exported caller → callee relationships, not a linear execution timeline. Functions on the same level are sibling calls from their parent. Number badges preserve the recommended text-review order; CALL/JMP labels preserve the static call site. ${visible.topology?.summary?esc(visible.topology.summary):''}</div>`:'';
   el.innerHTML = `${renderAnalystPathPanel(graph)}<div class="graph-toolbar">
-      <div><h3>Analyst Path Graph</h3><span class="muted small mono">${nodes.length} shown / ${stats.node_count ?? graph.nodes.length} total · ${edges.length} edges · default view is Entry→Main guidance, not the raw graph</span></div>
+      <div><h3>${graphTitle}</h3><span class="muted small mono">${nodes.length} shown / ${stats.node_count ?? graph.nodes.length} total · ${edges.length} ${edgeDescription} · numbered badges match the analyst guide</span></div>
       <div class="graph-controls">
         <select id="cgMode" onchange="cgState.mode=this.value; renderWorkspaceTab();">
-          <option value="path" ${cgState.mode==='path'?'selected':''}>Entry → Main Path</option>
+          <option value="topology" ${cgState.mode==='topology'?'selected':''}>Analysis call topology</option>
+          <option value="path" ${cgState.mode==='path'?'selected':''}>Ordered guide (semantic)</option>
           <option value="flagged" ${cgState.mode==='flagged'?'selected':''}>Suspicious + neighbors</option>
           <option value="all" ${cgState.mode==='all'?'selected':''}>Full raw call graph</option>
         </select>
         <input id="cgSearch" class="graph-search" placeholder="Search function/API" value="${esc(q)}" oninput="renderWorkspaceTab()">
         <button onclick="cgZoom(1.15)">＋</button><button onclick="cgZoom(0.87)">－</button><button onclick="cgFit()">Fit</button><button onclick="cgReset()">Reset</button>
       </div>
-    </div>
+    </div>${topologyNotice}
     <div class="graph-shell">
       <div id="cgViewport" class="graph-viewport">
         <div id="cgStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${cgState.x}px,${cgState.y}px) scale(${cgState.scale})">
@@ -1722,8 +1892,10 @@ function renderAnalystMirror(data){
     const sev = {high:3, medium:2, low:1, info:0};
     return (sev[b.severity]||0)-(sev[a.severity]||0) || (b.confidence||0)-(a.confidence||0);
   }).slice(0,10);
+  const structuralSteps = findings.length ? [] : (w.next_steps||[]).slice(0,12);
   el.innerHTML = `<div class="banner">
     <h3>Unified Analyst Plan</h3>
+    ${w.mode==='structural_fallback'?'<p class="small warn"><b>No behavior is confirmed.</b> This plan is derived from Entry/Main/CALL topology and is a navigation aid, not a malware finding.</p>':''}
     ${w.priority?`<p><b>Primary focus:</b> ${esc(w.priority)}</p>`:''}
     ${w.why?`<p><b>Reason:</b> ${esc(w.why)}</p>`:''}
   </div>
@@ -1737,7 +1909,7 @@ function renderAnalystMirror(data){
       <span class="mono small">${esc(f.function)}</span> ${bp?`<button class="small" onclick="gotoAddress('${esc(bp)}');switchToWorkspace()">→ goto</button>`:''}
       <p class="small"><b>Verify:</b> ${esc(g.what_to_verify||'API call site, strings, return values and caller/callee relation.')}</p>
       <p class="small"><b>Why:</b> ${esc(g.why_important||f.summary||'')}</p>
-    </div></div>`}).join('') || '<p class="muted small">No findings to prioritize.</p>'}
+    </div></div>`}).join('') || structuralSteps.map((step,i)=>`<div class="analysis-step"><div class="num">${i+1}</div><div><b>Structural verification</b><p class="small">${esc(step)}</p></div></div>`).join('') || '<p class="muted small">No structural route could be recovered. Start at the PE EntryPoint and inspect direct CALL targets.</p>'}
   </details>`;
 }
 
@@ -1764,11 +1936,20 @@ function setLogText(lines){
 }
 function updateOutputLog(data){
   const st = data.raw_stats || {};
+  const budget=data.export_budget||{};
+  const deep=data.deep_analysis||{};
+  const warnings=data.export_warnings||[];
   setLogText([
     `[+] Analysis completed`,
+    `[+] Export mode: ${data.export_mode||'standard'}`,
     `[+] Functions discovered: ${st.function_count||0}`,
+    `[!] Functions skipped by memory guard: ${st.decompile_skipped_count||budget.skipped_functions||0}`,
+    `[+] Deep semantic coverage: ${deep.analyzed_count||0}/${deep.candidate_count||0} candidate functions · ${deep.coverage_percent??0}% · ${deep.status||'not available'}`,
+    `[!] Deep analysis warnings: ${warnings.length}`,
+    `[+] Bounded parameter bindings: ${st.interprocedural_parameter_binding_count||0}; internal return uses: ${st.internal_return_use_count||0}`,
+    `[i] Constant origins: ${st.constant_origin_percent??0}% (review the complete origin distribution; percentage alone is not a dominance claim)`,
     `[+] Instructions exported: ${st.instruction_count||0}`,
-    `[+] APIs discovered: ${st.api_count||0}`,
+    `[+] APIs discovered: ${st.api_count ?? (data.api_index||[]).length}`,
     `[+] IOCs discovered: ${st.ioc_count||0}`,
     `[+] Findings generated: ${st.finding_count||0}`
   ]);
@@ -1780,7 +1961,8 @@ function renderSummary(data){
   const es = data.executive_summary||{};
   statsEl.textContent = `fn=${st.function_count||0} ins=${st.instruction_count||0} findings=${st.finding_count||0} chains=${st.behavior_chain_count||0} bp=${st.breakpoint_candidate_count||0} ioc=${st.ioc_count||0}`;
   const s = data.sample||{};
-  sampleBox.innerHTML = `<b>${esc(s.filename||'sample')}</b><br><span class="mono">${esc(s.sha256||'sha256 not available')}</span><br><span class="muted">${esc(s.language||'')} ${esc(s.executable_format||'')}</span>`;
+  const skipped=Number(st.decompile_skipped_count||data.export_budget?.skipped_functions||0);
+  sampleBox.innerHTML = `<b>${esc(s.filename||'sample')}</b><br><span class="mono">${esc(s.sha256||'sha256 not available')}</span><br><span class="muted">${esc(s.language||'')} ${esc(s.executable_format||'')}</span><br><span class="${skipped?'warn':'muted'}">Export: ${esc(data.export_mode||'standard')}${skipped?` · ${skipped} oversized/complex function(s) kept without decompilation`:''}</span>`;
   dashboard.innerHTML = `
     <div class="kpi"><b class="${es.high_count?'danger':''}">${esc(st.finding_count||0)}</b><span class="muted small">Findings</span></div>
     <div class="kpi"><b class="${es.high_count?'danger':''}">${esc(es.high_count||0)}</b><span class="muted small">High</span></div>
@@ -1900,7 +2082,7 @@ function renderFindings(data){
       <div>${(g.behavior_hints||[]).map(x=>tag(x,'watch')).join('')}</div>
       <details><summary>Evidence detail</summary>${renderEvidenceBlock(f)}</details>
     </div>`;
-  }).join('')||'<p class="muted small">No findings. Check API tab and function summaries; import resolution may be incomplete.</p>';
+  }).join('')||'<div class="card"><b>No confirmed semantic finding</b><p class="muted small">Disassembly may still be usable. Open Analyst Plan for the Entry/Main/CALL structural route; packed or dynamically resolved code can hide API evidence.</p></div>';
 }
 
 // ── Listing ───────────────────────────────────────────────────────────────────
@@ -2065,7 +2247,22 @@ function clearFunctionFilter(){
 function renderRight(data){ renderGuide(data); renderChains(data); renderBreakpoints(data); renderFunctions(data); renderApis(data); renderIocs(data); }
 
 function renderGuide(data){
-  guideTab.innerHTML = (data.findings||[]).slice(0,15).map(f=>{
+  const findings=data.findings||[];
+  if(!findings.length){
+    const w=data.analyst_workflow||{};
+    const bps=data.breakpoint_candidates||[];
+    guideTab.innerHTML = `<div class="guide info">
+      <h3 class="guide-title">Structural analysis guide <span class="tag info">not a finding</span></h3>
+      <p>${esc(w.why||'No semantic behavior was confirmed from resolved static evidence.')}</p>
+      <div class="guide-row"><b>Start function</b> <span class="mono">${esc(w.top_function||'unresolved')}</span></div>
+      <div class="guide-row"><b>First breakpoint</b> <span class="mono warn">${esc(w.break_here_first||'unresolved')}</span></div>
+      <details open><summary>Ordered structural verification</summary>${(w.next_steps||[]).map((x,i)=>`<div class="step"><div class="num">${i+1}</div><div class="small">${esc(x)}</div></div>`).join('')||'<p class="muted small">Start at EntryPoint and enumerate direct CALL targets.</p>'}</details>
+      <details><summary>Fallback breakpoint anchors</summary>${bps.slice(0,8).map(bp=>`<div><span class="mono warn">${esc(bp.address||'')}</span> ${esc(bp.reason||'')} ${bp.address?`<button class="small" onclick="gotoAddress('${esc(bp.address)}')">go</button>`:''}</div>`).join('')}</details>
+      <p class="small muted">Structural navigation is intentionally separated from confirmed behavior findings.</p>
+    </div>`;
+    return;
+  }
+  guideTab.innerHTML = findings.slice(0,15).map(f=>{
     const g = f.analyst_guidance||{};
     const bp0 = g.primary_breakpoint||(f.addresses||[])[0]||f.function_entry||'';
     return `<div class="guide ${esc(f.severity)}">
@@ -2094,7 +2291,7 @@ function renderGuide(data){
 function renderChains(data){
   chainsTab.innerHTML = (data.behavior_chains||[]).slice(0,25).map(ch=>`
     <div class="card">
-      <h3>${esc(ch.behavior)} <span class="tag ${esc(ch.severity)}">${esc(ch.severity)}</span></h3>
+      <h3>${esc(ch.behavior)} <span class="tag ${esc(ch.severity)}">${esc(ch.severity)}</span>${ch.chain_kind==='structural_investigation'?' <span class="tag context">not confirmed behavior</span>':''}</h3>
       <p class="mono muted">${esc(ch.function)} / ${esc(ch.function_entry||'')} / conf:${esc(ch.confidence)}</p>
       <div class="banner" style="margin:6px 0">
         <b>Hypothesis:</b><br><span class="small">${esc(ch.chain_hypothesis||ch.chain_summary||'')}</span>
@@ -2131,7 +2328,7 @@ function renderBreakpoints(data){
     <div class="finding ${esc(bp.severity)}"
       onclick="openFunction('${esc(bp.function)}','${esc(bp.address)}')"
       oncontextmenu="event.preventDefault();showContextMenu('${esc(bp.function)}','${esc(bp.address)}',event.clientX,event.clientY)">
-      <b>${tag(bp.api,'api')}</b> <span class="mono warn">${esc(bp.address)}</span>
+      <b>${tag(bp.api||bp.breakpoint_kind||'breakpoint',bp.semantic_fallback?'context':'api')}</b> <span class="mono warn">${esc(bp.address)}</span>${bp.semantic_fallback?' <span class="tag context">structural anchor</span>':''}
       <button class="small" onclick="event.stopPropagation();gotoAddress('${esc(bp.address)}')">→</button><br>
       <span class="muted small">${esc(bp.function)} / ${esc(bp.reason)}</span>
       <p class="small"><b>Question:</b> ${esc(bp.analyst_question||bp.api_purpose||'')}</p>
@@ -2299,10 +2496,23 @@ async function exportAICorpus(mode='compact', button=null){
 function exportFridaScope(){
   if(!current){ alert('Load analysis first.'); return; }
   const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
+  const safeSample = {};
+  ['filename','sha256','size','executable_format','language','arch','compiler','image_base','min_address','max_address','entry_point','entry_function','subsystem','compile_timestamp_utc','dll_characteristics']
+    .forEach(key=>{ if(current.sample && current.sample[key]!==undefined) safeSample[key]=current.sample[key]; });
   const session = {
     schema_version: current.schema_version,
     engine: current.engine,
-    sample: current.sample,
+    sample: safeSample,
+    export_mode: current.export_mode,
+    pipeline: current.pipeline,
+    deep_analysis: current.deep_analysis,
+    export_warnings: current.export_warnings,
+    raw_stats: current.raw_stats,
+    pe_metadata: current.pe_metadata,
+    sections: current.sections,
+    analysis_itinerary: current.analysis_itinerary,
+    call_transitions: current.call_transitions,
+    function_summaries: current.function_summaries,
     analyst_workflow: current.analyst_workflow,
     executive_summary: current.executive_summary,
     findings: current.findings,
@@ -2423,7 +2633,10 @@ form.addEventListener('submit', async(e)=>{
       else if(st.progress < 100) phaseMsg = '✅ Finalizing results…';
       setProgress(st.progress||0, phaseMsg);
       if(st.status==='completed'){
-        done=true; setData(st.result);
+        done=true;
+        const resultRes = await fetch(st.result_url||(`/jobs/${job.job_id}/result`));
+        if(!resultRes.ok) throw new Error(await resultRes.text());
+        setData(await resultRes.json());
         setProgress(100,'✅ Analysis completed.');
         hideProgressSoon();
       } else if(st.status==='failed'){
@@ -2442,7 +2655,13 @@ form.addEventListener('submit', async(e)=>{
   }
 });
 
-cancelBtn.addEventListener('click',()=>{ cancelRequested=true; cancelBtn.disabled=true; });
+cancelBtn.addEventListener('click',async()=>{
+  cancelRequested=true; cancelBtn.disabled=true;
+  if(currentJobId){
+    try{ await fetch(`/jobs/${currentJobId}/cancel`,{method:'POST'}); }
+    catch(error){ console.warn('Backend cancellation failed',error); }
+  }
+});
 
 document.getElementById('loadJson').addEventListener('click',async()=>{
   const f = document.getElementById('jsonFile').files[0]; if(!f) return alert('Select a JSON file.');
@@ -2472,14 +2691,16 @@ function v5EntryFunctionName(){
 function setData(data){
   current=data;
   graphTransition=null;
+  loadAnalystReviewState(data);
   const p=(data.interprocedural_graph||{}).analyst_path||{};
   selectedFunction = p.entry_function || p.startup_function || p.main_candidate || v5FindFunctionByEntryAddress(p.entry_address || getEntryAddress()) || (data.analyst_workflow||{}).top_function || null;
   selectedAddress = p.entry_address || (fnDetails(selectedFunction)||{}).entry || null;
-  activeWorkspaceTab='graph';
+  cgState={...cgState,selected:selectedFunction,mode:'topology',scale:1,x:24,y:24};
+  activeWorkspaceTab='callgraph';
   viewMode.value='function';
   renderAll();
   switchToWorkspace();
-  showWorkspaceTab('graph');
+  showWorkspaceTab('callgraph');
   if(selectedAddress) setTimeout(()=>scrollToAddr(selectedAddress), 120);
 }
 function openFunctionFromGraph(id){ graphTransition=null; selectedFunction=id; selectedAddress=(fnDetails(id)||{}).entry||selectedAddress; showWorkspaceTab('graph'); renderWorkspaceTab(); }
@@ -2501,10 +2722,37 @@ function branchExplainHtml(ex){
   const f=ex.false_target?`<button onclick="event.stopPropagation();gotoAddress('${esc(ex.false_target)}')">fallthrough → ${esc(ex.false_target)}</button>`:'';
   return `<div class="branch-explain"><b>${esc(ex.category||'Decision point')}</b>${ex.api?` ${tag(ex.api,'api')}`:''}<div class="small mono">${esc(ex.condition?.test_instruction||'')} → ${esc((ex.jump_mnemonic||'').toUpperCase())}</div><div class="small">${meaning}</div><div class="small ok">${esc(ex.analyst_guidance||'')}</div><div class="branch-buttons">${t}${f}</div>${ex.debugger_note?`<div class="small warn">${esc(ex.debugger_note)}</div>`:''}</div>`;
 }
-function renderAnalystPathPanel(graph){
+function renderAnalystPathDashboardLegacy(graph){
   const path=graph.analyst_path||{};
-  const steps=(path.steps||[]).map((s,i)=>`<div class="path-step" onclick="selectedFunction='${esc(s.function)}';selectedAddress='${esc(s.entry||'')}';showWorkspaceTab('graph');renderWorkspaceTab();"><b>${i+1}. ${esc(s.role||'Step')}</b><br><span class="mono warn">${esc(s.function||'')}</span> <span class="muted">${esc(s.entry||'')}</span><p class="small">${esc(s.why||'')}</p>${(s.next||[]).slice(0,3).map(n=>`<div class="small">→ <span class="mono">${esc(n.target)}</span> — ${esc(n.role||'')}</div>`).join('')}</div>`).join('');
-  return `<div class="analyst-path-panel"><div class="card"><b>Entry Point → Main Analyst Path</b><p class="small muted">${esc(path.summary||'Graph opens at entry point, follows CRT startup bridge, then highlights the possible user main and suspicious/API paths.')}</p><div class="small mono">Entry: ${esc(path.entry_address||'unknown')} · Main candidate: ${esc(path.main_candidate||'unknown')}</div></div><div class="card"><b>Guided route</b>${steps||'<div class="small muted">No entry-main route detected.</div>'}</div></div>`;
+  const nodes=graph.nodes||[], nodeById=Object.fromEntries(nodes.map(node=>[node.id,node]));
+  const reviewable=path.reviewable_node_ids||((path.node_ids||[]).filter(id=>nodeById[id]?.kind==='function'));
+  const reviewed=reviewable.filter(id=>analystReviewState.reviewed.has(id));
+  const progress=reviewable.length?Math.round(reviewed.length*100/reviewable.length):0;
+  const selected=nodeById[cgState.selected]||nodeById[path.entry_function]||nodes.find(node=>node.kind==='function')||null;
+  const mainStatus=path.main_candidate_status||(path.main_candidate?'proposed':'unresolved');
+  const steps=(path.steps||[]).map((step,i)=>{
+    const done=analystReviewState.reviewed.has(step.function);
+    return `<div class="analyst-queue-item ${cgState.selected===step.function?'selected':''} ${done?'reviewed':''}" onclick="selectAnalystPathNode('${esc(step.function)}')"><div><b>${i+1}. ${esc(step.role||'Route step')}</b><div class="mono small">${esc(step.function||'')} ${esc(step.entry||'')}</div><div class="small muted">${esc(step.why||'')}</div></div><span class="${done?'review-badge':'muted'}">${done?'✓':'○'}</span></div>`;
+  }).join('');
+  const phases=(path.methodology||[
+    {order:1,title:'Entry Point → Main',objective:'Locate the first user-code control hub.'},
+    {order:2,title:'Environment checks',objective:'Review gates that can stop or redirect execution.'},
+    {order:3,title:'Core behavior',objective:'Follow suspicious callees and intended actions.'},
+    {order:4,title:'Supporting context',objective:'Close helper and unresolved branches.'},
+  ]).map(phase=>`<div class="analyst-phase"><div><span class="phase-order">${esc(phase.order||'')}</span><b>${esc(phase.title||'')}</b></div><div class="small muted">${esc(phase.objective||'')}</div><div class="small mono">${Number(phase.function_count||0)} mapped function(s)${phase.unresolved_call_count?` · ${phase.unresolved_call_count} unresolved CALL(s)`:''}</div></div>`).join('');
+  const queue=(path.priority_queue||[]).slice(0,12).map(item=>{
+    const done=analystReviewState.reviewed.has(item.function);
+    return `<div class="analyst-queue-item ${cgState.selected===item.function?'selected':''} ${done?'reviewed':''}" onclick="selectAnalystPathNode('${esc(item.function)}')"><div><b>${esc(item.role||item.function)}</b> ${tag(item.priority||'context',item.priority==='critical'?'high':item.priority==='high'?'medium':'action')}<div class="mono small">${esc(item.function)} ${esc(item.entry||'')}</div><div class="small muted">${esc(item.objective||item.why||'Inspect this reachable function.')}</div></div><span class="${done?'review-badge':'muted'}">${done?'✓':'○'}</span></div>`;
+  }).join('');
+  let detail='<div class="small muted">Select a function node or a route item to inspect its static purpose and evidence.</div>';
+  if(selected){
+    const evidence=(selected.evidence_summary||selected.reasons||[]).slice(0,5).map(x=>`<li>${esc(x)}</li>`).join('');
+    const questions=(selected.analysis_questions||[selected.recommendation]).filter(Boolean).slice(0,4).map(x=>`<li>${esc(x)}</li>`).join('');
+    const next=(selected.next||[]).slice(0,6).map(item=>`<div class="small">→ <span class="mono">${esc(item.target)}</span> — ${esc(item.role||item.kind||'reachable target')}${(item.call_sites||[])[0]?` at <span class="mono">${esc(item.call_sites[0])}</span>`:''}</div>`).join('');
+    const isFunction=selected.kind==='function', done=analystReviewState.reviewed.has(selected.id);
+    detail=`<div class="analyst-detail-grid"><div><b class="mono">${esc(selected.id)}</b><div>${tag(selected.role||'Context','action')} ${tag(selected.priority||'context',selected.priority==='critical'?'high':selected.priority==='high'?'medium':'action')}</div><div class="small mono">${esc(selected.entry||'external API')} · confidence ${esc(selected.confidence||0)}%</div><p class="small">${esc(selected.why_start_here||(selected.reasons||[])[0]||'Reachable from the static call graph.')}</p>${next}</div><div><b>Static objective</b><p class="small">${esc(selected.recommendation||'Inspect callers, inputs, outputs, and downstream use.')}</p>${evidence?`<b>Evidence</b><ul class="small">${evidence}</ul>`:''}${questions?`<b>Questions to close</b><ul class="small">${questions}</ul>`:''}</div></div>${isFunction?`<div class="analyst-detail-actions"><button onclick="openAnalystFunctionGraph('${esc(selected.id)}')">Open Function Graph</button><button onclick="openAnalystPseudocode('${esc(selected.id)}')">Open Pseudocode</button><button onclick="toggleAnalystReviewed('${esc(selected.id)}',event)">${done?'Mark pending':'Mark reviewed'}</button></div>`:''}`;
+  }
+  return `<div class="analyst-path-dashboard"><div class="card analyst-path-mission"><b>Analyst Path — static methodology map</b><p class="small">${esc(path.purpose||'Start at Entry Point, identify Main, review environment gates, then expand core behavior calls.')}</p><p class="small muted">${esc(path.summary||'The map is precomputed from static CALL/JMP/API evidence. Selecting or opening a function never adds or removes graph nodes.')}</p><div class="analyst-path-status"><span class="mono">Entry ${esc(path.entry_address||'unknown')}</span>${tag(`Main ${mainStatus}`,mainStatus==='proposed'?'medium':'high')}<span class="mono">${esc(path.main_candidate||'not resolved')}</span></div></div><div class="card"><b>Review progress</b><div class="analyst-progress-track"><div class="analyst-progress-fill" style="width:${progress}%"></div></div><div class="small mono">${reviewed.length} reviewed / ${reviewable.length} mapped functions · ${progress}%</div><div class="small muted">Opening a node does not mark it reviewed. Review state changes only with the explicit button.</div><b class="small">Entry → Main route</b><div class="analyst-queue">${steps||'<div class="small muted">No route was resolved.</div>'}</div></div><div class="analyst-phase-strip">${phases}</div><div class="card"><b>Priority function queue</b><div class="small muted">Ranked once from static evidence; navigation does not mutate this list.</div><div class="analyst-queue">${queue||'<div class="small muted">No additional suspicious function is reachable in the current static path.</div>'}</div></div><div class="card"><b>Coverage gaps</b><div class="small mono">${(path.unresolved_calls||[]).length} unresolved CALL/JMP target(s)</div>${(path.unresolved_calls||[]).slice(0,5).map(call=>`<div class="small"><span class="mono warn">${esc(call.address||'')}</span> ${esc(call.function||'unknown')} → ${esc(call.target||'unknown')}</div>`).join('')||'<div class="small muted">No unresolved target recorded.</div>'}</div><div class="card analyst-detail"><b>Selected node</b>${detail}</div></div>`;
 }
 function renderGraphView(el){
   const fn=selectedFnName();
@@ -2529,6 +2777,75 @@ function renderGraphView(el){
   el.innerHTML=`<div class="graph-toolbar"><div><h3>Function Flow: ${esc(fn)}</h3><span class="muted small mono">Scoped to one selected function · ${nodes.length} blocks, ${edges.length} edges · ${cf.branch_explanation_count||0} explained branch(es)</span></div><div class="graph-controls"><button onclick="selectedFunction=v5EntryFunctionName();showWorkspaceTab('graph');renderWorkspaceTab();">Entry</button><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">＋</button><button onclick="graphZoom(0.87)">－</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'Click CALL/JMP targets to open the callee function flow. Branch nodes explain compared values, taken path and fallthrough path.')}</div><div class="graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${['true','false','fallthrough','jump','loop'].map(k=>`<marker id="arrow-${k}" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="currentColor"/></marker>`).join('')}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
   bindGraphPanZoom();
 }
+function itineraryNodeIsNoise(node){
+  if(!node)return true;
+  if(['compiler_runtime','import_thunk','system_api'].includes(node.code_class))return true;
+  const name=String(node.id||'').toLowerCase();
+  if(['security_check_cookie','report_gsfailure','chkstk','mtinit','wsetargv','wsetenvp','amsg_exit','msgbanner'].some(token=>name.includes(token)))return true;
+  const apis=new Set(node.direct_api_names||[]);
+  const crash=['RtlCaptureContext','RtlLookupFunctionEntry','RtlVirtualUnwind','UnhandledExceptionFilter','TerminateProcess'].filter(api=>apis.has(api));
+  return apis.has('TerminateProcess')&&crash.length>=4&&Number(node.caller_count||0)>=3;
+}
+function itineraryDescriptor(node,graph){
+  const funcs=current?.functions||[];
+  const fn=funcs.find(item=>item.name===node.id)||{};
+  const apis=new Set([...(node.direct_api_names||[]),...(fn.imports||[]),...(fn.callees||[])]);
+  (fn.callees||[]).forEach(callee=>{const child=funcs.find(item=>item.name===callee);(child?.imports||child?.callees||[]).forEach(api=>apis.add(String(api).split('!').pop()));});
+  const strings=(fn.strings||[]).map(String), text=strings.join(' ').toLowerCase();
+  const has=(...names)=>names.some(name=>apis.has(name));
+  if(has('RegSetValueExA','RegSetValueExW','NtSetValueKey')&&(text.includes('currentversion\\run')||text.includes('runonce')))return {phase:'setup',title:'Install persistence',purpose:'Copy the sample and register it in an autorun registry location.'};
+  if(has('FindResourceA','FindResourceW','LoadResource','LockResource')&&has('WriteFile','CreateFileA','CreateFileW'))return {phase:'configuration',title:'Extract embedded resource',purpose:'Read the embedded PE resource and write the configuration artifact.'};
+  if(['uri','exec','file','conf','exit','sleep','encode'].filter(token=>text.includes(token)).length>=3||((has('sscanf','FID_conflict:sscanf'))&&text.includes('sleep')))return {phase:'configuration',title:'Parse configuration',purpose:'Decode C2, command, file, exit, sleep, and encoding fields.'};
+  if(has('InternetOpenA','InternetConnectA','HttpOpenRequestA','HttpSendRequestA','WinHttpConnect')||(has('GetComputerNameA','GetComputerNameW')&&[...apis].some(api=>api.toLowerCase().includes('querysysteminformation'))))return {phase:'command_loop',title:'Prepare beacon and connect to C2',purpose:'Collect host context, encode the beacon, and open the outbound HTTP request.'};
+  if(has('InternetReadFile','WinHttpReadData','recv','WSARecv'))return {phase:'command_loop',title:'Receive C2 response',purpose:'Read the server response into a buffer for command processing.'};
+  if(has('CreateProcessA','CreateProcessW','ShellExecuteA','ShellExecuteW','WinExec'))return {phase:'command_loop',title:'Dispatch received command',purpose:'Interpret the command and execute the process, exit, file, or configuration action.'};
+  if(has('RegDeleteValueA','RegDeleteValueW')||((has('DeleteFileA','MoveFileExA'))&&text.includes('brbconfig')))return {phase:'cleanup',title:'Remove persistence and artifacts',purpose:'Delete configuration/artifacts and remove the autorun value.'};
+  return {phase:'support',title:node.role||'Inspect helper',purpose:node.why_start_here||(node.reasons||[])[0]||'Inspect this reachable user-code helper.'};
+}
+function deriveAnalysisItinerary(graph){
+  const path=graph.analyst_path||{}, nodes=graph.nodes||[], edges=graph.edges||[];
+  const nodeById=Object.fromEntries(nodes.map(node=>[node.id,node]));
+  const entryFunction=path.entry_function||path.roots?.[0];
+  if(!entryFunction||!nodeById[entryFunction])return null;
+  const candidates=edges.filter(edge=>edge.from===entryFunction&&nodeById[edge.to]?.kind==='function'&&!itineraryNodeIsNoise(nodeById[edge.to])).map(edge=>({edge,node:nodeById[edge.to],score:Number(nodeById[edge.to].callee_count||0)*8+Number(nodeById[edge.to].score||0)})).sort((a,b)=>b.score-a.score);
+  const main=candidates[0];
+  if(!main)return null;
+  const steps=[
+    {order:0,function:entryFunction,entry:nodeById[entryFunction].entry,kind:'entry',phase:'startup',title:'Entry Point / CRT bootstrap',purpose:'Initialize the runtime and locate the transition into user-controlled behavior.',confidence:100,evidence:[`PE entry ${path.entry_address||nodeById[entryFunction].entry||''}`],analyst_action:'Skip routine CRT helpers and follow the proposed Main transition.'},
+    {order:1,function:main.node.id,entry:main.node.entry,kind:'main',phase:'orchestration',title:'Main / behavior orchestrator',purpose:'Coordinate setup, configuration, C2 activity, command processing, waiting, and cleanup.',call_site:(main.edge.addresses||[])[0],confidence:70,evidence:['Highest-ranked direct Entry child after runtime filtering.'],analyst_action:'Use this function as the primary navigation hub.'},
+  ];
+  const childEdges=edges.filter(edge=>edge.from===main.node.id&&nodeById[edge.to]?.kind==='function'&&!itineraryNodeIsNoise(nodeById[edge.to])).sort((a,b)=>parseInt((a.addresses||[])[0]||'0',16)-parseInt((b.addresses||[])[0]||'0',16));
+  const seen=new Set();
+  childEdges.forEach(edge=>{if(seen.has(edge.to))return;seen.add(edge.to);const node=nodeById[edge.to],desc=itineraryDescriptor(node,graph);steps.push({order:steps.length,function:node.id,entry:node.entry,caller:main.node.id,call_site:(edge.addresses||[])[0],kind:'function',...desc,confidence:Number(node.confidence||55),evidence:[...(node.direct_api_names||[]).slice(0,8),...((current?.functions||[]).find(fn=>fn.name===node.id)?.strings||[]).slice(0,5)],analyst_action:node.recommendation||'Inspect arguments, return value, side effects, and the branch after return.',side_effects:[]});});
+  const routeEdges=[];for(let i=1;i<steps.length;i++)routeEdges.push({from:steps[i-1].function,to:steps[i].function,kind:steps[i].phase==='cleanup'?'exit':i===1?'call':'sequence',label:steps[i].phase==='cleanup'?'exit or failure':i===1?'enter Main':i===2?'first significant CALL':'next CALL',call_site:steps[i].call_site});
+  const loop=steps.filter(step=>step.phase==='command_loop');if(loop.length>=2)routeEdges.push({from:loop.at(-1).function,to:loop[0].function,kind:'repeat',label:'wait / repeat'});
+  const counts={};steps.forEach(step=>counts[step.phase]=(counts[step.phase]||0)+1);
+  return {schema:'analysis_itinerary.ui_compat.v1',status:steps.length>2?'ready':'partial',entry:{address:path.entry_address,function:entryFunction},main_candidate:{function:main.node.id,entry:main.node.entry,confidence:70,call_site:(main.edge.addresses||[])[0],evidence:['Derived in the UI from an older analysis result. Re-run analysis to export full itinerary evidence.']},steps,edges:routeEdges,function_ids:steps.map(step=>step.function),reviewable_function_ids:steps.filter(step=>step.kind!=='entry').map(step=>step.function),stage_summary:Object.entries(counts).map(([id,function_count])=>({id,title:id.replaceAll('_',' '),function_count})),filtered_helpers:[],summary:'Compatibility route derived from the older static graph. Re-run analysis for backend-generated conditions and helper filtering.'};
+}
+function analysisItineraryForGraph(graph){return graph.analysis_itinerary||current?.analysis_itinerary||deriveAnalysisItinerary(graph);}
+function renderAnalystPathPanel(graph){
+  const itinerary=analysisItineraryForGraph(graph);
+  if(!itinerary||(itinerary.steps||[]).length<2)return renderAnalystPathDashboardLegacy(graph);
+  const nodes=graph.nodes||[],nodeById=Object.fromEntries(nodes.map(node=>[node.id,node]));
+  const reviewable=itinerary.reviewable_function_ids||[];
+  const reviewed=reviewable.filter(id=>analystReviewState.reviewed.has(id));
+  const progress=reviewable.length?Math.round(reviewed.length*100/reviewable.length):0;
+  const selectedStep=(itinerary.steps||[]).find(step=>step.function===cgState.selected)||(itinerary.steps||[])[0];
+  const selectedNode=nodeById[selectedStep?.function]||{};
+  const route=(itinerary.steps||[]).map(step=>{
+    const done=analystReviewState.reviewed.has(step.function),selected=selectedStep?.function===step.function;
+    return `<div class="itinerary-step ${selected?'selected':''} ${done?'reviewed':''}" onclick="selectAnalystPathNode('${esc(step.function)}')"><span class="itinerary-order">${esc(step.order)}</span><div><div class="itinerary-step-title"><b>${esc(step.title||'Route step')}</b>${tag((step.phase||'support').replaceAll('_',' '),'action')}</div><div class="mono small">${esc(step.function)} · ${esc(step.entry||'')}</div>${step.call_site?`<div class="mono itinerary-callsite">CALL ${esc(step.call_site)}${step.caller?` from ${esc(step.caller)}`:''}</div>`:''}<div class="itinerary-purpose">${esc(step.purpose||'')}</div>${step.condition?`<div class="itinerary-condition">Branch: ${esc(step.condition)}</div>`:''}</div><span class="${done?'review-badge':'muted'}">${done?'✓':'○'}</span></div>`;
+  }).join('');
+  const stages=(itinerary.stage_summary||[]).map(stage=>`<span class="itinerary-stage"><b>${esc(stage.title||stage.id)}</b> · ${Number(stage.function_count||0)}</span>`).join('');
+  const evidence=(selectedStep?.evidence||[]).slice(0,10).map(item=>`<li>${esc(item)}</li>`).join('');
+  const effects=(selectedStep?.side_effects||[]).map(item=>`<li>${esc(item)}</li>`).join('');
+  const done=analystReviewState.reviewed.has(selectedStep?.function);
+  const detail=`<div><div class="itinerary-step-title"><b>${esc(selectedStep?.title||'Selected step')}</b>${tag(`${selectedStep?.confidence||0}% confidence`,Number(selectedStep?.confidence||0)>=70?'medium':'action')}</div><div class="mono small">${esc(selectedStep?.function||'')} ${esc(selectedStep?.entry||'')}</div>${selectedStep?.call_site?`<button class="mono" onclick="gotoAddress('${esc(selectedStep.call_site)}')">Go to CALL ${esc(selectedStep.call_site)}</button>`:''}<p class="small">${esc(selectedStep?.purpose||'')}</p><b>Analyst action</b><p class="small ok">${esc(selectedStep?.analyst_action||selectedNode.recommendation||'Inspect inputs, outputs, branches, and side effects.')}</p>${effects?`<b>Expected side effects</b><ul class="small itinerary-evidence">${effects}</ul>`:''}${evidence?`<b>Static evidence</b><ul class="small itinerary-evidence">${evidence}</ul>`:''}<div class="analyst-detail-actions"><button onclick="openAnalystFunctionGraph('${esc(selectedStep?.function)}')">Open Function Graph</button><button onclick="openAnalystPseudocode('${esc(selectedStep?.function)}')">Open Pseudocode</button><button onclick="toggleAnalystReviewed('${esc(selectedStep?.function)}',event)">${done?'Mark pending':'Mark reviewed'}</button></div></div>`;
+  const main=itinerary.main_candidate||{};
+  const filtered=(itinerary.filtered_helpers||[]).slice(0,8).map(item=>`<div class="small"><span class="mono">${esc(item.function)}</span> — ${esc(item.reason||'support helper')}</div>`).join('');
+  return `<div class="itinerary-dashboard"><div class="card itinerary-mission"><b>Ordered Static Analysis Itinerary</b><p class="small">${esc(itinerary.summary||'Follow the numbered route from Entry into Main and through significant user-code calls.')}</p><div class="analyst-path-status"><span class="mono">Entry ${esc(itinerary.entry?.address||'unknown')}</span>${tag(`Main ${itinerary.status==='ready'?'proposed':'unresolved'}`,itinerary.status==='ready'?'medium':'high')}<span class="mono">${esc(main.function||'not resolved')} ${esc(main.entry||'')}</span><span class="small">${Number(main.confidence||0)}% confidence</span></div><div class="small muted">This is a static execution guide, not a captured runtime trace. Opening a function never changes the route.</div></div><div class="itinerary-stage-strip">${stages}</div><div class="card"><b>Analysis route</b><div class="analyst-progress-track"><div class="analyst-progress-fill" style="width:${progress}%"></div></div><div class="small mono">${reviewed.length} reviewed / ${reviewable.length} functions · ${progress}%</div><div class="itinerary-route">${route}</div></div><div class="card itinerary-detail"><b>What to inspect at this step</b>${detail}<hr><b class="small">Filtered support helpers</b><div class="itinerary-filtered">${filtered||'<div class="small muted">No compiler/runtime helper was suppressed.</div>'}</div><div class="small muted">${(graph.analyst_path?.unresolved_calls||[]).length} unresolved CALL/JMP target(s) remain outside this primary route.</div></div></div>`;
+}
+
 function callTransitionForInstruction(ins){
   if(ins?.call_transition) return ins.call_transition;
   const mnemonic=String(ins?.mnemonic||'').toLowerCase();
@@ -2620,7 +2937,26 @@ function layoutIdaGraph(nodes,edges){
   levelKeys.forEach((l,li)=>{const row=levels[l],rowW=rowWidths[li],rowH=Math.max(...row.map(n=>metrics[n.id].h));let x=padX+(contentW-rowW)/2;row.forEach(n=>{const m=metrics[n.id];pos[n.id]={x,y:y+(rowH-m.h)/2,w:m.w,h:m.h,level:l};x+=m.w+gapX;});y+=rowH+gapY;});
   return {pos,width:contentW+padX*2+180,height:y+padY,contentRight:padX+contentW};
 }
-function idaEdgeKind(edge,a,b){return b.level<=a.level?'loop':edgeKind(edge);}
+function idaEdgeRole(edge,edges){
+  const declared=String(edge?.branch_role||edge?.edge_role||'').toLowerCase().replaceAll('-','_');
+  if(declared.includes('not_taken')||declared==='false') return 'not-taken';
+  if(declared==='taken'||declared==='true') return 'taken';
+  if(declared==='normal'||declared==='flow') return 'normal';
+  const raw=String(edge?.type||edge?.flow_type||edge?.kind||'').toLowerCase();
+  if(raw.includes('false')||raw.includes('not_taken')||raw.includes('not-taken')) return 'not-taken';
+  if(raw.includes('true')||(raw.includes('conditional')&&!raw.includes('unconditional'))) return 'taken';
+  if(raw.includes('fall')){
+    const siblings=(edges||[]).filter(candidate=>candidate.from===edge.from && candidate!==edge);
+    const hasConditionalSibling=siblings.some(candidate=>{
+      const role=String(candidate?.branch_role||candidate?.edge_role||'').toLowerCase().replaceAll('-','_');
+      const type=String(candidate?.type||candidate?.flow_type||candidate?.kind||'').toLowerCase();
+      return role==='taken'||role==='true'||type.includes('true')||(type.includes('conditional')&&!type.includes('unconditional'));
+    });
+    return hasConditionalSibling?'not-taken':'normal';
+  }
+  return 'normal';
+}
+function idaEdgeRouteKind(a,b){return b.level<=a.level?'loop':'forward';}
 function idaGraphPath(a,b,kind,index,contentRight){
   if(kind==='loop'){
     const outer=contentRight+42+(index%9)*16, y1=a.y+a.h/2, x2=b.x+b.w/2, y2=b.y;
@@ -2629,6 +2965,20 @@ function idaGraphPath(a,b,kind,index,contentRight){
   const x1=a.x+a.w/2,y1=a.y+a.h,x2=b.x+b.w/2,y2=b.y;
   let mid=y1+Math.max(22,(y2-y1)/2)+((index%3)-1)*6; mid=Math.min(y2-16,Math.max(y1+16,mid));
   return {d:`M${x1},${y1} V${mid} H${x2} V${y2}`,lx:(x1+x2)/2,ly:mid-4};
+}
+function bindIdaGraphHover(){
+  const stage=document.getElementById('graphStage'); if(!stage)return;
+  const graphEdges=[...stage.querySelectorAll('.ida-edge[data-from][data-to]')];
+  const graphNodes=[...stage.querySelectorAll('.ida-node[data-node-id]')];
+  graphNodes.forEach(node=>{
+    const id=node.dataset.nodeId;
+    node.addEventListener('mouseenter',()=>graphEdges.forEach(edge=>edge.classList.toggle('adjacent-highlight',edge.dataset.from===id||edge.dataset.to===id)));
+    node.addEventListener('mouseleave',()=>graphEdges.forEach(edge=>edge.classList.remove('adjacent-highlight')));
+  });
+  graphEdges.forEach(edge=>{
+    edge.addEventListener('mouseenter',()=>graphNodes.forEach(node=>node.classList.toggle('edge-endpoint-highlight',node.dataset.nodeId===edge.dataset.from||node.dataset.nodeId===edge.dataset.to)));
+    edge.addEventListener('mouseleave',()=>graphNodes.forEach(node=>node.classList.remove('edge-endpoint-highlight')));
+  });
 }
 function renderGraphView(el){
   const fn=selectedFnName(); const g=getFunctionGraph(fn);
@@ -2639,14 +2989,15 @@ function renderGraphView(el){
   if(q){const hits=new Set(nodes.filter(n=>JSON.stringify(n).toLowerCase().includes(q)).map(n=>n.id));edges.forEach(e=>{if(hits.has(e.from))hits.add(e.to);if(hits.has(e.to))hits.add(e.from);});if(hits.size)nodes=nodes.filter(n=>hits.has(n.id));}
   const ids=new Set(nodes.map(n=>n.id));edges=edges.filter(e=>ids.has(e.from)&&ids.has(e.to));
   const layout=layoutIdaGraph(nodes,edges);const {pos,width,height,contentRight}=layout;
-  const paths=edges.map((e,i)=>{const a=pos[e.from],b=pos[e.to];if(!a||!b)return'';const kind=idaEdgeKind(e,a,b);const route=idaGraphPath(a,b,kind,i,contentRight);const label=kind==='true'?'T':kind==='false'?'F':kind==='loop'?'loop':'';return `<path class="cfg-edge ida-edge ${kind}" d="${route.d}" marker-end="url(#ida-arrow-${kind})"/>${label?`<text x="${route.lx}" y="${route.ly}" class="cfg-edge-label ida-edge-label ${kind}">${label}</text>`:''}`;}).join('');
+  const paths=edges.map((e,i)=>{const a=pos[e.from],b=pos[e.to];if(!a||!b)return'';const role=idaEdgeRole(e,edges);const routeKind=idaEdgeRouteKind(a,b);const route=idaGraphPath(a,b,routeKind,i,contentRight);const label=role==='taken'?'T':role==='not-taken'?'F':'';const back=routeKind==='loop'?' back-edge':'';const debugNext=(e.debug_current||e.will_follow||e.current_edge)?' debug-next':'';return `<path class="cfg-edge ida-edge ${role}${back}${debugNext}" data-edge-index="${i}" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="${route.d}" marker-end="url(#ida-arrow-${role})"/>${label?`<text x="${route.lx}" y="${route.ly}" class="cfg-edge-label ida-edge-label ${role}">${label}</text>`:''}`;}).join('');
   const htmlNodes=nodes.map((n,i)=>{const p=pos[n.id],all=n.instructions||[],shown=all.slice(0,18);const flags=nodeFlags(n,i,edges),selected=graphState.selected===n.id?'selected':'',ex=n.branch_explanation;const note=ex?`<div class="ida-node-note"><b>${esc(ex.category||'Decision point')}:</b> ${esc((ex.meaning||[])[0]||ex.analyst_guidance||'Inspect both outgoing paths.')}</div>`:'';return `<div class="cfg-node ida-node ${flags} ${selected}" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${p.w}px;height:${p.h}px" onclick="selectGraphBlock('${esc(n.id)}','${esc(n.start||'')}')"><div class="ida-node-header"><span class="mono">${esc(n.start||n.id)}${n.end&&n.end!==n.start?` - ${esc(n.end)}`:''}</span><span>${i===0?'<span class="tag action">entry</span>':''}${sectionBadge(n.section||all[0]?.section)} ${codeBadge(n.code_class||all[0]?.code_class||'user_code')}</span></div><div class="ida-node-body">${shown.length?shown.map(idaInstructionRow).join(''):'<span class="muted">No instructions exported</span>'}</div>${shown.length<all.length?`<div class="ida-trimmed">${all.length-shown.length} more instruction(s); open Disassembly for the full block.</div>`:''}${note}</div>`;}).join('');
   const miniScale=Math.min(.18,150/Math.max(width,1),100/Math.max(height,1));const mini=nodes.map(n=>{const p=pos[n.id];return `<div class="graph-mininode" style="left:${p.x*miniScale}px;top:${p.y*miniScale}px;width:${Math.max(6,p.w*miniScale)}px;height:${Math.max(4,p.h*miniScale)}px"></div>`;}).join('');
   const cf=g.control_flow_summary||{},details=fnDetails(fn)||{},transition=renderCallTransitionCard(fn);
-  const markers={true:'#20a34a',false:'#ef3e3e',fallthrough:'#315cff',jump:'#315cff',loop:'#ff3030'};
+  const markers={taken:'#20a34a','not-taken':'#ef3e3e',normal:'#315cff'};
   const defs=Object.entries(markers).map(([k,color])=>`<marker id="ida-arrow-${k}" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,8 L8,4 z" fill="${color}"/></marker>`).join('');
-  el.innerHTML=`${renderFunctionBreadcrumb(fn)}${transition}<div class="graph-toolbar"><div><h3>Function Graph <span class="subtitle">IDA-style control-flow view</span></h3><span class="muted small mono">${esc(fn)} ${esc(details.entry||g.entry||'')} | ${nodes.length} blocks, ${edges.length} edges, ${cf.branch_explanation_count||0} explained branches</span></div><div class="graph-controls"><div class="graph-legend"><span class="leg-true">true</span><span class="leg-false">false</span><span class="leg-flow">flow</span><span class="leg-loop">loop</span></div><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">+</button><button onclick="graphZoom(.87)">-</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'Green=true, red=false/back-edge, blue=normal flow. Follow an internal CALL to preserve its purpose, evidence, arguments-to-check, and return site.')}</div><div class="graph-shell ida-graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${defs}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
+  el.innerHTML=`${renderFunctionBreadcrumb(fn)}${transition}<div class="graph-toolbar"><div><h3>Function Graph <span class="subtitle">IDA-style control-flow view</span></h3><span class="muted small mono">${esc(fn)} ${esc(details.entry||g.entry||'')} | ${nodes.length} blocks, ${edges.length} edges, ${cf.branch_explanation_count||0} explained branches</span></div><div class="graph-controls"><div class="graph-legend"><span class="leg-taken">taken</span><span class="leg-not-taken">not taken</span><span class="leg-normal">normal</span></div><input id="graphSearch" class="graph-search" placeholder="Search block/address/API" value="${esc(q)}" oninput="renderWorkspaceTab()"><button onclick="graphZoom(1.15)">+</button><button onclick="graphZoom(.87)">-</button><button onclick="graphFit()">Fit</button><button onclick="graphReset()">Reset</button></div></div><div class="banner small">${esc(cf.analyst_guidance||'IDA edge colors: green=conditional jump taken, red=conditional jump not taken, blue=normal control flow. Hover a node to highlight adjacent edges; hover an edge to highlight its endpoints.')}</div><div class="graph-shell ida-graph-shell"><div id="graphViewport" class="graph-viewport"><div id="graphStage" class="graph-stage" style="width:${width}px;height:${height}px;transform:translate(${graphState.x}px,${graphState.y}px) scale(${graphState.scale})"><svg class="cfg-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${defs}</defs>${paths}</svg>${htmlNodes}</div></div><div class="graph-minimap"><div class="graph-minimap-inner" style="width:${width*miniScale}px;height:${height*miniScale}px">${mini}</div></div></div>`;
   bindGraphPanZoom();
+  bindIdaGraphHover();
 }
 function selectCallGraphNode(id){ cgState.selected=(cgState.selected===id)?null:id; if(id && (current.interprocedural_graph?.nodes||[]).find(n=>n.id===id&&n.kind==='function')){ selectedFunction=id; } renderWorkspaceTab(); }
 

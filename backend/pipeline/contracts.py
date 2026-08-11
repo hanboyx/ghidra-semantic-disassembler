@@ -3,7 +3,7 @@ from __future__ import annotations
 
 SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v9"
 RAW_GHIDRA_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"
-STATIC_PIPELINE_VERSION = "static-pcode-v1"
+STATIC_PIPELINE_VERSION = "static-pcode-v2"
 
 
 def empty_evidence_graph() -> dict:
@@ -18,6 +18,9 @@ def empty_pcode_analysis() -> dict:
     return {
         "functions": [],
         "api_calls": [],
+        "internal_calls": [],
+        "interprocedural_parameter_bindings": [],
+        "internal_return_uses": [],
         "shared_value_evidence": [],
         "stats": {
             "function_count": 0,
@@ -26,6 +29,13 @@ def empty_pcode_analysis() -> dict:
             "high_op_count": 0,
             "api_call_count": 0,
             "traced_argument_count": 0,
+            "internal_call_count": 0,
+            "parameter_binding_count": 0,
+            "internal_return_use_count": 0,
+            "origin_count": 0,
+            "origin_kind_counts": {},
+            "constant_origin_percent": 0.0,
+            "constant_origin_interpretation": "unavailable",
         },
         "limitations": [
             "No High P-code was available. Re-run analysis with the v3 Ghidra exporter.",

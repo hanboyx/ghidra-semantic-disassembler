@@ -1,6 +1,8 @@
 # FridaScope Integration
 
-Bu servis FridaScope'a ayrı microservice olarak bağlanmalıdır.
+Bu bağımsız statik analiz servisi FridaScope'a isteğe bağlı bir microservice
+olarak bağlanabilir. FridaScope zorunlu değildir; iki ürünün kapsamı ve veri
+yaşam döngüsü ayrıdır.
 
 ## Endpoint
 

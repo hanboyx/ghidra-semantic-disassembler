@@ -37,13 +37,22 @@ bump.
 - Findings carry a `confidence_reason`. Low-severity findings may rest on the
   mere presence of an API; they should not be reported as confirmed malicious
   behaviour without dynamic evidence.
+- API call evidence is control-flow aware. Resolved targets on MOV/LEA/data
+  references and Ghidra string/data labels are excluded from `api_index`.
+  Decompiler-text mentions remain in `api_mentions` and cannot satisfy a
+  behavior rule without a resolved function-call summary or instruction call.
+- Findings composed across functions use `evidence_scope:
+  bounded_interprocedural_topology` or
+  `bounded_interprocedural_parameter` and preserve every source
+  function/address. Topology-only compositions are lower confidence;
+  parameter-scoped findings additionally require explicit bounded value links.
 - This service names no other tool's files. Behaviour routing is expressed as
   the tool-neutral categories documented alongside `BEHAVIOR_HINTS` in
   `backend/api_knowledge_base.py`; a consumer maps those to whatever it runs.
 
 ## Raw Ghidra export v3
 
-`ghidra.raw_semantic_export.v3` adds two complementary P-code views:
+`ghidra.raw_semantic_export.v3` supports two optional P-code views:
 
 - Each instruction may carry `raw_pcode`, preserving the operations emitted
   directly for that machine instruction.
@@ -52,15 +61,25 @@ bump.
   varnodes expose stable IDs, address-space information, size, storage kind,
   and High Variable names and types when Ghidra can recover them.
 
-The exporter caps High P-code at 25,000 operations per function. Consumers must
-check `high_pcode_complete`; a false value means that a function was truncated
-or could not be fully decompiled.
+The standard live-analysis exporter keeps Raw P-code arrays empty. It recovers
+High P-code only for a bounded, evidence-derived candidate set and normalizes
+those temporary operations into compact origin/API facts. Exhaustively calling
+`Instruction.getPcode()` and deserializing every function's `HighFunction`
+caused a major performance and heap regression. The main semantic JSON omits
+raw High P-code arrays and exposes per-function `deep_analysis` status plus the
+top-level coverage summary instead. Existing v3 JSON containing P-code remains
+supported; consumers must check capability flags and coverage before using it.
 
 ## v9 static-analysis fields
 
 - `pipeline` records the ordered stages, their status and metrics, and explicit
-  capability flags. Its mode is `static_only`; `dynamic_evidence` and
-  `interprocedural_data_flow` are currently false.
+  capability flags. Its mode is always `static_only`; `dynamic_evidence` is
+  false. `bounded_interprocedural_parameter_flow` becomes true only when High
+  P-code maps a resolved caller argument to a callee parameter ordinal.
+  `internal_return_flow` separately reports an internal-call result reaching an
+  API argument. The legacy `interprocedural_data_flow` boolean mirrors the
+  bounded parameter capability and must not be interpreted as whole-program
+  symbolic execution.
 - `pcode_analysis.api_calls` associates a resolved API call site with High
   P-code argument varnodes. `origins` contains locally traced value sources and
   `definition_trace` records the P-code operations followed to reach them.
@@ -72,20 +91,120 @@ or could not be fully decompiled.
 - `evidence_graph` provides compact `function`, `api_call`, `value_origin`, and
   `finding` nodes. `contains`, `passed_as_argument`, and `supports` edges retain
   provenance instead of turning inference into a confirmed claim.
+  In static-pcode-v2 it also carries `internal_call` and `function_parameter`
+  nodes plus `invokes`, `binds_parameter`, and `flows_to_parameter` edges. The
+  old graph shape alone was not sufficient for interprocedural matching;
+  consumers must require these explicit parameter/return records when a rule
+  depends on cross-function value continuity.
 - `call_transitions` explains internal `CALL`/tail-`JMP` navigation. Each item
   records caller, callee, call site, return site, a bounded purpose statement,
   the evidence used for that statement, confidence, and analyst guidance. The
   same object is attached to its instruction and to the caller/callee function
   detail maps so the Graph UI can preserve context while navigating.
+- `interprocedural_graph.analyst_path` is a precomputed static methodology map,
+  not a click history. `methodology` describes the Entry-to-Main, environment
+  gate, core behavior, and supporting-context phases. `reviewable_node_ids`,
+  `priority_queue`, and `unresolved_calls` drive UI coverage without mutating
+  the graph when a function is opened. Review state is UI-local and therefore
+  is not written into the semantic result.
+- `analysis_itinerary` (also mirrored at
+  `interprocedural_graph.analysis_itinerary`) is the ordered analyst-facing
+  route. `main_candidate` records the structurally ranked Entry child and its
+  evidence; `steps` preserve significant user-code CALL order; `edges` label
+  success, exit, and repeat paths; and `filtered_helpers` explains which
+  compiler/runtime helpers were intentionally removed from the primary route.
+  Each step includes its caller, call site, purpose, phase, analyst action,
+  expected side effects, evidence, and static confidence. This is a static
+  itinerary, not a captured execution trace.
+- `analysis_itinerary.call_topology` is the bounded verification graph for that
+  route. Unlike the itinerary's semantic sequence edges, its `edges` are only
+  exported caller-to-callee `call_function` or `tail_jump` relationships.
+  `call_sites` preserves the instruction addresses; `route_node_ids` identifies
+  numbered guide nodes; and `node_ids` also contains meaningful user-code
+  descendants expanded up to the declared `limits`. `hidden_callees` reports
+  branches omitted by those display limits instead of silently implying that a
+  function has only one successor. Its schema is `analysis_call_topology.v1`.
+- `analyst_workflow.mode` is `semantic_findings` when confirmed rule evidence
+  drives the plan and `structural_fallback` when no rule matches. The fallback
+  is derived from Entry/Main/CALL topology and must never be reported as a
+  confirmed behavior. In that mode `behavior_chains` may contain one
+  `chain_kind: structural_investigation` record with
+  `confirmed_behavior: false`, and `breakpoint_candidates` may contain
+  `semantic_fallback: true` EntryPoint/Main/TLS/unresolved-transfer anchors.
+  This keeps navigation usable while preserving the evidence boundary.
+- Rule-backed chains explicitly carry `chain_kind: semantic_behavior` and
+  `confirmed_behavior: true`. Rule-backed breakpoint rows carry
+  `breakpoint_kind: semantic_api` and `semantic_fallback: false`, so consumers
+  never have to infer the discriminator from missing fields.
+- `raw_stats.api_count` is the number of distinct resolved APIs represented by
+  `api_index`; `resolved_api_call_count` is the number of resolved call sites.
+  Structural and confirmed chain/breakpoint counts are reported separately.
+- Main ranking filters compiler/runtime and import-thunk code. MSVC
+  stack-cookie/report-gsfailure helpers are recognized from their unwind and
+  termination signature even when Ghidra names them `FUN_*`; their incidental
+  `IsDebuggerPresent` call is not promoted as a malware anti-debug stage.
+- Function graph nodes expose `analysis_phase`, `analysis_questions`,
+  `evidence_summary`, `confidence`, and `incoming_call_sites` for the selected
+  node inspector. `main_candidate_status` is `proposed` or `unresolved`; it
+  never represents analyst confirmation.
+- `basic_blocks.<function>.edges[].branch_role` normalizes Ghidra CFG edges as
+  `taken`, `not_taken`, or `normal` while preserving the original Ghidra
+  `FlowType` string in `type`. Conditional jump targets are `taken`; the paired
+  fall-through edge is `not_taken`. Ordinary and unconditional flow is
+  `normal`.
+- Raw Ghidra exports use one `export_mode: standard` format and include fixed
+  `export_limits` plus `export_budget`. A function rejected by the safety
+  preflight has `decompile_skipped: true` plus `decompile_skip_reason`.
+  `decompile_wall_seconds` is a global safety budget. After it expires,
+  remaining functions use the explicit
+  `global_decompile_time_budget_exhausted` skip reason while retaining their
+  static disassembly and CFG data.
+- `deep_analysis` reports candidate, selected, analyzed, failed, budget-skipped,
+  and complexity-skipped counts plus coverage. Candidate selection is
+  recall-first: Entry/Main/exports, every direct external API caller, unresolved
+  control transfers, transform loops, behavior-bearing strings, immediate
+  caller/callee context, and shortest Entry-to-candidate paths. A core JSON
+  checkpoint is written before this bounded pass; interruption produces a
+  usable `partial` result and an `export_warnings` entry.
+- `functions[].runtime_classification` is produced before the 96-function deep
+  selection cap. Ghidra library functions and recognized compiler-runtime
+  helpers receive `deep_analysis.status: excluded_runtime_support`, so they do
+  not consume the High P-code candidate budget.
+- `pe_metadata` is produced by a bounded standard-library parser after Ghidra
+  completes. It adds architecture, PE32/PE32+ format, ImageBase/EntryPoint,
+  subsystem, timestamp, COFF/DLL flags, section entropy and hashes, TLS
+  callbacks, resource metadata, certificate-table location, and file overlay
+  metadata without adding decompiler work. `resources`, `tls_callbacks`, and
+  `overlay` mirror the most useful subsets at the top level. Raw resource and
+  overlay payloads are never embedded; only a 64-byte preview, SHA-256,
+  entropy, size, and offsets are retained. The timestamp is a PE header claim,
+  not trusted provenance.
 
-Origin tracing in v9 is deliberately intraprocedural. It follows transparent
-SSA operations such as `COPY`, `CAST`, `PTRADD`, and `LOAD`; API side effects,
-buffer mutation, control-flow feasibility, and cross-function value flow are
-not yet inferred.
+Origin tracing follows transparent SSA operations such as `COPY`, `CAST`,
+`PTRADD`, and `LOAD`. v2 adds bounded caller-argument/callee-parameter and
+internal-return/API-use records. API side effects, buffer mutation,
+control-flow feasibility, indirect dispatch, and arbitrary multi-hop value
+flow are still not inferred.
+
+`pcode_analysis.stats.origin_kind_counts` is the complete origin distribution;
+`constant_origin_percent` is computed from it. The exporter describes a value
+over 50% only as a majority and does not use qualitative claims such as
+"overwhelming" without a separately defined threshold.
+
+Finding confidence is calibrated from call-site provenance, required strings,
+High P-code availability for parameter-sensitive rules, and bounded parameter
+links. Missing High P-code is a capability limitation rather than evidence
+against a behavior; it caps parameter-sensitive claims instead of suppressing
+them. Static findings are capped below 100, and a `critical` rule is downgraded
+unless direct call sites and complete parameter evidence are present. ATT&CK
+labels are taxonomy only and never participate in confidence calculation;
+`confidence_model.attack_mapping_used` is therefore false.
 
 ## AI corpus derivative
 
 The optional ZIP export uses its own additive contract,
-`ghidra.semantic_ai_corpus.v1`, rather than changing the semantic result shape.
+`ghidra.semantic_ai_corpus.v2`, rather than changing the semantic result shape.
 See `docs/AI_CORPUS_EXPORT.md`. The corpus is a deterministic derivative of the
-v9 static result and contains no dynamic evidence or automatic AI upload.
+v9 static result and contains no dynamic evidence or automatic AI upload. v2
+adds dedicated PE, section, import/export, string/XREF, assembly, resource, TLS,
+and overlay artifacts and removes local executable paths from the manifest.

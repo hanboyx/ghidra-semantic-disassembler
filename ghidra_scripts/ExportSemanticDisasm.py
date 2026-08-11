@@ -11,11 +11,68 @@ import json
 import os
 import hashlib
 import re
+import time
 
 RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"
-MAX_HIGH_PCODE_OPS_PER_FUNCTION = 25000
+
+# One predictable export mode.  Function pseudocode, disassembly, CFG, calls,
+# imports, and strings remain enabled. Exhaustive Raw P-code collection is
+# disabled. High P-code is recovered only for a broad, evidence-derived set of
+# Entry/API/indirect-call/data-transform functions and their call-path context.
+EXPORT_LIMITS = {
+    "max_body": 32768,
+    "max_instructions": 12000,
+    "c_chars": 12000,
+    "decompile_timeout": 10,
+    "decompile_wall_seconds": 300,
+    "raw_pcode_enabled": False,
+    "high_pcode_enabled": True,
+    "deep_max_body": 8192,
+    "deep_max_instructions": 4000,
+    "deep_max_functions": 96,
+    "deep_per_function_ops": 4000,
+    "deep_total_ops": 50000,
+    "deep_function_timeout": 6,
+    "deep_wall_seconds": 60,
+}
+EXPORT_BUDGET = {
+    "high_pcode_ops": 0,
+    "raw_pcode_ops": 0,
+    "decompiled_functions": 0,
+    "skipped_functions": 0,
+    "skip_reasons": {},
+    "high_pcode_truncated_functions": 0,
+    "raw_pcode_truncated": False,
+    "decompile_time_budget_exhausted": False,
+    "deep_candidates": 0,
+    "deep_selected": 0,
+    "deep_analyzed": 0,
+    "deep_failed": 0,
+    "deep_skipped_budget": 0,
+    "deep_skipped_complexity": 0,
+}
+DECOMPILE_STARTED_AT = None
+INTERNAL_FUNCTION_NAMES = None
+
+
+def record_skip(reason):
+    EXPORT_BUDGET["skipped_functions"] += 1
+    reasons = EXPORT_BUDGET["skip_reasons"]
+    reasons[reason] = int(reasons.get(reason, 0)) + 1
 
 BAD_LABEL_PREFIXES = ("DAT_", "LAB_", "UNK_", "PTR_", "OFF_", "BYTE_", "WORD_", "DWORD_", "QWORD_")
+ENTRY_NAME_HINTS = ("entry", "start", "main", "winmain", "wmain", "dllmain", "driverentry")
+SUSPICIOUS_API_HINTS = (
+    "virtualalloc", "virtualprotect", "writeprocessmemory", "createremotethread",
+    "ntwritevirtualmemory", "ntmapviewofsection", "loadlibrary", "getprocaddress",
+    "winhttp", "internetopen", "internetconnect", "httpsendrequest", "urldownload",
+    "socket", "connect", "recv", "send", "crypt", "bcrypt", "createprocess",
+    "shellexecute", "winexec", "regsetvalue", "createservice", "isdebuggerpresent",
+    "checkremotedebuggerpresent", "ntqueryinformationprocess", "gettickcount",
+    "queryperformancecounter", "sleep", "findwindow", "writefile", "createmutex",
+)
+TRANSFORM_MNEMONICS = ("XOR", "ROL", "ROR", "SHL", "SHR", "SAR", "IMUL", "NOT", "BSWAP")
+DATA_STRING_HINTS = ("http", "https", "user-agent", "cmd.exe", "powershell", "currentversion\\run", "mutex", "mz", "this program")
 
 
 def addr(a):
@@ -41,7 +98,24 @@ def is_bad_label(name):
         return True
     n = str(name)
     up = n.upper()
-    return up.startswith(BAD_LABEL_PREFIXES)
+    if up.startswith(BAD_LABEL_PREFIXES):
+        return True
+    return bool(re.match(r"^(?:S|U|US|W|STR|STRING|IMAGE|RESOURCE|GUID|CLSID|IID|RDATA|CONST)_.+_(?:0X)?[0-9A-F]{5,16}$", up))
+
+
+def is_internal_function_name(name):
+    global INTERNAL_FUNCTION_NAMES
+    if INTERNAL_FUNCTION_NAMES is None:
+        INTERNAL_FUNCTION_NAMES = set()
+        try:
+            fit = currentProgram.getFunctionManager().getFunctions(True)
+            while fit.hasNext() and not monitor.isCancelled():
+                function = fit.next()
+                if not function.isExternal():
+                    INTERNAL_FUNCTION_NAMES.add(safe(function.getName()))
+        except Exception:
+            pass
+    return safe(name) in INTERNAL_FUNCTION_NAMES
 
 
 def clean_external_name(name):
@@ -450,8 +524,16 @@ def imported_apis_in_function(f):
         it = currentProgram.getListing().getInstructions(f.getBody(), True)
         while it.hasNext() and not monitor.isCancelled():
             ins = it.next()
+            try:
+                flow = ins.getFlowType()
+                if not (flow.isCall() or flow.isJump()):
+                    continue
+            except Exception:
+                mnemonic = safe(ins.getMnemonicString()).lower()
+                if not (mnemonic.startswith("call") or mnemonic.startswith("jmp")):
+                    continue
             target = resolve_instruction_target(ins)
-            if target and ("!" in target or not is_bad_label(target)):
+            if target and not is_internal_function_name(target) and not re.match(r"^(?:FUN|SUB|LAB|DAT|UNK|PTR|OFF)_[0-9A-F]+$", str(target), re.I) and ("!" in target or not is_bad_label(target)):
                 apis.add(target)
     except Exception:
         pass
@@ -479,14 +561,12 @@ def export_varnode(v):
     try:
         a = v.getAddress()
         space = safe(a.getAddressSpace().getName()) if a is not None else "unknown"
-        offset = int(v.getOffset())
-        size = int(v.getSize())
         out = {
-            "id": "%s:%s:%s" % (space, offset, size),
+            "id": "%s:%s:%s" % (space, int(v.getOffset()), int(v.getSize())),
             "space": space,
-            "offset": "0x%x" % offset,
+            "offset": "0x%x" % int(v.getOffset()),
             "address": safe(a),
-            "size": size,
+            "size": int(v.getSize()),
             "kind": varnode_kind(v),
             "is_address": bool(v.isAddress()),
             "is_constant": bool(v.isConstant()),
@@ -507,7 +587,7 @@ def export_varnode(v):
         return {"id": safe(v), "kind": "unknown", "text": safe(v)}
 
 
-def export_pcode_op(op, representation):
+def export_pcode_op(op):
     try:
         seq = op.getSeqnum()
         target = addr(seq.getTarget()) if seq is not None else None
@@ -521,22 +601,261 @@ def export_pcode_op(op, representation):
             "order": order,
             "opcode": int(op.getOpcode()),
             "mnemonic": safe(op.getMnemonic()),
-            "representation": representation,
+            "representation": "high",
             "output": export_varnode(op.getOutput()),
             "inputs": inputs,
         }
     except Exception:
-        return {"id": safe(op), "mnemonic": safe(op), "representation": representation}
+        return {"id": safe(op), "mnemonic": safe(op), "representation": "high"}
 
 
-def raw_pcode_for_instruction(ins):
-    out = []
+def normalized_name(value):
+    return safe(value or "").lower().replace("_", "").replace("@", "")
+
+
+def runtime_support_reasons(function_item):
+    """Cheap classification must run before the 96-function deep budget."""
+    reasons = []
+    if function_item.get("is_library"):
+        reasons.append("ghidra_library_function")
+    name = normalized_name(function_item.get("name"))
+    runtime_tokens = (
+        "securitycookie", "securitycheckcookie", "reportgsfailure", "gshandler",
+        "scrt", "crtstartup", "initterm", "cxx", "chkstk", "except_handler",
+        "sehhandler", "guardcheck", "memcpy", "memmove", "memset", "strlen", "strcmp",
+    )
+    if any(token in name for token in runtime_tokens):
+        reasons.append("known_compiler_runtime_name")
+    return reasons
+
+
+def add_deep_candidate(candidates, name, reason, score):
+    if not name:
+        return
+    item = candidates.setdefault(safe(name), {"score": 0, "reasons": []})
+    item["score"] += int(score)
+    if reason not in item["reasons"]:
+        item["reasons"].append(reason)
+
+
+def select_deep_analysis_candidates(root):
+    """Build a recall-first deep-analysis set from cheap whole-program facts."""
+    functions = root.get("functions", []) or []
+    instructions = root.get("instructions", []) or []
+    by_name = dict((safe(fn.get("name")), fn) for fn in functions if fn.get("name") and not fn.get("is_external"))
+    runtime_names = set(
+        name for name, fn in by_name.items()
+        if (fn.get("runtime_classification") or {}).get("is_runtime_support")
+    )
+    adjacency = {}
+    reverse = {}
+    for name, fn in by_name.items():
+        internal = [safe(c) for c in (fn.get("callees") or []) if safe(c) in by_name]
+        adjacency[name] = internal
+        for callee in internal:
+            reverse.setdefault(callee, []).append(name)
+
+    candidates = {}
+    roots = []
+    sample = root.get("sample", {}) or {}
+    entry_address = safe(sample.get("entry_point"))
+    entry_name = safe(sample.get("entry_function"))
+    for name, fn in by_name.items():
+        norm = normalized_name(name)
+        is_named_root = any(norm == hint or norm.startswith(hint) for hint in ENTRY_NAME_HINTS)
+        if safe(fn.get("entry")) == entry_address or name == entry_name or is_named_root:
+            roots.append(name)
+            if name not in runtime_names:
+                add_deep_candidate(candidates, name, "entry_or_main_root", 1200)
+    for exported in root.get("exports", []) or []:
+        name = safe(exported.get("name"))
+        if name in by_name:
+            roots.append(name)
+            add_deep_candidate(candidates, name, "exported_entry", 1000)
+
+    # Ghidra import call sites are authoritative and avoid guessing from names.
+    for imported in root.get("imports", []) or []:
+        api = safe(imported.get("full_name") or imported.get("name") or "")
+        api_lower = api.lower()
+        suspicious = any(hint in api_lower for hint in SUSPICIOUS_API_HINTS)
+        for call_site in imported.get("call_sites", []) or []:
+            name = safe(call_site.get("function"))
+            if name not in by_name:
+                continue
+            if name in runtime_names:
+                continue
+            add_deep_candidate(candidates, name, "direct_external_api_call:%s" % api, 650)
+            if suspicious:
+                add_deep_candidate(candidates, name, "behavior_api:%s" % api, 450)
+
+    by_function_instructions = {}
+    for ins in instructions:
+        name = safe(ins.get("function"))
+        if name in by_name:
+            by_function_instructions.setdefault(name, []).append(ins)
+    for name, rows in by_function_instructions.items():
+        transform_count = 0
+        memory_write_count = 0
+        for ins in rows:
+            mnemonic = safe(ins.get("mnemonic") or "").upper()
+            operands = safe(ins.get("operands") or "")
+            if mnemonic in TRANSFORM_MNEMONICS:
+                transform_count += 1
+            if mnemonic.startswith(("MOV", "STOS", "XOR", "ADD", "SUB")) and "[" in operands:
+                memory_write_count += 1
+            if mnemonic.startswith("CALL") or mnemonic == "JMP":
+                if not ins.get("resolved_target"):
+                    add_deep_candidate(candidates, name, "unresolved_or_indirect_control_transfer", 700)
+        if transform_count >= 8 and memory_write_count >= 3:
+            add_deep_candidate(candidates, name, "data_transform_loop_candidate", 500)
+        strings = [safe(value).lower() for value in (by_name[name].get("strings") or [])]
+        if any(hint in value for value in strings for hint in DATA_STRING_HINTS):
+            add_deep_candidate(candidates, name, "behavior_or_payload_string_reference", 260)
+
+    seed_names = list(candidates.keys())
+    # Preserve local caller/callee context around every semantic boundary.
+    for name in seed_names:
+        for caller in reverse.get(name, []):
+            add_deep_candidate(candidates, caller, "caller_context:%s" % name, 260)
+        for callee in adjacency.get(name, []):
+            add_deep_candidate(candidates, callee, "callee_context:%s" % name, 220)
+
+    # Add one shortest Entry/Main path to every reachable seed so intermediate
+    # startup/dispatcher/parser functions are not silently omitted.
+    parent = {}
+    queue = []
+    seen = set()
+    for root_name in roots:
+        if root_name in by_name and root_name not in seen:
+            seen.add(root_name)
+            queue.append(root_name)
+    queue_index = 0
+    while queue_index < len(queue):
+        current = queue[queue_index]
+        queue_index += 1
+        for child in adjacency.get(current, []):
+            if child in seen:
+                continue
+            seen.add(child)
+            parent[child] = current
+            queue.append(child)
+    for seed in list(candidates.keys()):
+        current = seed
+        while current in parent:
+            current = parent[current]
+            add_deep_candidate(candidates, current, "entry_to_candidate_path:%s" % seed, 320)
+
+    ranked = []
+    for name, evidence in candidates.items():
+        fn = by_name.get(name)
+        if fn is None or fn.get("is_thunk") or name in runtime_names:
+            continue
+        ranked.append((int(evidence["score"]), safe(fn.get("entry") or ""), name, evidence))
+    ranked.sort(key=lambda row: (-row[0], row[1]))
+    limit = int(EXPORT_LIMITS["deep_max_functions"])
+    selected = ranked[:limit]
+    selected_names = set(row[2] for row in selected)
+    for fn in functions:
+        name = safe(fn.get("name"))
+        evidence = candidates.get(name)
+        if name in runtime_names:
+            fn["deep_analysis"] = {
+                "candidate": False, "status": "excluded_runtime_support",
+                "reasons": (fn.get("runtime_classification") or {}).get("reasons") or [],
+            }
+        elif evidence is None:
+            fn["deep_analysis"] = {"candidate": False, "status": "not_candidate", "reasons": []}
+        elif name in selected_names:
+            fn["deep_analysis"] = {"candidate": True, "status": "selected", "score": evidence["score"], "reasons": evidence["reasons"]}
+        else:
+            fn["deep_analysis"] = {"candidate": True, "status": "skipped_candidate_limit", "score": evidence["score"], "reasons": evidence["reasons"]}
+    EXPORT_BUDGET["deep_candidates"] = len(ranked)
+    EXPORT_BUDGET["deep_selected"] = len(selected)
+    return [row[2] for row in selected]
+
+
+def export_targeted_high_pcode(decompiler, root, selected_names=None):
+    if selected_names is None:
+        selected_names = select_deep_analysis_candidates(root)
+    items = dict((safe(fn.get("name")), fn) for fn in root.get("functions", []) or [] if fn.get("name"))
+    ghidra_functions = {}
+    fit = currentProgram.getFunctionManager().getFunctions(True)
+    while fit.hasNext() and not monitor.isCancelled():
+        function = fit.next()
+        if not function.isExternal():
+            ghidra_functions.setdefault(safe(function.getName()), function)
+    started = time.time()
+    for name in selected_names:
+        item = items.get(name)
+        function = ghidra_functions.get(name)
+        if item is None or function is None:
+            continue
+        deep = item.get("deep_analysis") or {}
+        if time.time() - started >= EXPORT_LIMITS["deep_wall_seconds"]:
+            deep["status"] = "skipped_time_budget"
+            EXPORT_BUDGET["deep_skipped_budget"] += 1
+            continue
+        size = body_size(function.getBody())
+        instruction_count, within_limit = function_instruction_preflight(function, EXPORT_LIMITS["deep_max_instructions"])
+        if size > EXPORT_LIMITS["deep_max_body"] or not within_limit:
+            deep["status"] = "skipped_complexity_guard"
+            deep["body_size"] = size
+            deep["instruction_count"] = instruction_count
+            EXPORT_BUDGET["deep_skipped_complexity"] += 1
+            continue
+        if EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
+            deep["status"] = "skipped_operation_budget"
+            EXPORT_BUDGET["deep_skipped_budget"] += 1
+            continue
+        try:
+            decompiler.toggleSyntaxTree(True)
+            result = decompiler.decompileFunction(function, EXPORT_LIMITS["deep_function_timeout"], monitor)
+            high = result.getHighFunction() if result is not None and result.decompileCompleted() else None
+            if high is None:
+                deep["status"] = "decompiler_unavailable"
+                EXPORT_BUDGET["deep_failed"] += 1
+                continue
+            operations = []
+            iterator = high.getPcodeOps()
+            while iterator.hasNext() and not monitor.isCancelled():
+                if len(operations) >= EXPORT_LIMITS["deep_per_function_ops"] or EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
+                    break
+                operations.append(export_pcode_op(iterator.next()))
+                EXPORT_BUDGET["high_pcode_ops"] += 1
+            item["high_pcode"] = operations
+            item["high_pcode_complete"] = not iterator.hasNext()
+            deep["status"] = "analyzed" if item["high_pcode_complete"] else "analyzed_truncated"
+            deep["high_pcode_op_count"] = len(operations)
+            EXPORT_BUDGET["deep_analyzed"] += 1
+            if not item["high_pcode_complete"]:
+                EXPORT_BUDGET["high_pcode_truncated_functions"] += 1
+        except Exception as exc:
+            deep["status"] = "failed"
+            deep["error"] = safe(exc)
+            EXPORT_BUDGET["deep_failed"] += 1
+        finally:
+            try:
+                decompiler.flushCache()
+            except Exception:
+                pass
     try:
-        for op in ins.getPcode():
-            out.append(export_pcode_op(op, "raw"))
+        decompiler.toggleSyntaxTree(False)
     except Exception:
         pass
-    return out
+    EXPORT_BUDGET["deep_elapsed_seconds"] = int(time.time() - started)
+    status = "completed"
+    if EXPORT_BUDGET["deep_failed"] or EXPORT_BUDGET["deep_skipped_budget"] or EXPORT_BUDGET["deep_skipped_complexity"] or EXPORT_BUDGET["deep_selected"] < EXPORT_BUDGET["deep_candidates"]:
+        status = "partial"
+    return {
+        "status": status,
+        "candidate_count": EXPORT_BUDGET["deep_candidates"],
+        "selected_count": EXPORT_BUDGET["deep_selected"],
+        "analyzed_count": EXPORT_BUDGET["deep_analyzed"],
+        "failed_count": EXPORT_BUDGET["deep_failed"],
+        "skipped_budget_count": EXPORT_BUDGET["deep_skipped_budget"],
+        "skipped_complexity_count": EXPORT_BUDGET["deep_skipped_complexity"],
+        "coverage_percent": round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0,
+    }
 
 
 def export_function_parameters(f):
@@ -554,35 +873,71 @@ def export_function_parameters(f):
     return out
 
 
+def function_instruction_preflight(f, limit):
+    count = 0
+    try:
+        it = currentProgram.getListing().getInstructions(f.getBody(), True)
+        while it.hasNext() and not monitor.isCancelled():
+            it.next()
+            count += 1
+            if count > limit:
+                return count, False
+    except Exception:
+        return count, True
+    return count, True
+
+
 def decompile_function(decompiler, f):
     artifacts = {
         "decompiled": None,
         "high_pcode": [],
         "high_pcode_complete": False,
         "decompile_completed": False,
+        "decompile_skipped": False,
     }
     try:
         if f.isExternal():
             return artifacts
-        res = decompiler.decompileFunction(f, 15, monitor)
+        if DECOMPILE_STARTED_AT is not None and time.time() - DECOMPILE_STARTED_AT >= EXPORT_LIMITS["decompile_wall_seconds"]:
+            reason = "global_decompile_time_budget_exhausted"
+            artifacts["decompile_skipped"] = True
+            artifacts["decompile_skip_reason"] = reason
+            EXPORT_BUDGET["decompile_time_budget_exhausted"] = True
+            record_skip(reason)
+            return artifacts
+        size = body_size(f.getBody())
+        if size > EXPORT_LIMITS["max_body"]:
+            reason = "body_size_exceeds_standard_limit"
+            artifacts["decompile_skipped"] = True
+            artifacts["decompile_skip_reason"] = reason
+            artifacts["decompile_body_size"] = size
+            record_skip(reason)
+            println("ExportSemanticDisasm.py> SKIP decompile %s entry=%s body=%d limit=%d" % (safe(f.getName()), addr(f.getEntryPoint()), size, EXPORT_LIMITS["max_body"]))
+            return artifacts
+        instruction_count, within_limit = function_instruction_preflight(f, EXPORT_LIMITS["max_instructions"])
+        artifacts["decompile_instruction_count"] = instruction_count
+        if not within_limit:
+            reason = "instruction_count_exceeds_standard_limit"
+            artifacts["decompile_skipped"] = True
+            artifacts["decompile_skip_reason"] = reason
+            record_skip(reason)
+            println("ExportSemanticDisasm.py> SKIP decompile %s entry=%s instructions>%d" % (safe(f.getName()), addr(f.getEntryPoint()), EXPORT_LIMITS["max_instructions"]))
+            return artifacts
+        println("ExportSemanticDisasm.py> decompile %s entry=%s body=%d instructions=%d" % (safe(f.getName()), addr(f.getEntryPoint()), size, instruction_count))
+        artifacts["high_pcode_disabled"] = True
+        res = decompiler.decompileFunction(f, EXPORT_LIMITS["decompile_timeout"], monitor)
         if res is None:
             return artifacts
         artifacts["decompile_completed"] = bool(res.decompileCompleted())
+        if artifacts["decompile_completed"]:
+            EXPORT_BUDGET["decompiled_functions"] += 1
         if res.decompileCompleted() and res.getDecompiledFunction() is not None:
             code = res.getDecompiledFunction().getC()
             if code is not None:
                 code = str(code)
-                if len(code) > 12000:
-                    code = code[:12000] + "\n/* truncated */"
+                if len(code) > EXPORT_LIMITS["c_chars"]:
+                    code = code[:EXPORT_LIMITS["c_chars"]] + "\n/* truncated by standard export limit */"
                 artifacts["decompiled"] = code
-        high = res.getHighFunction()
-        if high is not None:
-            it = high.getPcodeOps()
-            while it.hasNext() and not monitor.isCancelled():
-                if len(artifacts["high_pcode"]) >= MAX_HIGH_PCODE_OPS_PER_FUNCTION:
-                    break
-                artifacts["high_pcode"].append(export_pcode_op(it.next(), "high"))
-            artifacts["high_pcode_complete"] = not it.hasNext()
         try:
             error_message = safe(res.getErrorMessage())
             if error_message:
@@ -765,18 +1120,46 @@ def export_basic_blocks():
             except Exception:
                 pass
             if nodes:
+                # Ghidra represents a conditional decision as a
+                # CONDITIONAL_JUMP destination plus a FALL_THROUGH destination.
+                # Preserve the raw FlowType in ``type`` and add the analyst/UI
+                # role explicitly so consumers do not have to guess both edges
+                # as ordinary jumps.
+                conditional_sources = set()
+                for edge in edges:
+                    flow_name = safe(edge.get("type", "")).lower()
+                    if "conditional" in flow_name and "unconditional" not in flow_name:
+                        conditional_sources.add(edge.get("from"))
+                for edge in edges:
+                    flow_name = safe(edge.get("type", "")).lower()
+                    if "conditional" in flow_name and "unconditional" not in flow_name:
+                        edge["branch_role"] = "taken"
+                    elif edge.get("from") in conditional_sources and "fall" in flow_name:
+                        edge["branch_role"] = "not_taken"
+                    else:
+                        edge["branch_role"] = "normal"
                 graphs[safe(f.getName())] = {"function": safe(f.getName()), "entry": addr(f.getEntryPoint()), "nodes": nodes, "edges": edges}
     except Exception as e:
         println("WARN export_basic_blocks failed: %s" % e)
     return graphs
 
 def export_functions(decompiler):
+    global DECOMPILE_STARTED_AT
     out = []
+    DECOMPILE_STARTED_AT = time.time()
     try:
         fit = currentProgram.getFunctionManager().getFunctions(True)
         while fit.hasNext() and not monitor.isCancelled():
             f = fit.next()
             artifacts = decompile_function(decompiler, f)
+            try:
+                is_library = bool(f.isLibrary())
+            except Exception:
+                is_library = False
+            try:
+                symbol_source = safe(f.getSymbol().getSource())
+            except Exception:
+                symbol_source = None
             item = {
                 "name": safe(f.getName()),
                 "signature": safe(f.getSignature()),
@@ -787,6 +1170,8 @@ def export_functions(decompiler):
                 "signature": safe(f.getSignature()),
                 "is_thunk": bool(f.isThunk()),
                 "is_external": bool(f.isExternal()),
+                "is_library": is_library,
+                "symbol_source": symbol_source,
                 "body_ranges": body_ranges(f.getBody()),
                 "size": body_size(f.getBody()),
                 "end": function_end(f),
@@ -796,10 +1181,21 @@ def export_functions(decompiler):
                 "strings": strings_in_function(f),
                 "parameters": export_function_parameters(f),
             }
+            runtime_reasons = runtime_support_reasons(item)
+            item["runtime_classification"] = {
+                "is_runtime_support": bool(runtime_reasons),
+                "reasons": runtime_reasons,
+                "stage": "pre_deep_candidate_selection",
+            }
             item.update(artifacts)
             out.append(item)
+            try:
+                decompiler.flushCache()
+            except Exception:
+                pass
     except Exception as e:
         println("WARN export_functions failed: %s" % e)
+    EXPORT_BUDGET["decompile_elapsed_seconds"] = int(time.time() - DECOMPILE_STARTED_AT)
     return out
 
 
@@ -830,7 +1226,9 @@ def export_instructions(function_entries):
                 "refs_to": refs_to(ins.getAddress()),
                 "raw_target": raw_reference_target(ins),
                 "resolved_target": resolved,
-                "raw_pcode": raw_pcode_for_instruction(ins),
+                # Kept for schema compatibility. Automatic per-instruction
+                # Raw P-code collection is disabled in the standard mode.
+                "raw_pcode": [],
                 "semantic_tags": [],
             })
     except Exception as e:
@@ -897,14 +1295,63 @@ def export_strings():
     return out
 
 
+def refresh_stats(root):
+    root["stats"] = {
+        "function_count": len(root.get("functions", [])),
+        "instruction_count": len(root.get("instructions", [])),
+        "section_count": len(root.get("sections", [])),
+        "import_count": len(root.get("imports", [])),
+        "export_count": len(root.get("exports", [])),
+        "basic_block_function_count": len(root.get("basic_blocks", {})),
+        "xref_count": len(root.get("xrefs", [])),
+        "string_count": len(root.get("strings", [])),
+        "raw_pcode_op_count": 0,
+        "high_pcode_op_count": sum(len(f.get("high_pcode", [])) for f in root.get("functions", [])),
+        "function_with_high_pcode_count": sum(1 for f in root.get("functions", []) if f.get("high_pcode")),
+        "decompile_skipped_count": EXPORT_BUDGET["skipped_functions"],
+        "decompiled_function_count": EXPORT_BUDGET["decompiled_functions"],
+        "deep_candidate_count": EXPORT_BUDGET["deep_candidates"],
+        "deep_analyzed_count": EXPORT_BUDGET["deep_analyzed"],
+    }
+    root["export_budget"] = dict(EXPORT_BUDGET)
+
+
+def write_json_atomic(path, payload):
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    temporary = path + ".tmp"
+    with open(temporary, "w") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=False)
+        handle.flush()
+        try:
+            os.fsync(handle.fileno())
+        except Exception:
+            pass
+    try:
+        os.rename(temporary, path)
+    except Exception:
+        if os.path.exists(path):
+            os.remove(path)
+        os.rename(temporary, path)
+
+
 args = getScriptArgs()
 if len(args) < 1:
     raise Exception("Missing output JSON path argument")
 output_path = args[0]
 
-println("ExportSemanticDisasm.py started, output=%s" % output_path)
+println("ExportSemanticDisasm.py started, output=%s mode=standard limits=%s" % (output_path, safe(EXPORT_LIMITS)))
 
 decompiler = DecompInterface()
+try:
+    decompiler.toggleCCode(True)
+    # C pseudocode does not require HighFunction XML. Avoiding the syntax tree
+    # removes the schema-v9 performance regression and the HighFunction.readXML
+    # heap failures seen on packed/obfuscated samples.
+    decompiler.toggleSyntaxTree(False)
+except Exception:
+    pass
 decompiler.openProgram(currentProgram)
 
 function_entries = set()
@@ -919,6 +1366,8 @@ except Exception:
 root = {
     "schema_version": RAW_SCHEMA_VERSION,
     "exporter": "ExportSemanticDisasm.py",
+    "export_mode": "standard",
+    "export_limits": dict(EXPORT_LIMITS),
     "sample": export_sample(),
 }
 root["sections"] = export_sections()
@@ -926,30 +1375,41 @@ root["imports"] = export_imports()
 root["exports"] = export_exports()
 root["basic_blocks"] = export_basic_blocks()
 root["functions"] = export_functions(decompiler)
-try:
-    decompiler.dispose()
-except Exception:
-    pass
 root["instructions"] = export_instructions(function_entries)
 root["xrefs"] = export_xrefs()
 root["strings"] = export_strings()
-root["stats"] = {
-    "function_count": len(root["functions"]),
-    "instruction_count": len(root["instructions"]),
-    "section_count": len(root.get("sections", [])),
-    "import_count": len(root["imports"]),
-    "export_count": len(root.get("exports", [])),
-    "basic_block_function_count": len(root.get("basic_blocks", {})),
-    "xref_count": len(root["xrefs"]),
-    "string_count": len(root["strings"]),
-    "raw_pcode_op_count": sum(len(i.get("raw_pcode", [])) for i in root["instructions"]),
-    "high_pcode_op_count": sum(len(f.get("high_pcode", [])) for f in root["functions"]),
-    "function_with_high_pcode_count": sum(1 for f in root["functions"] if f.get("high_pcode")),
+selected_deep_functions = select_deep_analysis_candidates(root)
+root["deep_analysis"] = {
+    "status": "pending",
+    "candidate_count": EXPORT_BUDGET["deep_candidates"],
+    "selected_count": EXPORT_BUDGET["deep_selected"],
+    "analyzed_count": 0,
+    "coverage_percent": 0.0 if EXPORT_BUDGET["deep_candidates"] else 100.0,
+    "guidance": "Core analysis is complete. Targeted High P-code enrichment is bounded and may finish partially.",
 }
+refresh_stats(root)
+# Durable core checkpoint: if the optional internal deep pass exhausts the JVM,
+# the runner can still enrich and return this complete graph/pseudocode result.
+write_json_atomic(output_path, root)
+println("ExportSemanticDisasm.py> core checkpoint written; targeted deep candidates=%d selected=%d" % (EXPORT_BUDGET["deep_candidates"], EXPORT_BUDGET["deep_selected"]))
 
-parent = os.path.dirname(output_path)
-if parent and not os.path.isdir(parent):
-    os.makedirs(parent)
-with open(output_path, "w") as f:
-    json.dump(root, f, indent=2, sort_keys=False)
+try:
+    root["deep_analysis"] = export_targeted_high_pcode(decompiler, root, selected_deep_functions)
+except Exception as exc:
+    root["deep_analysis"] = {
+        "status": "failed",
+        "candidate_count": EXPORT_BUDGET["deep_candidates"],
+        "selected_count": EXPORT_BUDGET["deep_selected"],
+        "analyzed_count": EXPORT_BUDGET["deep_analyzed"],
+        "coverage_percent": round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0,
+        "error": safe(exc),
+    }
+finally:
+    try:
+        decompiler.dispose()
+    except Exception:
+        pass
+
+refresh_stats(root)
+write_json_atomic(output_path, root)
 println("Exported semantic disassembly JSON: %s" % output_path)

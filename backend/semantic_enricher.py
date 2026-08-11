@@ -25,7 +25,7 @@ from api_knowledge_base import (
     parameter_tracking_for_api, return_tracking_for_api, expected_iocs_for_api,
     dump_targets_for_api, behavior_hints_for_api,
 )
-from pipeline import SEMANTIC_SCHEMA_VERSION, run_static_pipeline
+from pipeline import SEMANTIC_SCHEMA_VERSION, analyze_pcode, run_static_pipeline
 
 # The only place the output schema version is defined. Bump it on any breaking
 # change to the emitted document, and update docs/SCHEMA.md in the same commit —
@@ -33,7 +33,11 @@ from pipeline import SEMANTIC_SCHEMA_VERSION, run_static_pipeline
 SCHEMA_VERSION = SEMANTIC_SCHEMA_VERSION
 
 SEVERITY_ORDER = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
-BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$")
+BAD_SYMBOL_RE = re.compile(r"^(DAT|LAB|UNK|PTR|OFF|BYTE|WORD|DWORD|QWORD)_[0-9a-fA-F]+$", re.I)
+DATA_LABEL_RE = re.compile(
+    r"^(?:s|u|us|w|str|string|image|resource|guid|clsid|iid|rdata|data|const)_.+_(?:0x)?[0-9a-f]{5,16}$",
+    re.I,
+)
 
 API_ALIASES = {
     "loadlibrarya": "LoadLibraryA", "loadlibraryw": "LoadLibraryW", "loadlibraryexa": "LoadLibraryExA", "loadlibraryexw": "LoadLibraryExW",
@@ -57,6 +61,14 @@ API_ALIASES = {
     "bitblt": "BitBlt", "getdc": "GetDC", "getwindowdc": "GetWindowDC", "createdca": "CreateDCA", "createdcw": "CreateDCW", "createcompatibledc": "CreateCompatibleDC", "createcompatiblebitmap": "CreateCompatibleBitmap", "getdibits": "GetDIBits", "printwindow": "PrintWindow",
     "createfilea": "CreateFileA", "createfilew": "CreateFileW", "readfile": "ReadFile", "writefile": "WriteFile", "deletefilea": "DeleteFileA", "deletefilew": "DeleteFileW",
     "closehandle": "CloseHandle", "exitprocess": "ExitProcess", "terminateprocess": "TerminateProcess",
+    "getmodulehandlea": "GetModuleHandleA", "getmodulehandlew": "GetModuleHandleW",
+    "openprocesstoken": "OpenProcessToken", "lookupprivilegevaluea": "LookupPrivilegeValueA", "lookupprivilegevaluew": "LookupPrivilegeValueW", "adjusttokenprivileges": "AdjustTokenPrivileges",
+    "findresourcea": "FindResourceA", "findresourcew": "FindResourceW", "loadresource": "LoadResource", "sizeofresource": "SizeofResource", "lockresource": "LockResource",
+    "regopenkeyexa": "RegOpenKeyExA", "regopenkeyexw": "RegOpenKeyExW",
+    "getfiletime": "GetFileTime", "setfiletime": "SetFileTime",
+    "findfirstfilea": "FindFirstFileA", "findfirstfilew": "FindFirstFileW", "findnextfilea": "FindNextFileA", "findnextfilew": "FindNextFileW",
+    "urldownloadtofilea": "URLDownloadToFileA", "urldownloadtofilew": "URLDownloadToFileW",
+    "internetreadfile": "InternetReadFile", "winhttpreaddata": "WinHttpReadData",
 }
 API_SCAN_RE = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(API_ALIASES.keys(), key=len, reverse=True)) + r")\b", re.I)
 
@@ -83,7 +95,7 @@ def classify_code_object(obj: Dict[str, Any]) -> str:
         return "system_api"
     if is_thunk or section_class == "import" or section in {".idata", "idata"}:
         return "import_thunk"
-    if RUNTIME_NAME_PATTERNS.search(name):
+    if RUNTIME_NAME_PATTERNS.search(name) or bool(obj.get("is_library")) or bool((obj.get("runtime_classification") or {}).get("is_runtime_support")):
         return "compiler_runtime"
     if any(lib in lname for lib in SYSTEM_LIBRARY_NAMES):
         return "system_api"
@@ -122,15 +134,17 @@ def enrich_code_classes(raw: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
 
 RULES = [
     {"id": "dynamic_api_resolution", "behavior": "Dynamic API Resolution", "severity": "medium", "confidence": 84,
-     "groups": [["LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "LdrLoadDll"], ["GetProcAddress", "LdrGetProcedureAddress"]],
-     "summary": "Resolves APIs dynamically using LoadLibrary/LdrLoadDll and GetProcAddress/LdrGetProcedureAddress."},
+     "groups": [["LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "LdrLoadDll", "GetModuleHandleA", "GetModuleHandleW"], ["GetProcAddress", "LdrGetProcedureAddress"]],
+     "summary": "Obtains a module handle and resolves APIs dynamically with GetProcAddress/LdrGetProcedureAddress."},
     {"id": "process_injection", "behavior": "Process Injection Candidate", "severity": "high", "confidence": 92,
+     "parameter_sensitive": True, "requires_parameter_link_interprocedural": True,
      "groups": [["OpenProcess", "NtOpenProcess"], ["VirtualAllocEx", "NtAllocateVirtualMemory"], ["WriteProcessMemory", "NtWriteVirtualMemory"], ["CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThreadEx", "RtlCreateUserThread", "QueueUserAPC", "NtQueueApcThread"]],
      "summary": "Combines remote process access, remote allocation/write, and remote execution primitives."},
     {"id": "remote_write_staging", "behavior": "Remote Memory Write Staging", "severity": "medium", "confidence": 78,
      "groups": [["OpenProcess", "NtOpenProcess"], ["WriteProcessMemory", "NtWriteVirtualMemory"]],
      "summary": "Writes data into another process; inspect target PID, buffer and following execution primitive dynamically."},
     {"id": "process_hollowing", "behavior": "Process Hollowing / RunPE Candidate", "severity": "high", "confidence": 88,
+     "parameter_sensitive": True, "requires_parameter_link_interprocedural": True,
      "groups": [["CreateProcessA", "CreateProcessW", "NtCreateUserProcess"], ["NtUnmapViewOfSection", "ZwUnmapViewOfSection"], ["WriteProcessMemory", "NtWriteVirtualMemory"], ["SetThreadContext"], ["ResumeThread"]],
      "summary": "Creates/manipulates a suspended process and rewrites execution context, consistent with hollowing."},
     {"id": "unpacking_shellcode", "behavior": "Shellcode / Unpacking Candidate", "severity": "medium", "confidence": 80,
@@ -161,8 +175,32 @@ RULES = [
      "groups": [["GetAsyncKeyState", "GetKeyState", "OpenClipboard", "GetClipboardData"]],
      "summary": "Uses keyboard state or clipboard APIs commonly seen in stealers/keyloggers."},
     {"id": "screenshot_capture", "behavior": "Screenshot / RAT Capture Candidate", "severity": "medium", "confidence": 76,
-     "groups": [["BitBlt", "GetDC", "GetWindowDC", "CreateDCA", "CreateDCW", "CreateCompatibleDC", "CreateCompatibleBitmap", "GetDIBits", "PrintWindow"]],
-     "summary": "Uses screen/device-context capture APIs commonly associated with RAT screenshot capability."},
+     "groups": [["BitBlt", "GetDIBits", "PrintWindow"]],
+     "summary": "Uses a concrete screen-transfer/readback primitive. Device-context acquisition alone is not treated as screenshot evidence."},
+    {"id": "debug_privilege", "behavior": "Debug Privilege Enablement Candidate", "severity": "medium", "confidence": 88,
+     "groups": [["OpenProcessToken"], ["LookupPrivilegeValueA", "LookupPrivilegeValueW"], ["AdjustTokenPrivileges"]],
+     "string_regex": r"(?i)SeDebugPrivilege", "summary": "Looks up and enables SeDebugPrivilege on the current process token."},
+    {"id": "embedded_resource_drop", "behavior": "Embedded Resource Extraction / Drop Candidate", "severity": "medium", "confidence": 86,
+     "groups": [["FindResourceA", "FindResourceW"], ["LoadResource"], ["SizeofResource"], ["CreateFileA", "CreateFileW"], ["WriteFile"]],
+     "summary": "Reads an embedded resource and writes bytes to a file; validate the resource type, output path and written buffer."},
+    {"id": "uac_policy_tamper", "behavior": "UAC / Security Policy Tampering Candidate", "severity": "high", "confidence": 90,
+     "groups": [["RegOpenKeyExA", "RegOpenKeyExW"], ["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"]],
+     "string_regex": r"(?i)(ConsentPromptBehaviorAdmin|Policies\\System)",
+     "summary": "Writes a Windows UAC/security policy value. Confirm the exact key, value data and required privileges."},
+    {"id": "timestamp_manipulation", "behavior": "File Timestamp Manipulation Candidate", "severity": "low", "confidence": 84,
+     "groups": [["GetFileTime"], ["SetFileTime"]], "summary": "Reads and rewrites file timestamps, consistent with timestomping or metadata preservation."},
+    {"id": "process_launch", "behavior": "Process Launch Candidate", "severity": "low", "confidence": 76,
+     "groups": [["CreateProcessA", "CreateProcessW", "NtCreateUserProcess"]],
+     "summary": "Creates a process. Inspect the command line, creation flags and inherited handles before assigning malicious intent."},
+    {"id": "file_enumeration", "behavior": "File Enumeration Candidate", "severity": "low", "confidence": 74,
+     "groups": [["FindFirstFileA", "FindFirstFileW"], ["FindNextFileA", "FindNextFileW"]],
+     "summary": "Enumerates filesystem entries. Inspect the search pattern and how matching paths are consumed."},
+    {"id": "download_execute", "behavior": "Downloader / Execute Chain Candidate", "severity": "high", "confidence": 88,
+     "parameter_sensitive": True, "requires_parameter_link_interprocedural": True,
+     "groups": [["InternetReadFile", "WinHttpReadData", "URLDownloadToFileA", "URLDownloadToFileW", "recv", "WSARecv"],
+                ["CreateFileA", "CreateFileW", "WriteFile", "URLDownloadToFileA", "URLDownloadToFileW"],
+                ["CreateProcessA", "CreateProcessW", "NtCreateUserProcess"]],
+     "summary": "Combines network retrieval, file materialization and process launch. Verify that the same artifact flows through all stages."},
 ]
 
 GUIDANCE = {
@@ -278,11 +316,60 @@ GUIDANCE = {
         "expect_iocs": ["screenshot bitmap", "image save path", "C2 upload endpoint"],
         "next": ["Break on BitBlt/GetDIBits/PrintWindow.", "Follow bitmap buffer to WriteFile/send/HttpSendRequest."],
     },
+    "debug_privilege": {
+        "look_at": "Token handle, requested privilege LUID, attributes and return values across the three-call sequence.",
+        "why": "Enabling SeDebugPrivilege can unlock access to protected processes, but the later use of that privilege must still be proven.",
+        "behavior_hints": ["anti_debug"], "dump": ["token handle", "TOKEN_PRIVILEGES", "previous privilege state"],
+        "expect_iocs": ["SeDebugPrivilege", "subsequently opened PID/process"],
+        "next": ["Break on AdjustTokenPrivileges.", "Confirm ERROR_NOT_ALL_ASSIGNED is not returned.", "Follow the token-enabled path to OpenProcess or service access."],
+    },
+    "embedded_resource_drop": {
+        "look_at": "Resource identifier/type and the exact buffer passed from LockResource/LoadResource into WriteFile.",
+        "why": "An embedded object is materialized on disk; its type, output path and later consumer establish intent.",
+        "behavior_hints": ["file_activity"], "dump": ["resource bytes", "output path", "WriteFile buffer"],
+        "expect_iocs": ["resource identifier", "dropped-file SHA256", "output path"],
+        "next": ["Dump the resource buffer before WriteFile.", "Hash and inspect the dropped artifact.", "Follow references to the output path and any process launch."],
+    },
+    "uac_policy_tamper": {
+        "look_at": "Full registry key, value name, type and bytes supplied to the registry write.",
+        "why": "Changing UAC/security policy can weaken host protections and materially alter later execution.",
+        "behavior_hints": ["registry_persistence"], "dump": ["registry key", "value name", "value data"],
+        "expect_iocs": ["Policies\\System", "ConsentPromptBehaviorAdmin", "DWORD policy value"],
+        "next": ["Break on RegSetValueEx/NtSetValueKey.", "Record the exact DWORD and previous value.", "Check whether elevation or reboot/logon is required."],
+    },
+    "timestamp_manipulation": {
+        "look_at": "Source and destination file handles plus creation/access/write timestamps.",
+        "why": "Copying or changing timestamps may hide a dropped artifact or preserve metadata during replacement.",
+        "behavior_hints": ["file_activity"], "dump": ["file paths", "original FILETIME values", "new FILETIME values"],
+        "expect_iocs": ["timestamp source file", "modified destination file"],
+        "next": ["Correlate both handles with CreateFile paths.", "Compare old/new timestamps.", "Do not label timestomping if values are merely restored after a benign copy."],
+    },
+    "process_launch": {
+        "look_at": "Application path, full command line, creation flags and returned PID/TID.",
+        "why": "A process launch is an execution boundary; command line and flags determine whether it is ordinary execution or a staging primitive.",
+        "behavior_hints": ["file_activity"], "dump": ["command line", "environment", "PROCESS_INFORMATION"],
+        "expect_iocs": ["child image path", "arguments", "child PID"],
+        "next": ["Break on CreateProcess.", "Capture the complete mutable command-line buffer.", "Follow the child only after confirming successful return."],
+    },
+    "file_enumeration": {
+        "look_at": "Search pattern and every returned WIN32_FIND_DATA path.",
+        "why": "The path pattern reveals collection, propagation, cleanup or targeting scope.",
+        "behavior_hints": ["file_activity"], "dump": ["search pattern", "matched paths"],
+        "expect_iocs": ["target extensions", "directories", "excluded names"],
+        "next": ["Capture the FindFirstFile pattern.", "Follow each matched path to read/write/delete/encrypt operations."],
+    },
+    "download_execute": {
+        "look_at": "Network response buffer, file write destination, and child process command line across the bounded call path.",
+        "why": "Retrieval, materialization and execution form a high-value chain only if the same artifact is shown to flow through all stages.",
+        "behavior_hints": ["network_http", "file_activity"], "dump": ["response bytes", "written file", "command line"],
+        "expect_iocs": ["download URL/host", "payload path", "payload SHA256", "child PID"],
+        "next": ["Correlate buffer hashes/paths between network and WriteFile.", "Confirm CreateProcess receives that path.", "Treat the static composition as a hypothesis until data flow is validated."],
+    },
 }
 
 SUSPICIOUS_API_BREAKPOINTS = set(API_ALIASES.values())
 
-def is_internal_symbol(value: str | None) -> bool:
+def is_internal_symbol(value: Optional[str]) -> bool:
     if not value:
         return False
     s = str(value).strip()
@@ -291,9 +378,9 @@ def is_internal_symbol(value: str | None) -> bool:
     base = re.sub(r"^_+", "", base)
     base = re.sub(r"@[0-9]+$", "", base)
     base = re.sub(r"[^A-Za-z0-9_@]", "", base)
-    return bool(re.match(r"^(FUN|SUB|LAB|DAT|UNK|PTR|OFF)_[0-9a-fA-F]+$", base))
+    return bool(re.match(r"^(FUN|SUB|LAB|DAT|UNK|PTR|OFF)_[0-9a-fA-F]+$", base, re.I))
 
-def api_base(value: str | None) -> Optional[str]:
+def api_base(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
     raw = str(value)
@@ -307,13 +394,13 @@ def api_base(value: str | None) -> Optional[str]:
     s = re.sub(r"^_+", "", s)
     s = re.sub(r"@[0-9]+$", "", s)
     s = re.sub(r"[^A-Za-z0-9_@]", "", s)
-    if not s or BAD_SYMBOL_RE.match(s) or is_internal_symbol(s):
+    if not s or BAD_SYMBOL_RE.match(s) or DATA_LABEL_RE.match(s) or is_internal_symbol(s):
         return None
     # Known APIs are canonicalized. Unknown external-looking names are kept,
     # but internal Ghidra labels such as FUN_/LAB_/DAT_ are never shown as APIs.
     return API_ALIASES.get(s.lower(), s)
 
-def normalize_api_name(value: str | None) -> Optional[str]:
+def normalize_api_name(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
     b = api_base(value)
@@ -321,7 +408,7 @@ def normalize_api_name(value: str | None) -> Optional[str]:
         return None
     return b
 
-def scan_apis(text: str | None) -> Set[str]:
+def scan_apis(text: Optional[str]) -> Set[str]:
     out: Set[str] = set()
     if not text:
         return out
@@ -347,6 +434,14 @@ def rule_by_id(rule_id: str) -> Dict[str, Any]:
     return {}
 
 def instruction_api(ins: Dict[str, Any]) -> Optional[str]:
+    mnemonic = str(ins.get("mnemonic") or "").strip().lower()
+    flow_type = str(ins.get("flow_type") or "").lower()
+    # A resolved data/string reference is not an API invocation.  Only an
+    # explicit API field or a CALL/JMP control-transfer may become call evidence.
+    if not ins.get("resolved_api") and not (
+        mnemonic.startswith("call") or mnemonic.startswith("jmp") or "call" in flow_type or "jump" in flow_type
+    ):
+        return None
     api = normalize_api_name(ins.get("resolved_target") or ins.get("resolved_api"))
     if api:
         return api
@@ -362,14 +457,19 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     string_evidence = strings tied to the function with address/source metadata.
     """
     ctx: Dict[str, Dict[str, Any]] = {}
+    known_functions = {str(fn.get("name")) for fn in raw.get("functions", []) or [] if fn.get("name")}
     for fn in raw.get("functions", []):
         name = fn.get("name") or fn.get("entry") or "unknown"
         apis: Set[str] = set()
+        mentioned_apis: Set[str] = set()
         api_evidence: Dict[str, List[str]] = defaultdict(list)
         api_mentions: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
         entry = fn.get("entry")
 
         for item in fn.get("imports", []) or []:
+            raw_item_name = str(item).replace("::", "!").split("!")[-1]
+            if raw_item_name in known_functions:
+                continue
             scanned = scan_apis(str(item))
             if scanned:
                 for api in scanned:
@@ -384,13 +484,13 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 api_mentions[api].append({"api": api, "source": "function_imports", "address": entry, "raw": str(item)})
 
         for api in scan_apis(fn.get("decompiled")):
-            apis.add(api)
-            api_evidence[api].append(entry)
+            mentioned_apis.add(api)
             api_mentions[api].append({"api": api, "source": "decompiled_text", "address": entry, "raw": api})
 
         ctx[name] = {
             "function": fn,
             "apis": apis,
+            "mentioned_apis": mentioned_apis,
             "api_evidence": api_evidence,
             "api_mentions": api_mentions,
             "strings": set(fn.get("strings", []) or []),
@@ -405,11 +505,14 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     for ins in raw.get("instructions", []):
         fname = ins.get("function") or "external"
         if fname not in ctx:
-            ctx[fname] = {"function": {"name": fname, "entry": None}, "apis": set(), "api_evidence": defaultdict(list), "api_mentions": defaultdict(list), "strings": set(), "string_evidence": [], "instruction_hints": set(), "instruction_addresses": [], "api_calls": [], "calls": set(), "unresolved_import_calls": 0}
+            ctx[fname] = {"function": {"name": fname, "entry": None}, "apis": set(), "mentioned_apis": set(), "api_evidence": defaultdict(list), "api_mentions": defaultdict(list), "strings": set(), "string_evidence": [], "instruction_hints": set(), "instruction_addresses": [], "api_calls": [], "calls": set(), "unresolved_import_calls": 0}
         c = ctx[fname]
         addr = ins.get("address")
         c["instruction_addresses"].append(addr)
         resolved = instruction_api(ins)
+        raw_resolved_name = str(ins.get("resolved_target") or ins.get("resolved_function") or "").replace("::", "!").split("!")[-1]
+        if raw_resolved_name in known_functions:
+            resolved = None
         if resolved:
             c["apis"].add(resolved)
             c["calls"].add(resolved)
@@ -470,7 +573,7 @@ def evidence_addresses(c: Dict[str, Any], evidence: List[str]) -> List[Dict[str,
                 rows.append({"address": addr, "api": api, "breakpoint": f"bp {addr}", "frida_target": api})
     return rows
 
-def build_analyst_guidance(rule_id: str, function_name: str, function_entry: str | None, evidence: List[str], addresses: List[str]) -> Dict[str, Any]:
+def build_analyst_guidance(rule_id: str, function_name: str, function_entry: Optional[str], evidence: List[str], addresses: List[str]) -> Dict[str, Any]:
     g = GUIDANCE.get(rule_id, {})
     primary_bp = addresses[0] if addresses else function_entry
     return {
@@ -625,21 +728,67 @@ def evidence_model_for_rule(rule: Dict[str, Any], fname: str, c: Dict[str, Any],
         "persistence_evidence": persistence_specific,
     }
 
+def calibrate_finding(rule: Dict[str, Any], c: Dict[str, Any], evidence_model: Dict[str, Any]) -> Tuple[str, int, Dict[str, Any]]:
+    """Calibrate confidence from evidence quality; ATT&CK labels never contribute."""
+    base = int(rule.get("confidence") or 0)
+    direct = evidence_model.get("direct_evidence") or {}
+    direct_calls = direct.get("api_calls") or []
+    direct_strings = direct.get("strings") or []
+    mentions = direct.get("api_mentions") or []
+    high_ops = len((c.get("function") or {}).get("high_pcode") or [])
+    high_complete = bool((c.get("function") or {}).get("high_pcode_complete"))
+    confidence = base
+    factors: List[Dict[str, Any]] = []
+    if direct_calls:
+        factors.append({"factor": "instruction_call_sites", "effect": 0, "count": len(direct_calls)})
+    elif mentions:
+        confidence -= 18
+        factors.append({"factor": "function_call_summary_without_instruction_site", "effect": -18, "count": len(mentions)})
+    if rule.get("string_regex") and direct_strings:
+        confidence += 2
+        factors.append({"factor": "function_local_required_string", "effect": 2, "count": len(direct_strings)})
+    if rule.get("parameter_sensitive"):
+        if high_ops:
+            effect = 3 if high_complete else 0
+            confidence += effect
+            factors.append({"factor": "high_pcode_parameter_visibility", "effect": effect, "complete": high_complete})
+        else:
+            confidence = min(confidence, 78)
+            factors.append({"factor": "parameter_flow_unavailable", "effect": "cap_78", "complete": False})
+    confidence = max(20, min(95, confidence))
+    severity = str(rule.get("severity") or "info")
+    if severity == "critical" and not (direct_calls and high_ops and high_complete):
+        severity = "high"
+        factors.append({"factor": "critical_requires_complete_direct_parameter_evidence", "effect": "severity_high"})
+    return severity, confidence, {
+        "base_rule_confidence": base, "final_confidence": confidence, "factors": factors,
+        "high_pcode_available": bool(high_ops), "high_pcode_complete": high_complete,
+        "attack_mapping_used": False, "static_only_cap": 95,
+    }
+
+
 def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     for fname, c in ctx.items():
         if fname == "external":
             continue
         for rule in RULES:
+            # MSVC's stack-cookie/report-gsfailure path captures unwind context,
+            # records IsDebuggerPresent and terminates the process after a cookie
+            # mismatch. API-presence-only rules used to promote that ubiquitous
+            # compiler helper as the first malware anti-analysis gate.
+            if rule.get("id") in {"anti_debug", "exception_anti_analysis"} and _v5_is_compiler_security_context(c):
+                continue
             matched, evidence, addresses = rule_matches(rule, c)
             if not matched:
                 continue
             addresses = addresses or [c["function"].get("entry")]
             guidance = build_analyst_guidance(rule["id"], fname, c["function"].get("entry"), evidence, addresses)
             evidence_model = evidence_model_for_rule(rule, fname, c, ctx, evidence)
+            severity, confidence, confidence_model = calibrate_finding(rule, c, evidence_model)
             guidance["confidence_note"] = evidence_model.get("confidence_reason") or guidance.get("confidence_note")
             findings.append({
-                "id": f"{rule['id']}:{fname}", "rule_id": rule["id"], "severity": rule["severity"], "confidence": rule["confidence"],
+                "id": f"{rule['id']}:{fname}", "rule_id": rule["id"], "severity": severity, "confidence": confidence,
                 "behavior": rule["behavior"], "function": fname, "function_entry": c["function"].get("entry"),
                 "evidence": evidence, "evidence_calls": evidence_addresses(c, evidence), "addresses": addresses,
                 "summary": rule["summary"], "analyst_guidance": guidance,
@@ -648,6 +797,7 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
                 "inferred_evidence": evidence_model.get("inferred_evidence"),
                 "related_evidence": evidence_model.get("related_evidence"),
                 "confidence_reason": evidence_model.get("confidence_reason"),
+                "confidence_model": confidence_model,
             })
         if c.get("unresolved_import_calls", 0) >= 8 and not c["apis"]:
             evidence = [f"{c['unresolved_import_calls']} unresolved DAT/IAT call targets"]
@@ -671,6 +821,137 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
             })
     findings.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry")), f.get("function") or ""))
     return findings
+
+
+INTERPROCEDURAL_RULE_IDS = {"http_c2", "socket_network", "process_injection", "process_hollowing", "download_execute"}
+
+
+def build_interprocedural_findings(
+    raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], existing: List[Dict[str, Any]],
+    pcode_analysis: Optional[Dict[str, Any]] = None,
+    max_depth: int = 2, max_nodes: int = 64,
+) -> List[Dict[str, Any]]:
+    """Compose strong behaviors across a small, explicit call neighborhood.
+
+    Static API presence outside this bounded graph is never combined.  A rule
+    must be satisfied by at least two related functions, and every evidence row
+    retains its source function/call site.  This prevents isolated names such as
+    VirtualAllocEx from becoming a process-injection claim.
+    """
+    _, callees = build_call_graph(raw)
+    all_parameter_bindings = (pcode_analysis or {}).get("interprocedural_parameter_bindings") or []
+    all_return_uses = (pcode_analysis or {}).get("internal_return_uses") or []
+    existing_ids = {item.get("id") for item in existing}
+    output: List[Dict[str, Any]] = []
+    for root, root_ctx in ctx.items():
+        if root == "external" or root_ctx.get("function", {}).get("code_class") in {"compiler_runtime", "system_api", "import_thunk"}:
+            continue
+        neighborhood: List[str] = []
+        queue: List[Tuple[str, int]] = [(root, 0)]
+        seen: Set[str] = set()
+        while queue and len(neighborhood) < max_nodes:
+            name, depth = queue.pop(0)
+            if name in seen or name not in ctx:
+                continue
+            seen.add(name); neighborhood.append(name)
+            if depth < max_depth:
+                for child in sorted(callees.get(name, set()), key=lambda n: hex_int(ctx.get(n, {}).get("function", {}).get("entry"))):
+                    queue.append((child, depth + 1))
+        if len(neighborhood) < 2:
+            continue
+        api_sources: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for name in neighborhood:
+            c = ctx[name]
+            calls_by_api = defaultdict(list)
+            for call in c.get("api_calls", []) or []:
+                calls_by_api[call.get("api")].append(call)
+            for api in c.get("apis", set()):
+                sites = calls_by_api.get(api) or []
+                if sites:
+                    for site in sites:
+                        api_sources[api].append({"function": name, "address": site.get("address"), "api": api, "source": "instruction_call"})
+                else:
+                    api_sources[api].append({"function": name, "address": c.get("function", {}).get("entry"), "api": api, "source": "resolved_function_call_summary"})
+        available = set(api_sources)
+        for rule in RULES:
+            if rule.get("id") not in INTERPROCEDURAL_RULE_IDS:
+                continue
+            matched_groups: List[str] = []
+            rows: List[Dict[str, Any]] = []
+            matched = True
+            for group in rule.get("groups", []):
+                choices = sorted(set(group) & available)
+                if not choices:
+                    matched = False; break
+                chosen = choices[0]
+                matched_groups.append(chosen)
+                rows.extend(api_sources[chosen][:4])
+            source_functions = sorted({row.get("function") for row in rows if row.get("function")})
+            parameter_evidence = [
+                binding for binding in all_parameter_bindings
+                if binding.get("caller") in neighborhood and binding.get("callee") in neighborhood
+                and (binding.get("caller") in source_functions or binding.get("callee") in source_functions)
+                and any(origin.get("origin_kind") not in {None, "unresolved"} for origin in binding.get("origins", []) or [])
+            ][:24]
+            bindings_by_origin: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+            for binding in parameter_evidence:
+                for origin in binding.get("origins", []) or []:
+                    if origin.get("id"):
+                        bindings_by_origin[(str(binding.get("caller")), str(origin.get("id")))].append(binding)
+            linked_parameter_evidence = []
+            for bindings in bindings_by_origin.values():
+                if len({item.get("callee") for item in bindings}) >= 2:
+                    linked_parameter_evidence.extend(bindings)
+            linked_parameter_evidence = linked_parameter_evidence[:24]
+            return_evidence = [
+                row for row in all_return_uses
+                if row.get("producer_function") in neighborhood and row.get("consumer_function") in neighborhood
+                and row.get("consumer_api") in matched_groups
+            ][:24]
+            finding_id = "%s:interprocedural:%s" % (rule["id"], root)
+            if (
+                not matched or len(source_functions) < 2 or finding_id in existing_ids
+                or (rule.get("requires_parameter_link_interprocedural") and not (linked_parameter_evidence or return_evidence))
+            ):
+                continue
+            addresses = sorted({row.get("address") for row in rows if row.get("address")}, key=hex_int)
+            guidance = build_analyst_guidance(rule["id"], root, root_ctx.get("function", {}).get("entry"), matched_groups, addresses)
+            has_parameter_link = bool(linked_parameter_evidence or return_evidence)
+            confidence = max(40, int(rule["confidence"]) - (6 if has_parameter_link else 20))
+            guidance["confidence_note"] = (
+                "The API stages are connected by bounded High P-code caller/parameter or return-use evidence. This is static value-flow evidence, not proof of runtime reachability or mutation."
+                if has_parameter_link else
+                "The API stages are composed only from a bounded caller/callee topology. No parameter link was recovered; confirm shared data and runtime reachability before treating the chain as executed."
+            )
+            output.append({
+                "id": finding_id, "rule_id": rule["id"], "severity": rule["severity"],
+                "confidence": confidence, "behavior": rule["behavior"],
+                "function": root, "function_entry": root_ctx.get("function", {}).get("entry"),
+                "evidence": matched_groups, "evidence_calls": rows, "addresses": addresses,
+                "summary": rule["summary"], "analyst_guidance": guidance,
+                "evidence_scope": "bounded_interprocedural_parameter" if has_parameter_link else "bounded_interprocedural_topology",
+                "parameter_evidence": linked_parameter_evidence, "parameter_context": parameter_evidence, "return_evidence": return_evidence,
+                "confidence_model": {
+                    "base_rule_confidence": int(rule["confidence"]),
+                    "final_confidence": confidence,
+                    "parameter_or_return_link": has_parameter_link,
+                    "topology_only_penalty": 0 if has_parameter_link else 20,
+                    "static_only_cap": 95,
+                    "attack_mapping_used": False,
+                },
+                "evidence_model": {
+                    "evidence_strength": "interprocedural_parameter_static" if has_parameter_link else "interprocedural_topology_static",
+                    "direct_evidence": {"api_calls": rows, "api_mentions": [], "strings": [], "instruction_hints": []},
+                    "inferred_evidence": {"functions": source_functions, "max_depth": max_depth, "parameter_bindings": linked_parameter_evidence, "return_uses": return_evidence},
+                    "confidence_reason": guidance["confidence_note"],
+                },
+                "direct_evidence": {"api_calls": rows, "api_mentions": [], "strings": [], "instruction_hints": []},
+                "inferred_evidence": {"functions": source_functions, "max_depth": max_depth, "parameter_bindings": linked_parameter_evidence, "return_uses": return_evidence},
+                "related_evidence": {"callees": source_functions[1:], "callers": []},
+                "confidence_reason": guidance["confidence_note"],
+            })
+    output.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry"))))
+    return output
 
 def function_score(severity: str, confidence: int, import_count: int, string_count: int, chain_count: int = 0) -> int:
     return SEVERITY_ORDER.get(severity, 0) * 100 + confidence + min(import_count, 12) * 4 + min(string_count, 8) * 2 + min(chain_count, 4) * 15
@@ -736,6 +1017,28 @@ def _edge_to(e: Dict[str, Any]) -> str:
 
 def _edge_type(e: Dict[str, Any]) -> str:
     return str(e.get("type") or e.get("kind") or e.get("flow_type") or "").lower()
+
+def normalize_cfg_edge_roles(edges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Assign IDA-style taken/not-taken/normal roles without losing FlowType."""
+    normalized = [dict(edge) for edge in edges]
+    conditional_sources: Set[str] = set()
+    for edge in normalized:
+        role = str(edge.get("branch_role") or edge.get("edge_role") or "").lower().replace("-", "_")
+        flow = _edge_type(edge)
+        if role in {"taken", "true"} or ("conditional" in flow and "unconditional" not in flow):
+            conditional_sources.add(_edge_from(edge))
+    for edge in normalized:
+        role = str(edge.get("branch_role") or edge.get("edge_role") or "").lower().replace("-", "_")
+        flow = _edge_type(edge)
+        if role in {"not_taken", "false"} or "false" in flow or "not_taken" in flow:
+            edge["branch_role"] = "not_taken"
+        elif role in {"taken", "true"} or "true" in flow or ("conditional" in flow and "unconditional" not in flow):
+            edge["branch_role"] = "taken"
+        elif "fall" in flow and _edge_from(edge) in conditional_sources:
+            edge["branch_role"] = "not_taken"
+        else:
+            edge["branch_role"] = "normal"
+    return normalized
 
 def _hex_in_text(s: Any) -> Optional[str]:
     m = re.search(r"0x[0-9a-fA-F]+|\b[0-9a-fA-F]{6,16}\b", str(s or ""))
@@ -958,7 +1261,7 @@ def infer_analyst_role(c: Dict[str, Any], summ: Optional[Dict[str, Any]], caller
         return "Dispatcher / control hub"
     return "Context function"
 
-def build_interprocedural_graph(
+def build_interprocedural_graph_legacy_v8(
     raw: Dict[str, Any],
     ctx: Dict[str, Dict[str, Any]],
     function_summaries: List[Dict[str, Any]],
@@ -1170,7 +1473,7 @@ def build_interprocedural_graph(
         },
     }
 
-def api_sequence_hypothesis(apis: List[str], behavior: str | None) -> str:
+def api_sequence_hypothesis(apis: List[str], behavior: Optional[str]) -> str:
     """Generate a specific, actionable analysis hypothesis from the observed API sequence."""
     seq = set(apis)
     # Crypto + Network -> config decode feeding C2
@@ -1381,8 +1684,86 @@ def build_recommended_route(fname: str, upstream: List[str], downstream: List[st
 def build_behavior_chains(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     callers, callees = build_call_graph(raw)
     chains = [build_behavior_chain_for_finding(f, ctx, callers, callees) for f in findings]
+    for chain in chains:
+        chain["chain_kind"] = "semantic_behavior"
+        chain["confirmed_behavior"] = True
     chains.sort(key=lambda c: (-SEVERITY_ORDER.get(c.get("severity"), 0), -int(c.get("confidence", 0)), hex_int(c.get("function_entry"))))
     return chains
+
+
+def build_structural_investigation_chain(
+    raw: Dict[str, Any], interprocedural_graph: Dict[str, Any], call_transitions: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Keep the analyst moving when no behavior rule is defensibly proven.
+
+    This is deliberately not a malware finding.  It is a navigation route
+    derived from Entry/Main/call evidence and is explicitly labelled as an
+    unconfirmed structural investigation.
+    """
+    itinerary = (interprocedural_graph or {}).get("analysis_itinerary") or {}
+    route_steps = itinerary.get("steps") or []
+    if not route_steps:
+        return None
+    entry = itinerary.get("entry") or {}
+    main = itinerary.get("main_candidate") or {}
+    transition_by_site = {
+        row.get("call_site"): row for row in call_transitions if row.get("call_site")
+    }
+    analyst_steps = []
+    detail_steps = []
+    for index, step in enumerate(route_steps[:24], 1):
+        function = step.get("function")
+        address = step.get("call_site") or step.get("entry")
+        transition = transition_by_site.get(step.get("call_site")) or {}
+        purpose = step.get("purpose") or transition.get("purpose") or "Inspect this function's direct calls, branches, inputs, and side effects."
+        prefix = "START" if index == 1 else "FOLLOW"
+        analyst_steps.append(
+            "[%d] %s %s at %s: %s" % (index, prefix, function or "unresolved function", address or "unknown", purpose)
+        )
+        detail_steps.append({
+            "step": index,
+            "address": address,
+            "api": None,
+            "role": step.get("phase") or step.get("kind") or "structural_call",
+            "function": function,
+            "caller": step.get("caller"),
+            "breakpoint": "bp %s" % address if address else None,
+            "action": step.get("analyst_action") or "Follow the static call edge and verify purpose before assigning behavior.",
+            "purpose": purpose,
+            "analyst_question": "What inputs enter this function, which branches gate execution, and what observable side effects can be proven?",
+            "parameter_tracking": [],
+            "return_tracking": {},
+            "dump_targets": [],
+            "expected_iocs": [],
+            "behavior_hints": [],
+        })
+    root_function = main.get("function") or entry.get("function") or route_steps[0].get("function")
+    root_entry = main.get("entry") or entry.get("address") or route_steps[0].get("entry")
+    return {
+        "id": "chain:structural:%s" % (root_function or "entry"),
+        "chain_kind": "structural_investigation",
+        "confirmed_behavior": False,
+        "behavior": "Structural Investigation Route",
+        "severity": "info",
+        "confidence": int(main.get("confidence") or 40),
+        "function": root_function,
+        "function_entry": root_entry,
+        "upstream_callers": [],
+        "downstream_callees": [step.get("function") for step in route_steps[1:8] if step.get("function") and step.get("function") != root_function],
+        "api_sequence": [],
+        "chain_hypothesis": "No semantic malware behavior was confirmed. This route preserves the statically evidenced Entry/Main/CALL order for manual verification.",
+        "chain_summary": itinerary.get("summary") or "Follow the exported call topology without treating navigation as confirmed behavior.",
+        "steps": detail_steps,
+        "analyst_steps": analyst_steps,
+        "recommended_route": analyst_steps,
+        "dynamic_plan": [],
+        "behavior_hints": [],
+        "expected_evidence": {"buffers_to_dump": [], "expected_iocs": []},
+        "limitations": [
+            "This is a structural route, not a behavior finding.",
+            "Packed or dynamically resolved code may hide APIs and strings from static analysis.",
+        ],
+    }
 
 def build_function_summaries(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], findings: List[Dict[str, Any]], chains: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     by_fn: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -1633,15 +2014,105 @@ def build_breakpoint_candidates(raw: Dict[str, Any], findings: List[Dict[str, An
                     "return_tracking": return_tracking_for_api(api),
                     "api_purpose": (get_api_knowledge(api) or {}).get("purpose"),
                     "analyst_question": (get_api_knowledge(api) or {}).get("analyst_question"),
+                    "breakpoint_kind": "semantic_api",
+                    "semantic_fallback": False,
                 })
     seen = set(); out = []
     for c in candidates:
-        key = (c["address"], c["api"], c["function"])
+        key = c["address"]
         if key in seen:
             continue
         seen.add(key); out.append(c)
     out.sort(key=lambda x: (-SEVERITY_ORDER.get(x["severity"], 0), -int(x.get("confidence", 0)), hex_int(x.get("address"))))
     return out
+
+
+def build_structural_breakpoint_candidates(
+    raw: Dict[str, Any], interprocedural_graph: Dict[str, Any], instructions: List[Dict[str, Any]], limit: int = 16,
+) -> List[Dict[str, Any]]:
+    """Return honest navigation breakpoints when semantic rules yield none."""
+    itinerary = (interprocedural_graph or {}).get("analysis_itinerary") or {}
+    candidates: List[Dict[str, Any]] = []
+
+    def add(address: Any, function: Any, label: str, reason: str, question: str, confidence: int, kind: str) -> None:
+        if not address or len(candidates) >= limit:
+            return
+        candidates.append({
+            "address": address,
+            "function": function,
+            "api": label,
+            "breakpoint_kind": kind,
+            "semantic_fallback": True,
+            "reason": reason,
+            "severity": "info",
+            "confidence": confidence,
+            "x64dbg": "bp %s" % address,
+            "ida": "set breakpoint at %s" % address,
+            "behavior_hints": [],
+            "dump_targets": [],
+            "expected_iocs": [],
+            "analyst_action": "Break here, record arguments/registers and follow the next statically resolved control transfer.",
+            "parameter_tracking": [],
+            "return_tracking": {},
+            "api_purpose": reason,
+            "analyst_question": question,
+        })
+
+    entry = itinerary.get("entry") or {}
+    entry_address = entry.get("address") or (raw.get("sample") or {}).get("entry_point")
+    entry_function = entry.get("function") or _v5_function_at_address(raw, entry_address)
+    add(
+        entry_address, entry_function, "EntryPoint", "Initial control-transfer anchor from the PE header.",
+        "Which startup calls lead from the PE entry point into user-controlled logic?", 100, "entry_point",
+    )
+
+    main = itinerary.get("main_candidate") or {}
+    add(
+        main.get("call_site") or main.get("entry"), main.get("function"), "Main transition",
+        "Statically ranked transition from startup into the proposed Main function.",
+        "Does this transition enter user behavior, or another compiler/runtime bridge?", int(main.get("confidence") or 55), "main_transition",
+    )
+
+    for callback in raw.get("tls_callbacks") or (raw.get("pe_metadata") or {}).get("tls_callbacks") or []:
+        address = callback.get("va") or callback.get("address")
+        add(
+            address, _v5_function_at_address(raw, address), "TLS callback", "PE TLS callback executes before the normal entry route.",
+            "What initialization or anti-analysis behavior occurs before EntryPoint?", 90, "tls_callback",
+        )
+
+    for step in (itinerary.get("steps") or [])[1:]:
+        add(
+            step.get("call_site") or step.get("entry"), step.get("caller") or step.get("function"),
+            "Route CALL", step.get("purpose") or "Call site in the ordered static analysis itinerary.",
+            "Which arguments cross this call, and does the callee's observed behavior match its structural role?",
+            int(step.get("confidence") or 50), "itinerary_call",
+        )
+
+    for instruction in instructions:
+        mnemonic = str(instruction.get("mnemonic") or "").lower()
+        if not (mnemonic.startswith("call") or mnemonic.startswith("jmp")):
+            continue
+        if instruction.get("resolved_api") or instruction.get("resolved_target") or instruction.get("call_transition"):
+            continue
+        raw_target = instruction.get("raw_target") or instruction.get("operands")
+        if not raw_target:
+            continue
+        add(
+            instruction.get("address"), instruction.get("function"), "Unresolved %s" % mnemonic.upper(),
+            "Indirect or unresolved control transfer may hide dynamically resolved behavior.",
+            "What address is computed at runtime, where was it written, and which module/function owns the target?",
+            45, "unresolved_control_transfer",
+        )
+
+    seen = set()
+    output = []
+    for candidate in candidates:
+        key = candidate.get("address")
+        if key in seen:
+            continue
+        seen.add(key)
+        output.append(candidate)
+    return output[:limit]
 
 def extract_iocs(raw: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
     domain_re = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
@@ -1655,7 +2126,7 @@ def extract_iocs(raw: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
         for kind, rgx in [("urls", url_re), ("ips", ip_re), ("domains", domain_re)]:
             for m in rgx.finditer(val):
                 v = m.group(0).strip('.,;:')
-                if v.lower().endswith((".dll", ".exe")):
+                if v.lower().endswith((".dll", ".exe", ".ocx", ".sys", ".scr", ".drv", ".cpl", ".mui", ".pdb", ".manifest")):
                     continue
                 key = (kind, v.lower())
                 if key in seen:
@@ -1805,16 +2276,51 @@ def build_function_details(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], 
         }
     return out
 
-def build_analyst_workflow(findings: List[Dict[str, Any]], chains: List[Dict[str, Any]], breakpoints: List[Dict[str, Any]], iocs: Dict[str, List[Dict[str, str]]]) -> Dict[str, Any]:
+def build_analyst_workflow(
+    findings: List[Dict[str, Any]], chains: List[Dict[str, Any]], breakpoints: List[Dict[str, Any]],
+    iocs: Dict[str, List[Dict[str, str]]], interprocedural_graph: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     top = findings[0] if findings else None
     if not top:
+        itinerary = (interprocedural_graph or {}).get("analysis_itinerary") or {}
+        route_steps = itinerary.get("steps") or []
+        entry = itinerary.get("entry") or {}
+        main = itinerary.get("main_candidate") or {}
+        top_function = main.get("function") or entry.get("function") or (route_steps[0].get("function") if route_steps else None)
+        next_steps = []
+        for index, step in enumerate(route_steps[:12], 1):
+            next_steps.append(
+                "[%d] %s at %s: %s" % (
+                    index, step.get("function") or "unresolved function",
+                    step.get("call_site") or step.get("entry") or "unknown",
+                    step.get("analyst_action") or step.get("purpose") or "Inspect direct calls and branch gates.",
+                )
+            )
+        if not next_steps:
+            next_steps = [
+                "Start at the PE EntryPoint and enumerate direct internal CALL targets.",
+                "Resolve indirect CALL/JMP targets before assigning behavior.",
+                "Review strings and imports; packed code may require runtime validation.",
+            ]
         return {
-            "priority": "No strong semantic finding yet.",
-            "next_steps": ["Check API tab for resolved imports.", "Improve import resolution if many DAT_/IAT calls remain unresolved.", "Run dynamic baseline watchers if static signal is weak."],
-            "top_function": None,
+            "mode": "structural_fallback",
+            "evidence_status": "no_confirmed_semantic_finding",
+            "priority": "Follow the static Entry/Main/CALL route; no malware behavior is confirmed yet.",
+            "why": itinerary.get("summary") or "The disassembler recovered structural evidence but behavior rules did not receive enough resolved API/string evidence.",
+            "next_steps": next_steps,
+            "top_function": top_function,
+            "break_here_first": (breakpoints[0].get("address") if breakpoints else entry.get("address")),
+            "top_breakpoints": breakpoints[:8],
+            "top_chain": chains[0] if chains else None,
+            "current_iocs": iocs,
+            "limitations": [
+                "Structural navigation is not a behavior finding.",
+                "Packed or dynamically resolved code can suppress static API evidence.",
+            ],
         }
     g = top.get("analyst_guidance", {})
     return {
+        "mode": "semantic_findings",
         "priority": f"Start with {top.get('function')} because it matched {top.get('behavior')}.",
         "top_function": top.get("function"),
         "why": g.get("why_important"),
@@ -1834,7 +2340,8 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
     out: Dict[str, Any] = {}
     for fname, graph in (raw.get("basic_blocks") or {}).items():
         g = dict(graph)
-        edges = g.get("edges", []) or []
+        edges = normalize_cfg_edge_roles(g.get("edges", []) or [])
+        g["edges"] = edges
         nodes = []
         explanations: List[Dict[str, Any]] = []
         for n in g.get("nodes", []) or []:
@@ -1885,11 +2392,62 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
         out[fname] = g
     return out
 
+def merge_pe_context(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge bounded PE-header facts without replacing Ghidra evidence."""
+    pe = raw.get("pe_metadata") or {}
+    if not isinstance(pe, dict) or not pe.get("valid_pe"):
+        return raw
+    merged = dict(raw)
+    sample = dict(raw.get("sample") or {})
+    for key, value in {
+        "arch": pe.get("architecture"),
+        "image_base": pe.get("image_base"),
+        "entry_point": pe.get("entry_point_va"),
+        "subsystem": pe.get("subsystem"),
+        "compile_timestamp_utc": pe.get("compile_timestamp_utc"),
+        "dll_characteristics": pe.get("dll_characteristic_flags"),
+    }.items():
+        if value not in (None, "", []):
+            sample.setdefault(key, value)
+    merged["sample"] = sample
+
+    pe_sections = pe.get("sections") or []
+    by_name: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for item in pe_sections:
+        by_name[str(item.get("name") or "").strip().lower()].append(item)
+    sections = []
+    for index, section in enumerate(raw.get("sections") or []):
+        item = dict(section)
+        candidates = by_name.get(str(item.get("name") or "").strip().lower()) or []
+        # Never merge PE-header facts positionally: Ghidra memory blocks may
+        # include synthetic/header blocks whose indices do not match PE sections.
+        pe_section = candidates.pop(0) if candidates else {}
+        for key in (
+            "virtual_address", "virtual_address_rva", "virtual_size", "raw_offset", "raw_size",
+            "characteristics", "characteristic_flags", "entropy", "sha256", "raw_data_truncated",
+        ):
+            if key in pe_section:
+                item.setdefault(key, pe_section[key])
+        sections.append(item)
+    if not sections:
+        sections = list(pe_sections)
+    merged["sections"] = sections
+    return merged
+
+
 def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
+    raw = merge_pe_context(raw)
     enriched_functions, fn_class_map = enrich_code_classes(raw)
     raw = {**raw, "functions": enriched_functions}
     ctx = collect_function_context(raw)
+    try:
+        preliminary_pcode = analyze_pcode(raw, raw.get("instructions", []) or [], instruction_api)
+    except Exception:
+        # Optional High P-code must never suppress established static results.
+        preliminary_pcode = None
     findings = build_findings(raw, ctx)
+    findings.extend(build_interprocedural_findings(raw, ctx, findings, preliminary_pcode))
+    findings.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry")), f.get("function") or ""))
     behavior_chains = build_behavior_chains(raw, ctx, findings)
     function_summaries = build_function_summaries(raw, ctx, findings, behavior_chains)
     function_details = build_function_details(raw, ctx, findings, behavior_chains)
@@ -1908,13 +2466,36 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         api_counter.update(c["apis"])
     iocs = extract_iocs(raw)
     ioc_function_map = build_ioc_function_map(raw, ctx, iocs)
-    analyst_workflow = build_analyst_workflow(findings, behavior_chains, breakpoint_candidates, iocs)
     interprocedural_graph = build_interprocedural_graph(raw, ctx, function_summaries, findings)
+    if not behavior_chains:
+        structural_chain = build_structural_investigation_chain(raw, interprocedural_graph, call_transitions)
+        if structural_chain:
+            behavior_chains.append(structural_chain)
+    if not breakpoint_candidates:
+        breakpoint_candidates = build_structural_breakpoint_candidates(raw, interprocedural_graph, instructions)
+    analyst_workflow = build_analyst_workflow(
+        findings, behavior_chains, breakpoint_candidates, iocs, interprocedural_graph,
+    )
     static_pipeline = run_static_pipeline(raw, instructions, findings, instruction_api)
+    # High P-code is an internal, bounded normalization input. Keep compact
+    # origin/API facts and coverage metadata in the analyst result, but do not
+    # copy large operation arrays into the main semantic JSON.
+    public_functions = []
+    for function in raw.get("functions", []) or []:
+        item = dict(function)
+        high_count = len(item.get("high_pcode") or [])
+        item.pop("high_pcode", None)
+        item.setdefault("deep_analysis", {})["normalized_high_pcode_op_count"] = high_count
+        public_functions.append(item)
     return {
         "schema_version": SCHEMA_VERSION,
-        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v9-static-pcode-pipeline"},
+        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v9-targeted-pcode-pipeline"},
         "sample": raw.get("sample", {}),
+        "export_mode": raw.get("export_mode", "legacy"),
+        "export_limits": raw.get("export_limits", {}),
+        "export_budget": raw.get("export_budget", {}),
+        "deep_analysis": raw.get("deep_analysis", {}),
+        "export_warnings": raw.get("export_warnings", []),
         "pipeline": static_pipeline["pipeline"],
         "analyst_workflow": analyst_workflow,
         "executive_summary": {
@@ -1926,7 +2507,11 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "top_functions": [{"name": f.get("name"), "entry": f.get("entry"), "severity": f.get("severity"), "summary": f.get("summary")} for f in function_summaries[:8]],
         },
         "sections": raw.get("sections", []),
-        "functions": raw.get("functions", []),
+        "pe_metadata": raw.get("pe_metadata", {}),
+        "resources": (raw.get("pe_metadata") or {}).get("resources", []),
+        "tls_callbacks": (raw.get("pe_metadata") or {}).get("tls_callbacks", []),
+        "overlay": (raw.get("pe_metadata") or {}).get("overlay", {"present": False, "size": 0}),
+        "functions": public_functions,
         "function_details": function_details,
         "call_transitions": call_transitions,
         "function_summaries": function_summaries,
@@ -1942,6 +2527,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "findings": findings,
         "behavior_chains": behavior_chains,
         "interprocedural_graph": interprocedural_graph,
+        "analysis_itinerary": interprocedural_graph.get("analysis_itinerary", {}),
         "pcode_analysis": static_pipeline["pcode_analysis"],
         "evidence_graph": static_pipeline["evidence_graph"],
         "breakpoint_candidates": breakpoint_candidates,
@@ -1952,14 +2538,31 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "runtime_helper_function_count": sum(1 for f in raw.get("functions", []) if f.get("code_class") == "compiler_runtime"),
             "import_thunk_function_count": sum(1 for f in raw.get("functions", []) if f.get("code_class") == "import_thunk"),
             "import_count": len(raw.get("imports", [])), "export_count": len(raw.get("exports", [])), "basic_block_function_count": len(raw.get("basic_blocks", {})), "string_count": len(raw.get("strings", [])),
+            "api_count": len(api_counter),
+            "resolved_api_call_count": sum(len(c.get("api_calls") or []) for c in ctx.values()),
             "xref_count": len(raw.get("xrefs", [])), "finding_count": len(findings),
             "behavior_chain_count": len(behavior_chains),
-            "breakpoint_candidate_count": len(breakpoint_candidates), "ioc_count": sum(len(v) for v in iocs.values()),
+            "confirmed_behavior_chain_count": sum(1 for chain in behavior_chains if chain.get("confirmed_behavior", True)),
+            "structural_investigation_chain_count": sum(1 for chain in behavior_chains if chain.get("chain_kind") == "structural_investigation"),
+            "decompile_skipped_count": int((raw.get("stats", {}) or {}).get("decompile_skipped_count") or (raw.get("export_budget", {}) or {}).get("skipped_functions") or 0),
+            "high_pcode_truncated_function_count": int((raw.get("export_budget", {}) or {}).get("high_pcode_truncated_functions") or 0),
+            "raw_pcode_truncated": bool((raw.get("export_budget", {}) or {}).get("raw_pcode_truncated")),
+            "breakpoint_candidate_count": len(breakpoint_candidates),
+            "semantic_breakpoint_candidate_count": sum(1 for item in breakpoint_candidates if not item.get("semantic_fallback")),
+            "structural_breakpoint_candidate_count": sum(1 for item in breakpoint_candidates if item.get("semantic_fallback")),
+            "ioc_count": sum(len(v) for v in iocs.values()),
             "call_transition_count": len(call_transitions),
             "interprocedural_node_count": interprocedural_graph["stats"]["node_count"],
             "interprocedural_edge_count": interprocedural_graph["stats"]["edge_count"],
             "raw_pcode_op_count": static_pipeline["pcode_analysis"]["stats"]["raw_op_count"],
             "high_pcode_op_count": static_pipeline["pcode_analysis"]["stats"]["high_op_count"],
+            "internal_pcode_call_count": static_pipeline["pcode_analysis"]["stats"].get("internal_call_count", 0),
+            "interprocedural_parameter_binding_count": static_pipeline["pcode_analysis"]["stats"].get("parameter_binding_count", 0),
+            "internal_return_use_count": static_pipeline["pcode_analysis"]["stats"].get("internal_return_use_count", 0),
+            "constant_origin_percent": static_pipeline["pcode_analysis"]["stats"].get("constant_origin_percent", 0.0),
+            "deep_candidate_count": int((raw.get("deep_analysis", {}) or {}).get("candidate_count") or 0),
+            "deep_analyzed_count": int((raw.get("deep_analysis", {}) or {}).get("analyzed_count") or 0),
+            "deep_coverage_percent": float((raw.get("deep_analysis", {}) or {}).get("coverage_percent") or 0.0),
             "evidence_graph_node_count": static_pipeline["evidence_graph"]["stats"]["node_count"],
             "evidence_graph_edge_count": static_pipeline["evidence_graph"]["stats"]["edge_count"],
         },
@@ -2039,6 +2642,498 @@ def _v5_direct_function_edges_from_instructions(raw: Dict[str, Any]) -> Dict[str
             out[src].append({"from": src, "to": dst, "kind": "tail_jump" if m == "jmp" else "call_function", "address": ins.get("address"), "mnemonic": m, "target_text": str(target_text)})
     return out
 
+def _v5_is_compiler_security_context(c: Dict[str, Any]) -> bool:
+    """Recognize MSVC cookie/report-gsfailure helpers from behavior, not names."""
+    apis = set(c.get("apis") or [])
+    crash_path = {
+        "RtlCaptureContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind",
+        "UnhandledExceptionFilter", "SetUnhandledExceptionFilter",
+        "GetCurrentProcess", "TerminateProcess",
+    }
+    callers = (c.get("function") or {}).get("callers") or []
+    return (
+        "TerminateProcess" in apis
+        and len(apis & crash_path) >= 4
+        and len(callers) >= 3
+    )
+
+def _v5_function_is_compiler_security(raw: Dict[str, Any], name: str) -> bool:
+    fn = next((item for item in raw.get("functions", []) or [] if item.get("name") == name), {})
+    apis = set(fn.get("callees") or []) | set(fn.get("imports") or [])
+    crash_path = {
+        "RtlCaptureContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind",
+        "KERNEL32.DLL!RtlLookupFunctionEntry", "KERNEL32.DLL!RtlVirtualUnwind",
+        "UnhandledExceptionFilter", "SetUnhandledExceptionFilter",
+        "GetCurrentProcess", "TerminateProcess",
+    }
+    return (
+        "TerminateProcess" in apis
+        and len(apis & crash_path) >= 4
+        and len(fn.get("callers") or []) >= 3
+    )
+
+def _v5_itinerary_api_names(raw: Dict[str, Any], name: str, node: Optional[Dict[str, Any]] = None) -> Set[str]:
+    fn = next((item for item in raw.get("functions", []) or [] if item.get("name") == name), {})
+    names = set(fn.get("callees") or []) | set(fn.get("imports") or [])
+    if node:
+        names |= set(node.get("direct_api_names") or [])
+    return {str(item).split("!")[-1] for item in names if item}
+
+def _v5_itinerary_is_noise(raw: Dict[str, Any], name: str, node: Optional[Dict[str, Any]] = None) -> Tuple[bool, Optional[str]]:
+    node = node or {}
+    norm = _v5_norm_name(name)
+    code_class = node.get("code_class")
+    if code_class in {"compiler_runtime", "import_thunk", "system_api"}:
+        return True, "Compiler/runtime or import-thunk support code."
+    if _v5_function_is_compiler_security(raw, name):
+        return True, "MSVC stack-cookie/report-gsfailure path; not a primary malware behavior stage."
+    runtime_tokens = (
+        "security_check_cookie", "report_gsfailure", "chkstk", "invalid_parameter",
+        "rtc_", "nmsg_", "cinit", "cexit", "initterm", "crtcor", "msgbanner",
+        "mtinit", "wsetargv", "wsetenvp", "heap_init", "ioinit", "wwincmdln",
+        "getenvironmentstrings", "getcommandline", "getstartupinfo", "amsg_exit",
+    )
+    if any(token in norm for token in runtime_tokens):
+        return True, "Compiler/runtime initialization, validation, or cleanup helper."
+    apis = _v5_itinerary_api_names(raw, name, node)
+    if int(node.get("size") or 0) <= 96 and apis & {"ExitProcess", "crtCorExitProcess"}:
+        return True, "Small CRT termination wrapper reached from startup/error handling."
+    return False, None
+
+def _v5_itinerary_behavior(raw: Dict[str, Any], name: str, node: Dict[str, Any]) -> Dict[str, Any]:
+    fn = next((item for item in raw.get("functions", []) or [] if item.get("name") == name), {})
+    apis = _v5_itinerary_api_names(raw, name, node)
+    # Orchestrators frequently delegate the concrete WinINet/WinHTTP call to a
+    # one-hop helper. Include that bounded evidence without flattening the full
+    # descendant graph into the current function.
+    for callee in fn.get("callees") or []:
+        if callee in {item.get("name") for item in raw.get("functions", []) or []}:
+            apis |= _v5_itinerary_api_names(raw, callee)
+    strings = {str(item) for item in (fn.get("strings") or [])}
+    text = " ".join(strings).lower()
+
+    def result(phase: str, title: str, purpose: str, action: str, side_effects: List[str]) -> Dict[str, Any]:
+        evidence = sorted(apis)[:10] + sorted(strings)[:8]
+        return {
+            "phase": phase,
+            "title": title,
+            "purpose": purpose,
+            "analyst_action": action,
+            "side_effects": side_effects,
+            "evidence": evidence,
+        }
+
+    if (apis & {"RegSetValueExA", "RegSetValueExW", "NtSetValueKey"}) and ("currentversion\\run" in text or "runonce" in text):
+        return result(
+            "setup", "Install persistence",
+            "Build a destination path, copy the sample, and register it for autorun.",
+            "Open this function first; record source/destination paths and the complete registry value name/data.",
+            ["Copies or relocates the executable", "Writes an autorun registry value"],
+        )
+    if (apis & {"FindResourceA", "FindResourceW", "LoadResource", "LockResource"}) and (apis & {"WriteFile", "CreateFileA", "CreateFileW"}):
+        return result(
+            "configuration", "Extract embedded resource",
+            "Read a PE resource and materialize it as a file or configuration buffer.",
+            "Follow the resource pointer into WriteFile and capture the resource type, identifier, destination, and byte count.",
+            ["Reads an embedded PE resource", "Creates or overwrites a local artifact"],
+        )
+    config_tokens = {"uri", "exec", "file", "conf", "exit", "sleep", "encode"}
+    if len({token for token in config_tokens if token in text}) >= 3 or ((apis & {"sscanf", "FID_conflict:sscanf"}) and "sleep" in text):
+        return result(
+            "configuration", "Parse configuration",
+            "Decode named configuration fields that control C2, command, file, exit, sleep, or encoding behavior.",
+            "Map each parsed field to its destination structure offset and note which later functions consume it.",
+            ["Populates the runtime configuration structure"],
+        )
+    if (apis & {"InternetOpenA", "InternetOpenW", "InternetConnectA", "InternetConnectW", "WinHttpConnect", "HttpOpenRequestA", "HttpOpenRequestW"}) or ((apis & {"GetComputerNameA", "GetComputerNameW"}) and any("querysysteminformation" in x.lower() for x in apis)):
+        return result(
+            "command_loop", "Prepare beacon and connect to C2",
+            "Collect host context, encode the beacon material, and open the outbound HTTP session/request.",
+            "Recover the hostname, URI, port, method, headers, and encoded host/process data at the call sites.",
+            ["Collects host/process context", "Creates an outbound network connection"],
+        )
+    if apis & {"InternetReadFile", "WinHttpReadData", "recv", "WSARecv"}:
+        return result(
+            "command_loop", "Receive C2 response",
+            "Read the server response into a dynamically managed buffer for later parsing or dispatch.",
+            "Track the response handle, allocated buffer, accumulated length, and the consumer reached after return.",
+            ["Allocates or grows a response buffer", "Reads bytes from the network"],
+        )
+    if apis & {"CreateProcessA", "CreateProcessW", "ShellExecuteA", "ShellExecuteW", "WinExec"}:
+        return result(
+            "command_loop", "Dispatch received command",
+            "Interpret the command type and execute the corresponding process, exit, configuration, or file action.",
+            "Enumerate the command IDs and follow each branch; capture process command lines and decoded buffers.",
+            ["May start a child process", "May signal exit or update configuration/files"],
+        )
+    if (apis & {"RegDeleteValueA", "RegDeleteValueW", "NtDeleteValueKey"}) or ((apis & {"DeleteFileA", "DeleteFileW", "MoveFileExA", "MoveFileExW"}) and "brbconfig" in text):
+        return result(
+            "cleanup", "Remove persistence and artifacts",
+            "Delete temporary/configuration artifacts, schedule executable removal, and remove the autorun value.",
+            "Confirm every deleted path and registry value, and determine which condition reaches this cleanup path.",
+            ["Deletes local artifacts", "Removes registry persistence"],
+        )
+    if apis & {"IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess"}:
+        return result(
+            "environment", "Validate analysis environment",
+            "Inspect debugger/process state and branch on the result.",
+            "Verify that the API result actually controls a reachable malware branch before treating it as anti-analysis.",
+            ["May redirect or terminate execution under analysis"],
+        )
+    return result(
+        "support", node.get("role") or "Inspect helper",
+        node.get("why_start_here") or "A user-code helper is called from the primary execution route.",
+        node.get("recommendation") or "Inspect inputs, outputs, side effects, and the return-value branch in the caller.",
+        [],
+    )
+
+def _v5_build_analysis_call_topology(
+    raw: Dict[str, Any],
+    nodes: Dict[str, Dict[str, Any]],
+    edge_list: List[Dict[str, Any]],
+    route_functions: List[str],
+    max_extra_depth: int = 2,
+    max_children_per_function: int = 12,
+    max_nodes: int = 96,
+) -> Dict[str, Any]:
+    """Build a bounded, verifiable caller -> callee view around the itinerary.
+
+    The itinerary is intentionally ordered for analyst navigation.  Its sequence
+    edges are not necessarily call-graph edges, so the graph UI must not use them
+    as if execution simply moved from one sibling Main callee to the next.  This
+    topology keeps every itinerary function, then expands meaningful user-code
+    callees for two additional levels while retaining the real CALL/JMP sites.
+    """
+    function_edges = [
+        edge for edge in edge_list
+        if edge.get("kind") in {"call_function", "tail_jump"}
+        and (nodes.get(edge.get("from")) or {}).get("kind") == "function"
+        and (nodes.get(edge.get("to")) or {}).get("kind") == "function"
+    ]
+    outgoing: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for edge in function_edges:
+        outgoing[edge.get("from")].append(edge)
+
+    def edge_rank(edge: Dict[str, Any]) -> Tuple[int, int, int, str]:
+        target = nodes.get(edge.get("to"), {})
+        priority_rank = {"critical": 0, "high": 1, "medium": 2, "context": 3, "low": 4}
+        addresses = edge.get("addresses") or []
+        return (
+            priority_rank.get(target.get("priority"), 5),
+            -int(target.get("score") or 0),
+            hex_int(addresses[0] if addresses else None),
+            edge.get("to") or "",
+        )
+
+    route_ids = [name for name in route_functions if name in nodes]
+    visible = set(route_ids)
+    discovery_depth = {name: 0 for name in route_ids}
+    frontier = list(route_ids)
+    excluded_runtime = set()
+
+    for depth in range(1, max_extra_depth + 1):
+        next_frontier = []
+        for source in frontier:
+            candidates = []
+            seen_targets = set()
+            for edge in sorted(outgoing.get(source, []), key=edge_rank):
+                target = edge.get("to")
+                if not target or target in seen_targets:
+                    continue
+                seen_targets.add(target)
+                noise, _ = _v5_itinerary_is_noise(raw, target, nodes.get(target))
+                if noise:
+                    excluded_runtime.add(target)
+                    continue
+                candidates.append(edge)
+            for edge in candidates[:max_children_per_function]:
+                target = edge.get("to")
+                if target not in visible and len(visible) < max_nodes:
+                    visible.add(target)
+                    discovery_depth[target] = depth
+                    next_frontier.append(target)
+        if not next_frontier or len(visible) >= max_nodes:
+            break
+        frontier = next_frontier
+
+    topology_edges = []
+    for edge in sorted(function_edges, key=lambda item: (
+        hex_int((nodes.get(item.get("from")) or {}).get("entry")),
+        hex_int((item.get("addresses") or [None])[0]),
+        item.get("to") or "",
+    )):
+        if edge.get("from") not in visible or edge.get("to") not in visible:
+            continue
+        addresses = list(edge.get("addresses") or [])
+        topology_edges.append({
+            "from": edge.get("from"),
+            "to": edge.get("to"),
+            "kind": edge.get("kind"),
+            "call_count": int(edge.get("call_count") or max(1, len(addresses))),
+            "call_sites": addresses,
+            "label": (
+                ("JMP " if edge.get("kind") == "tail_jump" else "CALL ") + addresses[0]
+                if addresses else
+                ("tail jump" if edge.get("kind") == "tail_jump" else "resolved call")
+            ),
+        })
+
+    hidden_callees = []
+    for source in sorted(visible, key=lambda name: hex_int((nodes.get(name) or {}).get("entry"))):
+        hidden = []
+        for edge in sorted(outgoing.get(source, []), key=edge_rank):
+            target = edge.get("to")
+            if target in visible:
+                continue
+            noise, _ = _v5_itinerary_is_noise(raw, target, nodes.get(target))
+            if not noise and target not in hidden:
+                hidden.append(target)
+        if hidden:
+            hidden_callees.append({
+                "function": source,
+                "count": len(hidden),
+                "examples": hidden[:8],
+            })
+
+    route_order = {name: index for index, name in enumerate(route_ids)}
+    node_ids = sorted(visible, key=lambda name: (
+        0 if name in route_order else 1,
+        route_order.get(name, discovery_depth.get(name, max_extra_depth + 1)),
+        hex_int((nodes.get(name) or {}).get("entry")),
+        name,
+    ))
+    return {
+        "schema": "analysis_call_topology.v1",
+        "root": route_ids[0] if route_ids else None,
+        "node_ids": node_ids,
+        "route_node_ids": route_ids,
+        "edges": topology_edges,
+        "discovery_depth": discovery_depth,
+        "hidden_callees": hidden_callees,
+        "limits": {
+            "extra_descendant_depth": max_extra_depth,
+            "children_per_function": max_children_per_function,
+            "node_cap": max_nodes,
+        },
+        "excluded_runtime_function_count": len(excluded_runtime),
+        "summary": (
+            "Actual caller-to-callee topology around the ordered itinerary. "
+            "A numbered route node may branch to multiple callees; edge labels preserve exported CALL/JMP sites."
+        ),
+    }
+
+def _v5_build_analysis_itinerary(
+    raw: Dict[str, Any],
+    nodes: Dict[str, Dict[str, Any]],
+    edge_list: List[Dict[str, Any]],
+    direct_edges: Dict[str, List[Dict[str, Any]]],
+    callers: Dict[str, Set[str]],
+    callees: Dict[str, Set[str]],
+) -> Dict[str, Any]:
+    entry_address = _v5_entry_addr(raw)
+    entry_function = _v5_function_at_address(raw, entry_address) if entry_address else None
+    filtered_helpers = []
+
+    for name, node in nodes.items():
+        if node.get("kind") != "function":
+            continue
+        is_noise, reason = _v5_itinerary_is_noise(raw, name, node)
+        if not is_noise:
+            continue
+        node["suppressed_from_itinerary"] = True
+        node["suppression_reason"] = reason
+        if _v5_function_is_compiler_security(raw, name):
+            node["role"] = "Compiler security failure handler"
+            node["priority"] = "context"
+            node["warnings"] = [reason] + [x for x in (node.get("warnings") or []) if x != reason]
+        filtered_helpers.append({"function": name, "entry": node.get("entry"), "reason": reason})
+
+    candidates = []
+    seen_candidates = set()
+    for edge in direct_edges.get(entry_function, []) if entry_function else []:
+        name = edge.get("to")
+        if not name or name in seen_candidates or name not in nodes:
+            continue
+        seen_candidates.add(name)
+        node = nodes[name]
+        is_noise, reason = _v5_itinerary_is_noise(raw, name, node)
+        score = 0
+        evidence = []
+        if _v5_is_user_main(name):
+            score += 120; evidence.append("Function name matches a conventional main/WinMain symbol.")
+        if node.get("code_class") == "user_code":
+            score += 30; evidence.append("Direct Entry child is classified as user code.")
+        if is_noise:
+            score -= 180; evidence.append(reason or "Filtered support helper.")
+        internal_count = len([item for item in callees.get(name, set()) if item in nodes and nodes[item].get("kind") == "function"])
+        score += min(72, internal_count * 6)
+        if internal_count >= 3:
+            evidence.append("Dispatches to %d internal function(s)." % internal_count)
+        score += min(24, int(node.get("finding_count") or 0) * 8 + int(node.get("score") or 0) // 40)
+        if callers.get(name, set()) == {entry_function}:
+            score += 12; evidence.append("Reached directly from Entry and has no other internal caller.")
+        if edge.get("address"):
+            score += 4; evidence.append("Direct CALL/JMP observed at %s." % edge.get("address"))
+        candidates.append({"function": name, "score": score, "edge": edge, "evidence": evidence})
+
+    candidates.sort(key=lambda item: (-item["score"], hex_int((nodes.get(item["function"]) or {}).get("entry"))))
+    winner = candidates[0] if candidates and candidates[0]["score"] > 0 else None
+    main_function = winner.get("function") if winner else None
+    runner_up = candidates[1]["score"] if len(candidates) > 1 else 0
+    gap = (winner["score"] - runner_up) if winner else 0
+    confidence = min(96, max(45, 62 + gap // 3)) if winner else 0
+
+    steps = []
+    edges = []
+    order = 0
+
+    def add_step(function: str, kind: str, phase: str, title: str, purpose: str, caller: Optional[str] = None,
+                 call_site: Optional[str] = None, confidence_value: int = 0, evidence: Optional[List[str]] = None,
+                 analyst_action: Optional[str] = None, side_effects: Optional[List[str]] = None,
+                 condition: Optional[str] = None) -> Dict[str, Any]:
+        nonlocal order
+        node = nodes.get(function, {})
+        step = {
+            "id": "itinerary:%02d:%s" % (order, function),
+            "order": order,
+            "function": function,
+            "entry": node.get("entry"),
+            "caller": caller,
+            "call_site": call_site,
+            "kind": kind,
+            "phase": phase,
+            "title": title,
+            "purpose": purpose,
+            "summary": purpose,
+            "condition": condition,
+            "confidence": confidence_value,
+            "evidence": (evidence or [])[:12],
+            "analyst_action": analyst_action or "Inspect this function's arguments, return value, branches, and side effects.",
+            "side_effects": side_effects or [],
+        }
+        steps.append(step); order += 1
+        return step
+
+    if entry_function:
+        add_step(
+            entry_function, "entry", "startup", "Entry Point / CRT bootstrap",
+            "Initialize the runtime and locate the transition from startup code into user-controlled behavior.",
+            confidence_value=100,
+            evidence=["PE entry point %s resolves to %s." % (entry_address, entry_function)],
+            analyst_action="Start here, skip routine CRT initialization, and follow the proposed Main transition.",
+        )
+    if main_function:
+        main_node = nodes[main_function]
+        main_node["role"] = "Main / behavior orchestrator"
+        main_node["path_role"] = "Main / behavior orchestrator"
+        main_node["priority"] = "critical"
+        main_node["reasons"] = ["Highest-ranked direct Entry child after compiler/runtime filtering."] + list(main_node.get("reasons") or [])
+        main_step = add_step(
+            main_function, "main", "orchestration", "Main / behavior orchestrator",
+            "Coordinate the statically reachable setup and worker calls. Assign concrete behavior only where the listed call/API evidence supports it.",
+            caller=entry_function, call_site=(winner.get("edge") or {}).get("address"), confidence_value=confidence,
+            evidence=winner.get("evidence") or [],
+            analyst_action="Treat this function as the primary navigation hub; inspect its significant internal calls in the listed order.",
+        )
+        if entry_function:
+            edges.append({"from": entry_function, "to": main_function, "kind": "call", "label": "enter Main", "call_site": main_step.get("call_site")})
+
+        child_edges = sorted(direct_edges.get(main_function, []), key=lambda item: hex_int(item.get("address")))
+        seen_children = set()
+        child_steps = []
+        for edge in child_edges:
+            child = edge.get("to")
+            if not child or child in seen_children or child not in nodes:
+                continue
+            seen_children.add(child)
+            noise, reason = _v5_itinerary_is_noise(raw, child, nodes[child])
+            if noise:
+                if not any(item.get("function") == child for item in filtered_helpers):
+                    filtered_helpers.append({"function": child, "entry": nodes[child].get("entry"), "reason": reason})
+                continue
+            behavior = _v5_itinerary_behavior(raw, child, nodes[child])
+            condition = "Follow the caller's return-value branch before advancing to the next stage."
+            if behavior["phase"] == "command_loop":
+                condition = "This step belongs to the repeatable command-and-control loop; verify success/error branches in Main."
+            step = add_step(
+                child, "function", behavior["phase"], behavior["title"], behavior["purpose"],
+                caller=main_function, call_site=edge.get("address"),
+                confidence_value=max(55, int(nodes[child].get("confidence") or 0)),
+                evidence=behavior["evidence"], analyst_action=behavior["analyst_action"],
+                side_effects=behavior["side_effects"], condition=condition,
+            )
+            child_steps.append(step)
+
+        previous = main_function
+        for step in child_steps:
+            label = "first significant CALL" if previous == main_function else "next CALL"
+            if step.get("phase") == "command_loop" and previous != main_function:
+                label = "success / continue"
+            if step.get("phase") == "cleanup":
+                label = "exit or failure"
+            edges.append({"from": previous, "to": step["function"], "kind": "sequence", "label": label, "call_site": step.get("call_site")})
+            previous = step["function"]
+
+        loop_steps = [step for step in child_steps if step.get("phase") == "command_loop"]
+        cleanup_step = next((step for step in child_steps if step.get("phase") == "cleanup"), None)
+        main_apis = _v5_itinerary_api_names(raw, main_function, main_node)
+        if len(loop_steps) >= 2 and (main_apis & {"WaitForSingleObject", "Sleep", "SleepEx"}):
+            edges.append({
+                "from": loop_steps[-1]["function"], "to": loop_steps[0]["function"],
+                "kind": "repeat", "label": "wait / repeat", "call_site": None,
+            })
+            if cleanup_step:
+                existing_exit = next((edge for edge in edges if edge.get("from") == loop_steps[-1]["function"] and edge.get("to") == cleanup_step["function"]), None)
+                if existing_exit:
+                    existing_exit["kind"] = "exit"
+                    existing_exit["label"] = "exit event / failure"
+                else:
+                    edges.append({
+                        "from": loop_steps[-1]["function"], "to": cleanup_step["function"],
+                        "kind": "exit", "label": "exit event / failure", "call_site": cleanup_step.get("call_site"),
+                    })
+
+    stage_titles = {
+        "startup": "Startup", "orchestration": "Main", "setup": "Setup and persistence",
+        "configuration": "Configuration", "environment": "Environment checks",
+        "command_loop": "C2 and command loop", "cleanup": "Cleanup", "support": "Supporting context",
+    }
+    phase_counts = Counter(step.get("phase") for step in steps)
+    stage_summary = [
+        {"id": phase, "title": stage_titles.get(phase, phase.replace("_", " ").title()), "function_count": count}
+        for phase, count in phase_counts.items()
+    ]
+    itinerary_functions = [step["function"] for step in steps]
+    call_topology = _v5_build_analysis_call_topology(raw, nodes, edge_list, itinerary_functions)
+    return {
+        "schema": "analysis_itinerary.v1",
+        "status": "ready" if main_function and len(steps) > 2 else "partial",
+        "entry": {"address": entry_address, "function": entry_function},
+        "main_candidate": {
+            "function": main_function,
+            "entry": (nodes.get(main_function) or {}).get("entry") if main_function else None,
+            "confidence": confidence,
+            "call_site": (winner.get("edge") or {}).get("address") if winner else None,
+            "evidence": (winner.get("evidence") or []) if winner else [],
+            "alternatives": [
+                {"function": item["function"], "score": item["score"]}
+                for item in candidates[1:4] if item["score"] > 0
+            ],
+        },
+        "steps": steps,
+        "edges": edges,
+        "call_topology": call_topology,
+        "function_ids": itinerary_functions,
+        "reviewable_function_ids": [step["function"] for step in steps if step.get("kind") != "entry"],
+        "stage_summary": stage_summary,
+        "filtered_helpers": sorted(filtered_helpers, key=lambda item: (hex_int(item.get("entry")), item.get("function") or "")),
+        "summary": (
+            "Follow the numbered static route from Entry into the proposed Main, then inspect significant user-code calls in caller order. Branch and loop labels describe static possibilities, not a captured runtime trace."
+            if main_function else
+            "Entry was resolved, but no defensible Main candidate was found after compiler/runtime filtering."
+        ),
+    }
+
 def _v5_find_entry_main_route(raw: Dict[str, Any], nodes: Dict[str, Dict[str, Any]], edge_list: List[Dict[str, Any]]) -> Dict[str, Any]:
     entry_addr = _v5_entry_addr(raw)
     entry_fn = _v5_function_at_address(raw, entry_addr) if entry_addr else None
@@ -2087,6 +3182,37 @@ def _v5_find_entry_main_route(raw: Dict[str, Any], nodes: Dict[str, Dict[str, An
         if not found:
             route_edges.add((a,b,"inferred_entry_main"))
     return {"entry_address": entry_addr, "entry_function": entry_fn, "startup_function": startup, "main_candidate": user_main, "steps": route, "route_ids": route_ids, "route_edges": route_edges}
+
+def _v5_analysis_phase(node: Dict[str, Any], route_ids: Set[str]) -> str:
+    if node.get("id") in route_ids:
+        return "entry_to_main"
+    text = " ".join([
+        str(node.get("role") or ""),
+        " ".join(str(x) for x in (node.get("behavior_tags") or [])),
+        " ".join(str(x) for x in (node.get("direct_api_names") or [])),
+    ]).lower()
+    if any(token in text for token in ("anti", "debug", "sandbox", "environment", "system check", "virtualization")):
+        return "environment_checks"
+    if node.get("priority") in {"critical", "high"} or node.get("finding_count", 0):
+        return "core_behavior"
+    return "supporting_context"
+
+def _v5_unresolved_calls(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = []
+    for ins in raw.get("instructions", []) or []:
+        mnemonic = _norm_mnemonic(ins.get("mnemonic"))
+        if not (mnemonic.startswith("call") or mnemonic == "jmp"):
+            continue
+        target = ins.get("resolved_target") or ins.get("target") or ins.get("operands") or ins.get("text")
+        if instruction_api(ins) or _v5_resolve_function_name(raw, target):
+            continue
+        rows.append({
+            "function": ins.get("function"),
+            "address": ins.get("address"),
+            "mnemonic": mnemonic,
+            "target": str(target or "unknown"),
+        })
+    return rows
 
 def _v5_decode_immediate(v: str) -> str:
     s = str(v or "")
@@ -2205,7 +3331,15 @@ def build_interprocedural_graph(raw: Dict[str, Any], ctx: Dict[str, Dict[str, An
         if name in nodes: return nodes[name]
         c=ctx.get(name,{}) or {}; fn=c.get("function") or {}; summ=summary_by_name.get(name); fnds=finding_by_fn.get(name,[]); top=fnds[0] if fnds else None
         interest=compute_function_interest(c,summ,callers.get(name,set()),callees.get(name,set())); role=infer_analyst_role(c,summ,callers.get(name,set()),callees.get(name,set()))
-        node={"id":name,"kind":"function","label":name,"entry":fn.get("entry"),"end":fn.get("end"),"size":fn.get("size"),"section":fn.get("section"),"code_class":fn.get("code_class") or classify_code_object(fn),"severity":summ.get("severity") if summ else "info","score":summ.get("score") if summ else 0,"behavior_tags":sorted(set((summ.get("behavior_tags") if summ else []) or [])|set(interest.get("behavior_tags") or [])),"finding_count":finding_count_by_fn.get(name,0),"role":role,"priority":interest["priority"],"reasons":interest["reasons"],"warnings":interest["warnings"],"recommendation":(top or {}).get("analyst_guidance",{}).get("what_to_verify") or "Follow suspicious callees/APIs first; use low-priority/runtime warnings only as guidance, not as hiding.","why_start_here":(summ or {}).get("analyst_summary") or (interest["reasons"][0] if interest["reasons"] else "Function participates in the exported call graph."),"direct_api_names":sorted(c.get("apis") or []),"string_count":len(c.get("strings") or []),"caller_count":len(callers.get(name,set())),"callee_count":len(callees.get(name,set()))}
+        node={"id":name,"kind":"function","label":name,"entry":fn.get("entry"),"end":fn.get("end"),"size":fn.get("size"),"section":fn.get("section"),"code_class":fn.get("code_class") or classify_code_object(fn),"severity":summ.get("severity") if summ else "info","score":summ.get("score") if summ else 0,"behavior_tags":sorted(set((summ.get("behavior_tags") if summ else []) or [])|set(interest.get("behavior_tags") or [])),"finding_count":finding_count_by_fn.get(name,0),"role":role,"priority":interest["priority"],"reasons":interest["reasons"],"warnings":interest["warnings"],"recommendation":(top or {}).get("analyst_guidance",{}).get("what_to_verify") or "Follow suspicious callees/APIs first; use low-priority/runtime warnings only as guidance, not as hiding.","why_start_here":(summ or {}).get("summary") or (interest["reasons"][0] if interest["reasons"] else "Function participates in the exported call graph."),"direct_api_names":sorted(c.get("apis") or []),"string_count":len(c.get("strings") or []),"caller_count":len(callers.get(name,set())),"callee_count":len(callees.get(name,set()))}
+        guidance=(top or {}).get("analyst_guidance",{})
+        node["confidence"]=(top or {}).get("confidence") or (summ or {}).get("confidence") or 0
+        node["confidence_reason"]=(top or {}).get("confidence_reason") or "Ranked from static call, API, string, and code-class evidence."
+        node["analysis_questions"]=[x for x in [
+            guidance.get("what_to_verify"),
+            *((guidance.get("next_actions") or [])[:2]),
+        ] if x]
+        node["evidence_summary"]=(interest.get("reasons") or [])[:4]
         if _v5_is_runtime_startup(name):
             node["role"]="CRT Startup / Main bridge"; node["priority"]="medium"; node["warnings"]=["Runtime startup bridge. Do not analyze it as payload logic; follow the call/jump that reaches user main/WinMain."]+node.get("warnings",[])
         if _v5_is_user_main(name):
@@ -2244,35 +3378,147 @@ def build_interprocedural_graph(raw: Dict[str, Any], ctx: Dict[str, Dict[str, An
         for e in sorted(outgoing.get(nid,[]), key=lambda e:(0 if nodes.get(e["to"],{}).get("priority") in {"critical","high"} else 1, 0 if e.get("kind") in {"tail_jump","call_function"} else 1, e["to"]))[:12]:
             dst=nodes.get(e["to"],{}); nxt.append({"target":e["to"],"kind":e.get("kind"),"role":dst.get("role") or classify_api_role(e["to"]),"priority":dst.get("priority") or "context","call_sites":e.get("addresses",[]),"why":(dst.get("reasons") or ["Follow this edge to continue the reachable call path."])[0]})
         node["next"]=nxt
+    itinerary=_v5_build_analysis_itinerary(raw,nodes,edge_list,direct_edges,callers,callees)
     route=_v5_find_entry_main_route(raw,nodes,edge_list)
-    path_nodes=set(route.get("route_ids") or [])
-    path_edges=set(route.get("route_edges") or [])
-    # Add suspicious neighbors after the entry->main spine.
-    q=[(route.get("main_candidate") or route.get("startup_function") or route.get("entry_function"),0)]
-    seen=set(x for x,_ in q if x)
-    while q and len(path_nodes)<32:
-        src,depth=q.pop(0)
-        if not src: continue
-        for e in sorted(outgoing.get(src,[]), key=lambda e:(0 if nodes.get(e["to"],{}).get("priority") in {"critical","high"} else 1, 0 if e.get("kind")=="call_api" else 1, -int(nodes.get(e["to"],{}).get("score") or 0), e["to"]))[:5]:
-            dst=e["to"]; dn=nodes.get(dst,{})
-            keep = depth < 2 or dn.get("priority") in {"critical","high"} or dn.get("kind")=="api"
-            if not keep: continue
-            path_nodes.add(dst); path_edges.add((e["from"],e["to"],e["kind"]))
-            if dn.get("kind")=="function" and dst not in seen:
-                seen.add(dst); q.append((dst,depth+1))
+    proposed_main=(itinerary.get("main_candidate") or {}).get("function")
+    if proposed_main:
+        route["main_candidate"]=proposed_main
+        route["startup_function"]=None
+        route["route_ids"]=[x for x in [itinerary.get("entry",{}).get("function"),proposed_main] if x]
+        route["steps"]=[{
+            "function":step.get("function"), "role":step.get("title"), "entry":step.get("entry"),
+            "why":step.get("purpose"), "next":[],
+        } for step in (itinerary.get("steps") or [])[:2]]
+        route["route_edges"]=set()
+        if len(route["route_ids"]) == 2:
+            route["route_edges"].add((route["route_ids"][0],route["route_ids"][1],"call_function"))
+
+    if itinerary.get("status") == "ready":
+        path_nodes=set(itinerary.get("function_ids") or [])
+        path_edges=set()
+        for e in edge_list:
+            if e.get("from") in path_nodes and e.get("to") in path_nodes and e.get("kind") in {"call_function","tail_jump"}:
+                path_edges.add((e.get("from"),e.get("to"),e.get("kind")))
+    else:
+        path_nodes=set(route.get("route_ids") or [])
+        path_edges=set(route.get("route_edges") or [])
+        # Compatibility fallback when a structural Main cannot be proposed.
+        q=[(route.get("main_candidate") or route.get("startup_function") or route.get("entry_function"),0)]
+        seen=set(x for x,_ in q if x)
+        while q and len(path_nodes)<32:
+            src,depth=q.pop(0)
+            if not src: continue
+            for e in sorted(outgoing.get(src,[]), key=lambda e:(0 if nodes.get(e["to"],{}).get("priority") in {"critical","high"} else 1, 0 if e.get("kind")=="call_api" else 1, -int(nodes.get(e["to"],{}).get("score") or 0), e["to"]))[:5]:
+                dst=e["to"]; dn=nodes.get(dst,{})
+                keep = depth < 2 or dn.get("priority") in {"critical","high"} or dn.get("kind")=="api"
+                if not keep: continue
+                path_nodes.add(dst); path_edges.add((e["from"],e["to"],e["kind"]))
+                if dn.get("kind")=="function" and dst not in seen:
+                    seen.add(dst); q.append((dst,depth+1))
     # Add synthetic edge objects for inferred route if missing.
     for a,b,k in list(path_edges):
         if not any(e["from"]==a and e["to"]==b and e["kind"]==k for e in edge_list):
             edge_list.append({"from":a,"to":b,"kind":k,"call_count":1,"addresses":[],"inferred":True})
+    route_ids=set(route.get("route_ids") or [])
+    itinerary_phase_by_function={step.get("function"):step.get("phase") for step in itinerary.get("steps",[]) if step.get("function")}
+    incoming_sites: Dict[str, List[str]] = defaultdict(list)
+    for edge in edge_list:
+        for address in edge.get("addresses") or []:
+            if address not in incoming_sites[edge.get("to")]:
+                incoming_sites[edge.get("to")].append(address)
+    for node in nodes.values():
+        if node.get("kind") == "function":
+            node["analysis_phase"]=itinerary_phase_by_function.get(node.get("id")) or _v5_analysis_phase(node, route_ids)
+            node["incoming_call_sites"]=incoming_sites.get(node.get("id"),[])[:12]
+
+    reviewable_ids=(
+        list(itinerary.get("reviewable_function_ids") or [])
+        if itinerary.get("status") == "ready" else
+        sorted(node_id for node_id in path_nodes if nodes.get(node_id,{}).get("kind") == "function")
+    )
+    priority_rank={"critical":0,"high":1,"medium":2,"context":3,"low":4}
+    queue_nodes=[
+        nodes[node_id] for node_id in reviewable_ids
+        if node_id not in route_ids and nodes[node_id].get("code_class") not in {"compiler_runtime","import_thunk"}
+    ]
+    queue_nodes.sort(key=lambda node:(
+        priority_rank.get(node.get("priority"),5),
+        -SEVERITY_ORDER.get(node.get("severity"),0),
+        -int(node.get("score") or 0),
+        node.get("id") or "",
+    ))
+    priority_queue=[{
+        "function":node.get("id"),
+        "entry":node.get("entry"),
+        "role":node.get("role"),
+        "phase":node.get("analysis_phase"),
+        "priority":node.get("priority"),
+        "confidence":node.get("confidence"),
+        "why":node.get("why_start_here"),
+        "objective":node.get("recommendation"),
+        "evidence":(node.get("evidence_summary") or node.get("reasons") or [])[:4],
+        "call_sites":node.get("incoming_call_sites") or [],
+    } for node in queue_nodes[:20]]
+    phase_counts=Counter(
+        nodes[node_id].get("analysis_phase") for node_id in reviewable_ids
+        if node_id in nodes
+    )
+    unresolved=_v5_unresolved_calls(raw)
+    methodology=[
+        {"id":"entry_to_main","order":1,"title":"Entry Point → Main","objective":"Follow startup CALL/JMP transitions until the first likely user-code main function is identified.","function_count":phase_counts.get("entry_to_main",0)},
+        {"id":"environment_checks","order":2,"title":"Environment and anti-analysis gates","objective":"Review early calls that can stop, delay, redirect, or condition execution based on the host environment.","function_count":phase_counts.get("environment_checks",0)},
+        {"id":"core_behavior","order":3,"title":"Core behavior branches","objective":"Expand Main's suspicious callees and identify the file's intended actions, data flow, and side effects.","function_count":phase_counts.get("core_behavior",0)},
+        {"id":"supporting_context","order":4,"title":"Supporting and unresolved context","objective":"Close remaining helper branches and unresolved indirect calls without hiding them from coverage.","function_count":phase_counts.get("supporting_context",0),"unresolved_call_count":len(unresolved)},
+    ]
     node_list=sorted(nodes.values(), key=lambda n:(0 if n.get("id") in path_nodes else 1, -SEVERITY_ORDER.get(n.get("severity"),0), -int(n.get("score") or 0), n["id"]))
-    return {"nodes":node_list,"edges":edge_list,"analyst_path":{"node_ids":sorted(path_nodes),"edge_keys":[list(x) for x in sorted(path_edges)],"roots":[x["function"] for x in route.get("steps",[])[:1]],"entry_address":route.get("entry_address"),"entry_function":route.get("entry_function"),"startup_function":route.get("startup_function"),"main_candidate":route.get("main_candidate"),"steps":route.get("steps",[]),"summary":"Default view is an Entry Point → CRT startup bridge → possible Main Function route, then only nearby suspicious/API paths. Full raw graph remains available."},"stats":{"node_count":len(node_list),"edge_count":len(edge_list),"function_node_count":sum(1 for n in node_list if n["kind"]=="function"),"api_node_count":sum(1 for n in node_list if n["kind"]=="api"),"root_function_count":sum(1 for n in node_list if n.get("is_root")),"analyst_path_node_count":len(path_nodes)}}
+    main_candidate=route.get("main_candidate")
+    summary=(
+        "Static map starts at the PE entry point, crosses startup code into the proposed Main function, then expands nearby suspicious callees and APIs. Opening nodes never changes this map."
+        if main_candidate else
+        "Static map starts at the PE entry point, but no Main function was proven. Review the startup bridge and confirm a Main candidate before treating downstream calls as the primary behavior route."
+    )
+    return {
+        "nodes":node_list,
+        "edges":edge_list,
+        "analysis_itinerary":itinerary,
+        "analyst_path":{
+            "purpose":"Guide the analyst's Entry Point → Main → environment checks → core behavior methodology over a precomputed static call graph.",
+            "node_ids":sorted(path_nodes),
+            "edge_keys":[list(x) for x in sorted(path_edges)],
+            "reviewable_node_ids":reviewable_ids,
+            "roots":[x["function"] for x in route.get("steps",[])[:1]],
+            "entry_address":route.get("entry_address"),
+            "entry_function":route.get("entry_function"),
+            "startup_function":route.get("startup_function"),
+            "main_candidate":main_candidate,
+            "main_candidate_status":"proposed" if main_candidate else "unresolved",
+            "steps":route.get("steps",[]),
+            "methodology":methodology,
+            "priority_queue":priority_queue,
+            "unresolved_calls":unresolved[:50],
+            "summary":summary,
+        },
+        "stats":{
+            "node_count":len(node_list),
+            "edge_count":len(edge_list),
+            "function_node_count":sum(1 for n in node_list if n["kind"]=="function"),
+            "api_node_count":sum(1 for n in node_list if n["kind"]=="api"),
+            "root_function_count":sum(1 for n in node_list if n.get("is_root")),
+            "analyst_path_node_count":len(path_nodes),
+            "analyst_reviewable_function_count":len(reviewable_ids),
+            "unresolved_call_count":len(unresolved),
+        },
+    }
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Enrich Ghidra semantic disassembly JSON")
     ap.add_argument("--input", required=True, help="Raw Ghidra JSON from ExportSemanticDisasm.py")
     ap.add_argument("--out", required=True, help="Enriched semantic JSON output")
+    ap.add_argument("--pe-metadata", default="", help="Optional bounded PE metadata sidecar")
     args = ap.parse_args()
     raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    if args.pe_metadata:
+        raw["pe_metadata"] = json.loads(Path(args.pe_metadata).read_text(encoding="utf-8"))
     enriched = enrich(raw)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(enriched, indent=2, ensure_ascii=False), encoding="utf-8")
