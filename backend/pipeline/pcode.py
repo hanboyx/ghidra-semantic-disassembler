@@ -70,6 +70,28 @@ def _classify_origin(varnode: Dict[str, Any], strings_by_address: Dict[str, Dict
     return item
 
 
+def _is_nontrivial_origin(origin: Dict[str, Any]) -> bool:
+    """Return whether an origin can safely support shared-value inference.
+
+    Numeric constants and unversioned register storage are ubiquitous calling
+    convention artifacts.  They remain visible as argument context, but cannot
+    prove that the same semantic value reached two calls.
+    """
+    kind = str(origin.get("origin_kind") or "unresolved")
+    quality = str(origin.get("identity_quality") or "")
+    if kind == "string":
+        return bool(origin.get("string_address") or origin.get("string"))
+    if kind == "call_result":
+        return bool(origin.get("producer_pcode_op") and origin.get("producer_address"))
+    if kind == "function_input":
+        return quality in {"ssa_unique", "definition_site", "high_symbol"}
+    if kind == "memory":
+        return quality in {"ssa_unique", "definition_site", "high_symbol"}
+    if kind == "register":
+        return quality in {"ssa_unique", "definition_site", "high_symbol"} and bool(origin.get("def_pcode_op"))
+    return False
+
+
 def _trace_origins(
     varnode: Dict[str, Any],
     definitions: Dict[str, Dict[str, Any]],
@@ -231,7 +253,7 @@ def analyze_pcode(
                 for origin in origins:
                     origin_kind_counts[str(origin.get("origin_kind") or "unresolved")] += 1
                     origin_id = origin.get("id")
-                    if origin_id and call:
+                    if origin_id and call and _is_nontrivial_origin(origin):
                         origin_uses["%s:%s" % (fname, origin_id)].append({
                             "function": fname,
                             "api": call["api"],
@@ -273,6 +295,12 @@ def analyze_pcode(
                 "caller": call.get("caller"), "callee": call.get("callee"), "call_site": call.get("address"),
                 "argument_index": index, "callee_parameter": parameter,
                 "origins": argument.get("origins") or [], "definition_trace": argument.get("definition_trace") or [],
+                "nontrivial_origins": [
+                    origin for origin in (argument.get("origins") or []) if _is_nontrivial_origin(origin)
+                ],
+                "has_nontrivial_origin": any(
+                    _is_nontrivial_origin(origin) for origin in (argument.get("origins") or [])
+                ),
                 "evidence_strength": "bounded_caller_argument_binding",
                 "limitations": "Maps a caller argument to a callee parameter ordinal; it does not prove how the callee uses or mutates the value.",
             })
@@ -320,6 +348,7 @@ def analyze_pcode(
         "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal and internal return -> caller API use; it is not whole-program symbolic execution.",
         "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
         "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation.",
+        "Pure numeric constants and unversioned register storage are excluded from shared-value and parameter-link evidence.",
     ])
     return {
         "functions": function_rows,
@@ -434,7 +463,7 @@ def build_evidence_graph(
             call_id, parameter_id, "binds_parameter", argument_index=binding.get("argument_index"),
             provenance={"source": "ghidra_high_pcode", "confidence": "bounded"},
         )
-        for origin in binding.get("origins", []) or []:
+        for origin in binding.get("nontrivial_origins", []) or []:
             origin_id = "varnode:%s:%s" % (caller, origin.get("id"))
             add_node({
                 "id": origin_id, "kind": "value_origin", "label": origin.get("string") or origin.get("high_name") or origin.get("id"),

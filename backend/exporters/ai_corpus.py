@@ -289,11 +289,20 @@ def _quality_metrics(analysis: Mapping[str, Any], records: Sequence[Mapping[str,
     with_pcode = sum(1 for row in records if row["decompile_quality"]["high_pcode_op_count"] > 0)
     truncated = sum(1 for row in records if row["decompile_quality"]["truncated"])
     high_pcode_truncated = sum(1 for row in records if row["decompile_quality"].get("high_pcode_truncated"))
-    internal_calls = sum(
-        1 for row in records for item in row.get("instruction_evidence", [])
-        if str(item.get("mnemonic") or "").lower().startswith("call") and not item.get("resolved_api")
-    )
-    transition_count = sum(1 for row in records for item in row.get("call_transitions", []) if item.get("caller") == row.get("name"))
+    internal_call_sites = {
+        str(item.get("address"))
+        for row in records for item in row.get("instruction_evidence", [])
+        if str(item.get("mnemonic") or "").lower().startswith("call")
+        and not item.get("resolved_api") and item.get("address")
+    }
+    explained_call_sites = {
+        str(item.get("call_site"))
+        for row in records for item in row.get("call_transitions", [])
+        if item.get("caller") == row.get("name") and item.get("call_site")
+        and str(item.get("call_site")) in internal_call_sites
+    }
+    internal_calls = len(internal_call_sites)
+    transition_count = len(explained_call_sites)
     return {
         "included_function_count": count,
         "decompile_completed_count": completed,
@@ -304,7 +313,8 @@ def _quality_metrics(analysis: Mapping[str, Any], records: Sequence[Mapping[str,
         "high_pcode_truncated_function_count": high_pcode_truncated,
         "internal_call_site_count": internal_calls,
         "explained_call_transition_count": transition_count,
-        "call_transition_coverage_percent": round(100.0 * transition_count / internal_calls, 2) if internal_calls else 100.0,
+        "call_transition_coverage_percent": round(100.0 * transition_count / internal_calls, 2) if internal_calls else None,
+        "call_transition_coverage_unavailable_reason": None if internal_calls else "no_internal_call_sites_included",
     }
 
 

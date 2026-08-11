@@ -20,7 +20,12 @@ class Finding(BaseModel):
     function: Optional[str] = None
     function_entry: Optional[str] = None
     evidence: List[str] = Field(default_factory=list)
+    evidence_calls: List[Dict[str, Any]] = Field(default_factory=list)
+    evidence_mentions: List[Dict[str, Any]] = Field(default_factory=list)
     addresses: List[str] = Field(default_factory=list)
+    navigation_addresses: List[str] = Field(default_factory=list)
+    finding_scope: str = "behavior_candidate"
+    exclude_from_rollups: bool = False
     summary: Optional[str] = None
 
 class PipelineStage(BaseModel):

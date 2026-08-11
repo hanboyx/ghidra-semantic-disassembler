@@ -555,14 +555,64 @@ def varnode_kind(v):
     return "unknown"
 
 
-def export_varnode(v):
+def pcode_seq_id(op):
+    if op is None:
+        return None
+    try:
+        seq = op.getSeqnum()
+        if seq is None:
+            return None
+        return "%s:%s" % (addr(seq.getTarget()) or "unknown", int(seq.getTime()))
+    except Exception:
+        return None
+
+
+def export_varnode(v, use_site=None, input_index=None):
     if v is None:
         return None
     try:
         a = v.getAddress()
         space = safe(a.getAddressSpace().getName()) if a is not None else "unknown"
+        base_id = "%s:%s:%s" % (space, int(v.getOffset()), int(v.getSize()))
+        unique_id = None
+        try:
+            unique_id = int(v.getUniqueId())
+        except Exception:
+            pass
+        try:
+            def_site = pcode_seq_id(v.getDef())
+        except Exception:
+            def_site = None
+        high_symbol_id = None
+        try:
+            high = v.getHigh()
+            symbol = high.getSymbol() if high is not None else None
+            if symbol is not None:
+                high_symbol_id = int(symbol.getId())
+        except Exception:
+            pass
+        if bool(v.isConstant()):
+            identity = "const-use:%s:%s:%s" % (use_site or "unknown", input_index if input_index is not None else "out", base_id)
+            identity_quality = "use_site_constant"
+        elif unique_id is not None and unique_id >= 0:
+            identity = "ssa:%s:%s" % (unique_id, base_id)
+            identity_quality = "ssa_unique"
+        elif def_site:
+            identity = "def:%s:%s" % (def_site, base_id)
+            identity_quality = "definition_site"
+        elif high_symbol_id is not None:
+            identity = "high:%s:%s" % (high_symbol_id, base_id)
+            identity_quality = "high_symbol"
+        else:
+            identity = "unversioned:%s" % base_id
+            identity_quality = "unversioned"
         out = {
-            "id": "%s:%s:%s" % (space, int(v.getOffset()), int(v.getSize())),
+            "id": identity,
+            "storage_id": base_id,
+            "identity_quality": identity_quality,
+            "ssa_unique_id": unique_id,
+            "def_pcode_op": def_site,
+            "high_symbol_id": high_symbol_id,
             "space": space,
             "offset": "0x%x" % int(v.getOffset()),
             "address": safe(a),
@@ -592,17 +642,18 @@ def export_pcode_op(op):
         seq = op.getSeqnum()
         target = addr(seq.getTarget()) if seq is not None else None
         order = int(seq.getTime()) if seq is not None else 0
+        op_id = "%s:%s" % (target or "unknown", order)
         inputs = []
         for i in range(int(op.getNumInputs())):
-            inputs.append(export_varnode(op.getInput(i)))
+            inputs.append(export_varnode(op.getInput(i), op_id, i))
         return {
-            "id": "%s:%s" % (target or "unknown", order),
+            "id": op_id,
             "address": target,
             "order": order,
             "opcode": int(op.getOpcode()),
             "mnemonic": safe(op.getMnemonic()),
             "representation": "high",
-            "output": export_varnode(op.getOutput()),
+            "output": export_varnode(op.getOutput(), op_id, None),
             "inputs": inputs,
         }
     except Exception:
@@ -622,7 +673,9 @@ def runtime_support_reasons(function_item):
     runtime_tokens = (
         "securitycookie", "securitycheckcookie", "reportgsfailure", "gshandler",
         "scrt", "crtstartup", "initterm", "cxx", "chkstk", "except_handler",
-        "sehhandler", "guardcheck", "memcpy", "memmove", "memset", "strlen", "strcmp",
+        "sehhandler", "sehprolog", "sehepilog", "guardcheck", "callreport", "raise",
+        "invokewatson", "getptd", "localeupdate", "doserrno", "fileno", "unlockfhandle",
+        "memcpy", "memmove", "memset", "strlen", "strcmp",
     )
     if any(token in name for token in runtime_tokens):
         reasons.append("known_compiler_runtime_name")

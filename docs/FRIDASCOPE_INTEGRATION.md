@@ -62,3 +62,13 @@ LOW severity bulgular yalnızca API varlığına dayanabilir. Final raporda `con
 ## v0.4 integration note
 
 FridaScope should consume the new fields in `semantic_disasm.json`: `behavior_chains[].chain_hypothesis`, `behavior_chains[].steps[].parameter_tracking`, `behavior_chains[].steps[].return_tracking`, `breakpoint_candidates[].parameter_tracking`, `breakpoint_candidates[].return_tracking`, and `ioc_function_map`. These fields should drive watcher selection, breakpoint export and IOC history mapping.
+
+### v9 -> v10 migration
+
+- Build breakpoints only from `findings[].evidence_calls` or
+  `breakpoint_candidates`; `evidence_mentions` and `navigation_addresses` are
+  navigation context and are never executable call sites.
+- `executive_summary.top_behaviors` now contains rollup objects instead of
+  repeated strings.
+- Findings with `finding_scope: runtime_context` are compiler/runtime context
+  and should be hidden from the default malware-behavior view.

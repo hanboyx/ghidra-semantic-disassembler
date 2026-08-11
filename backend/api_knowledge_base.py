@@ -30,6 +30,9 @@ BEHAVIOR_HINTS = frozenset({
     "keylogging_clipboard",
     "screen_capture",
     "anti_debug",
+    "security_policy_tamper",
+    "privilege_escalation",
+    "defense_evasion",
 })
 
 
@@ -662,7 +665,21 @@ _ALIAS_TO_BASE: Dict[str, str] = {
 }
 
 
-def get_api_knowledge(api: Optional[str]) -> Optional[Dict[str, Any]]:
+def _generic_api_knowledge(api: str) -> Dict[str, Any]:
+    return {
+        "api": api,
+        "category": "Unclassified API",
+        "purpose": "No API-specific knowledge entry is available yet.",
+        "analyst_question": "Which parameters, return value and following branch establish this API's role in the matched behavior?",
+        "important_params": [],
+        "return_value": {"name": "return_value", "meaning": "API return value", "track": "Record success/failure and follow consumers."},
+        "analyst_action": "Validate parameters and return value at the real call site, then follow the resulting handle, pointer or status value.",
+        "dump_targets": [], "expected_iocs": [], "follow_up": [], "behavior_hints": [],
+        "chain_role": "api", "knowledge_scope": "generic_fallback",
+    }
+
+
+def get_api_knowledge(api: Optional[str], include_fallback: bool = False) -> Optional[Dict[str, Any]]:
     if not api:
         return None
     entry = API_KB.get(api)
@@ -673,11 +690,11 @@ def get_api_knowledge(api: Optional[str]) -> Optional[Dict[str, Any]]:
         base_entry = API_KB.get(base)
         if base_entry and base_entry.get("purpose"):
             return {"api": api, "based_on": base, **base_entry}
-    return None
+    return _generic_api_knowledge(api) if include_fallback else None
 
 
 def action_for_api(api: Optional[str]) -> Optional[str]:
-    kb = get_api_knowledge(api)
+    kb = get_api_knowledge(api, include_fallback=bool(api))
     return kb.get("analyst_action") if kb else None
 
 
@@ -687,25 +704,25 @@ def chain_role_for_api(api: Optional[str]) -> str:
 
 
 def parameter_tracking_for_api(api: Optional[str]) -> list:
-    kb = get_api_knowledge(api)
+    kb = get_api_knowledge(api, include_fallback=bool(api))
     return kb.get("important_params", []) if kb else []
 
 
 def return_tracking_for_api(api: Optional[str]) -> dict:
-    kb = get_api_knowledge(api)
+    kb = get_api_knowledge(api, include_fallback=bool(api))
     return kb.get("return_value", {}) if kb else {}
 
 
 def expected_iocs_for_api(api: Optional[str]) -> list:
-    kb = get_api_knowledge(api)
+    kb = get_api_knowledge(api, include_fallback=bool(api))
     return kb.get("expected_iocs", []) if kb else []
 
 
 def dump_targets_for_api(api: Optional[str]) -> list:
-    kb = get_api_knowledge(api)
+    kb = get_api_knowledge(api, include_fallback=bool(api))
     return kb.get("dump_targets", []) if kb else []
 
 
 def behavior_hints_for_api(api: Optional[str]) -> list:
-    kb = get_api_knowledge(api)
+    kb = get_api_knowledge(api, include_fallback=bool(api))
     return kb.get("behavior_hints", []) if kb else []

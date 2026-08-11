@@ -78,8 +78,14 @@ SYSTEM_LIBRARY_NAMES = {
     "msvcrt", "ucrtbase", "vcruntime", "api-ms-win-core", "sechost", "rpcrt4",
 }
 RUNTIME_NAME_PATTERNS = re.compile(
-    r"(?i)^(?:__security_|__scrt|__cxx|_initterm|_crt|_guard_|_except_handler|"
-    r"_seh_|__GSHandler|__chkstk|memcpy|memset|memmove|strcpy|strlen|strcmp|operator new|operator delete)"
+    r"(?i)^(?:__security_|__scrt|__crt|__cxx|_+call_report|_+raise_|_+report_gs|"
+    r"_?invoke_watson|_?getptd|_?localeupdate|_?doserrno|_?fileno|_?unlock_fhandle|"
+    r"_seh_(?:prolog|epilog)|_initterm|_crt|_guard_|_except_handler|_seh_|"
+    r"__gshandler|__chkstk|memcpy|memset|memmove|strcpy|strlen|strcmp|operator new|operator delete)"
+)
+TYPE_FIELD_LABEL_RE = re.compile(
+    r"^(?:IMAGE_[A-Z0-9_]+|PEB|TEB|DOS_HEADER|NT_HEADERS)(?:_[0-9a-fA-F]+)?(?:_[A-Za-z][A-Za-z0-9_]*)?$",
+    re.I,
 )
 
 def classify_code_object(obj: Dict[str, Any]) -> str:
@@ -319,7 +325,7 @@ GUIDANCE = {
     "debug_privilege": {
         "look_at": "Token handle, requested privilege LUID, attributes and return values across the three-call sequence.",
         "why": "Enabling SeDebugPrivilege can unlock access to protected processes, but the later use of that privilege must still be proven.",
-        "behavior_hints": ["anti_debug"], "dump": ["token handle", "TOKEN_PRIVILEGES", "previous privilege state"],
+        "behavior_hints": ["privilege_escalation"], "dump": ["token handle", "TOKEN_PRIVILEGES", "previous privilege state"],
         "expect_iocs": ["SeDebugPrivilege", "subsequently opened PID/process"],
         "next": ["Break on AdjustTokenPrivileges.", "Confirm ERROR_NOT_ALL_ASSIGNED is not returned.", "Follow the token-enabled path to OpenProcess or service access."],
     },
@@ -333,7 +339,7 @@ GUIDANCE = {
     "uac_policy_tamper": {
         "look_at": "Full registry key, value name, type and bytes supplied to the registry write.",
         "why": "Changing UAC/security policy can weaken host protections and materially alter later execution.",
-        "behavior_hints": ["registry_persistence"], "dump": ["registry key", "value name", "value data"],
+        "behavior_hints": ["security_policy_tamper", "defense_evasion"], "dump": ["registry key", "value name", "value data"],
         "expect_iocs": ["Policies\\System", "ConsentPromptBehaviorAdmin", "DWORD policy value"],
         "next": ["Break on RegSetValueEx/NtSetValueKey.", "Record the exact DWORD and previous value.", "Check whether elevation or reboot/logon is required."],
     },
@@ -394,7 +400,7 @@ def api_base(value: Optional[str]) -> Optional[str]:
     s = re.sub(r"^_+", "", s)
     s = re.sub(r"@[0-9]+$", "", s)
     s = re.sub(r"[^A-Za-z0-9_@]", "", s)
-    if not s or BAD_SYMBOL_RE.match(s) or DATA_LABEL_RE.match(s) or is_internal_symbol(s):
+    if not s or BAD_SYMBOL_RE.match(s) or DATA_LABEL_RE.match(s) or TYPE_FIELD_LABEL_RE.match(s) or is_internal_symbol(s):
         return None
     # Known APIs are canonicalized. Unknown external-looking names are kept,
     # but internal Ghidra labels such as FUN_/LAB_/DAT_ are never shown as APIs.
@@ -474,13 +480,11 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             if scanned:
                 for api in scanned:
                     apis.add(api)
-                    api_evidence[api].append(entry)
                     api_mentions[api].append({"api": api, "source": "function_imports", "address": entry, "raw": str(item)})
                 continue
             api = normalize_api_name(item)
             if api:
                 apis.add(api)
-                api_evidence[api].append(entry)
                 api_mentions[api].append({"api": api, "source": "function_imports", "address": entry, "raw": str(item)})
 
         for api in scan_apis(fn.get("decompiled")):
@@ -570,7 +574,10 @@ def evidence_addresses(c: Dict[str, Any], evidence: List[str]) -> List[Dict[str,
     for api in evidence:
         for addr in sorted(set(c.get("api_evidence", {}).get(api, [])), key=hex_int):
             if addr:
-                rows.append({"address": addr, "api": api, "breakpoint": f"bp {addr}", "frida_target": api})
+                rows.append({
+                    "address": addr, "api": api, "breakpoint": f"bp {addr}",
+                    "frida_target": api, "source": "instruction_call",
+                })
     return rows
 
 def build_analyst_guidance(rule_id: str, function_name: str, function_entry: Optional[str], evidence: List[str], addresses: List[str]) -> Dict[str, Any]:
@@ -773,6 +780,9 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
         if fname == "external":
             continue
         for rule in RULES:
+            runtime_context = c.get("function", {}).get("code_class") == "compiler_runtime"
+            if runtime_context and rule.get("id") != "dynamic_api_resolution":
+                continue
             # MSVC's stack-cookie/report-gsfailure path captures unwind context,
             # records IsDebuggerPresent and terminates the process after a cookie
             # mismatch. API-presence-only rules used to promote that ubiquitous
@@ -782,15 +792,31 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
             matched, evidence, addresses = rule_matches(rule, c)
             if not matched:
                 continue
-            addresses = addresses or [c["function"].get("entry")]
             guidance = build_analyst_guidance(rule["id"], fname, c["function"].get("entry"), evidence, addresses)
             evidence_model = evidence_model_for_rule(rule, fname, c, ctx, evidence)
             severity, confidence, confidence_model = calibrate_finding(rule, c, evidence_model)
+            finding_scope = "behavior_candidate"
+            exclude_from_rollups = False
+            if runtime_context:
+                severity = "info"
+                confidence = min(confidence, 45)
+                confidence_model["final_confidence"] = confidence
+                confidence_model.setdefault("factors", []).append({
+                    "factor": "compiler_runtime_context", "effect": "severity_info_confidence_cap_45"
+                })
+                finding_scope = "runtime_context"
+                exclude_from_rollups = True
             guidance["confidence_note"] = evidence_model.get("confidence_reason") or guidance.get("confidence_note")
             findings.append({
                 "id": f"{rule['id']}:{fname}", "rule_id": rule["id"], "severity": severity, "confidence": confidence,
                 "behavior": rule["behavior"], "function": fname, "function_entry": c["function"].get("entry"),
-                "evidence": evidence, "evidence_calls": evidence_addresses(c, evidence), "addresses": addresses,
+                "evidence": evidence,
+                "evidence_calls": evidence_addresses(c, evidence),
+                "evidence_mentions": [
+                    mention for api in evidence for mention in (c.get("api_mentions", {}).get(api, []) or [])
+                ],
+                "addresses": addresses,
+                "navigation_addresses": [c["function"].get("entry")] if c["function"].get("entry") else [],
                 "summary": rule["summary"], "analyst_guidance": guidance,
                 "evidence_model": evidence_model,
                 "direct_evidence": evidence_model.get("direct_evidence"),
@@ -798,6 +824,8 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
                 "related_evidence": evidence_model.get("related_evidence"),
                 "confidence_reason": evidence_model.get("confidence_reason"),
                 "confidence_model": confidence_model,
+                "finding_scope": finding_scope,
+                "exclude_from_rollups": exclude_from_rollups,
             })
         if c.get("unresolved_import_calls", 0) >= 8 and not c["apis"]:
             evidence = [f"{c['unresolved_import_calls']} unresolved DAT/IAT call targets"]
@@ -871,7 +899,7 @@ def build_interprocedural_findings(
                     for site in sites:
                         api_sources[api].append({"function": name, "address": site.get("address"), "api": api, "source": "instruction_call"})
                 else:
-                    api_sources[api].append({"function": name, "address": c.get("function", {}).get("entry"), "api": api, "source": "resolved_function_call_summary"})
+                    api_sources[api].append({"function": name, "address": None, "navigation_address": c.get("function", {}).get("entry"), "api": api, "source": "resolved_function_call_summary"})
         available = set(api_sources)
         for rule in RULES:
             if rule.get("id") not in INTERPROCEDURAL_RULE_IDS:
@@ -891,21 +919,28 @@ def build_interprocedural_findings(
                 binding for binding in all_parameter_bindings
                 if binding.get("caller") in neighborhood and binding.get("callee") in neighborhood
                 and (binding.get("caller") in source_functions or binding.get("callee") in source_functions)
-                and any(origin.get("origin_kind") not in {None, "unresolved"} for origin in binding.get("origins", []) or [])
+                and binding.get("has_nontrivial_origin")
             ][:24]
             bindings_by_origin: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
             for binding in parameter_evidence:
-                for origin in binding.get("origins", []) or []:
+                for origin in binding.get("nontrivial_origins", []) or []:
                     if origin.get("id"):
                         bindings_by_origin[(str(binding.get("caller")), str(origin.get("id")))].append(binding)
             linked_parameter_evidence = []
             for bindings in bindings_by_origin.values():
                 if len({item.get("callee") for item in bindings}) >= 2:
                     linked_parameter_evidence.extend(bindings)
-            linked_parameter_evidence = linked_parameter_evidence[:24]
+            # A finding may only claim parameter evidence emitted at its own
+            # root call sites.  Ancestors still retain topology context, but do
+            # not inherit a descendant's value evidence as if it were theirs.
+            linked_parameter_evidence = [
+                binding for binding in linked_parameter_evidence
+                if binding.get("caller") == root
+            ][:24]
             return_evidence = [
                 row for row in all_return_uses
                 if row.get("producer_function") in neighborhood and row.get("consumer_function") in neighborhood
+                and (row.get("producer_function") == root or row.get("consumer_function") == root)
                 and row.get("consumer_api") in matched_groups
             ][:24]
             finding_id = "%s:interprocedural:%s" % (rule["id"], root)
@@ -914,7 +949,9 @@ def build_interprocedural_findings(
                 or (rule.get("requires_parameter_link_interprocedural") and not (linked_parameter_evidence or return_evidence))
             ):
                 continue
-            addresses = sorted({row.get("address") for row in rows if row.get("address")}, key=hex_int)
+            direct_rows = [row for row in rows if row.get("source") == "instruction_call" and row.get("address")]
+            mention_rows = [row for row in rows if row.get("source") != "instruction_call"]
+            addresses = sorted({row.get("address") for row in direct_rows}, key=hex_int)
             guidance = build_analyst_guidance(rule["id"], root, root_ctx.get("function", {}).get("entry"), matched_groups, addresses)
             has_parameter_link = bool(linked_parameter_evidence or return_evidence)
             confidence = max(40, int(rule["confidence"]) - (6 if has_parameter_link else 20))
@@ -927,7 +964,7 @@ def build_interprocedural_findings(
                 "id": finding_id, "rule_id": rule["id"], "severity": rule["severity"],
                 "confidence": confidence, "behavior": rule["behavior"],
                 "function": root, "function_entry": root_ctx.get("function", {}).get("entry"),
-                "evidence": matched_groups, "evidence_calls": rows, "addresses": addresses,
+                "evidence": matched_groups, "evidence_calls": direct_rows, "evidence_mentions": mention_rows, "addresses": addresses,
                 "summary": rule["summary"], "analyst_guidance": guidance,
                 "evidence_scope": "bounded_interprocedural_parameter" if has_parameter_link else "bounded_interprocedural_topology",
                 "parameter_evidence": linked_parameter_evidence, "parameter_context": parameter_evidence, "return_evidence": return_evidence,
@@ -941,11 +978,11 @@ def build_interprocedural_findings(
                 },
                 "evidence_model": {
                     "evidence_strength": "interprocedural_parameter_static" if has_parameter_link else "interprocedural_topology_static",
-                    "direct_evidence": {"api_calls": rows, "api_mentions": [], "strings": [], "instruction_hints": []},
+                    "direct_evidence": {"api_calls": direct_rows, "api_mentions": mention_rows, "strings": [], "instruction_hints": []},
                     "inferred_evidence": {"functions": source_functions, "max_depth": max_depth, "parameter_bindings": linked_parameter_evidence, "return_uses": return_evidence},
                     "confidence_reason": guidance["confidence_note"],
                 },
-                "direct_evidence": {"api_calls": rows, "api_mentions": [], "strings": [], "instruction_hints": []},
+                "direct_evidence": {"api_calls": direct_rows, "api_mentions": mention_rows, "strings": [], "instruction_hints": []},
                 "inferred_evidence": {"functions": source_functions, "max_depth": max_depth, "parameter_bindings": linked_parameter_evidence, "return_uses": return_evidence},
                 "related_evidence": {"callees": source_functions[1:], "callers": []},
                 "confidence_reason": guidance["confidence_note"],
@@ -1473,8 +1510,26 @@ def build_interprocedural_graph_legacy_v8(
         },
     }
 
-def api_sequence_hypothesis(apis: List[str], behavior: Optional[str]) -> str:
+RULE_HYPOTHESES = {
+    "uac_policy_tamper": (
+        "HYPOTHESIS: UAC/security policy tampering. Capture the complete registry key, "
+        "value name, type, new value and previous value; do not classify it as persistence."
+    ),
+    "debug_privilege": (
+        "HYPOTHESIS: SeDebugPrivilege enablement. Confirm AdjustTokenPrivileges succeeds, "
+        "then follow the enabled token to protected-process or service access."
+    ),
+    "registry_persistence": (
+        "HYPOTHESIS: Registry-based persistence installation. Break on RegSetValueEx/NtSetValueKey; "
+        "capture full key path, value name and data; verify an autorun location."
+    ),
+}
+
+
+def api_sequence_hypothesis(apis: List[str], behavior: Optional[str], rule_id: Optional[str] = None) -> str:
     """Generate a specific, actionable analysis hypothesis from the observed API sequence."""
+    if rule_id in RULE_HYPOTHESES:
+        return RULE_HYPOTHESES[rule_id]
     seq = set(apis)
     # Crypto + Network -> config decode feeding C2
     if ({"CryptDecrypt", "BCryptDecrypt"} & seq) and ({"InternetConnectA", "InternetConnectW", "HttpSendRequestA", "HttpSendRequestW", "WinHttpSendRequest", "connect", "send", "WSASend"} & seq):
@@ -1537,7 +1592,7 @@ def build_behavior_chain_for_finding(f: Dict[str, Any], ctx: Dict[str, Dict[str,
     evidence_set = set(f.get("evidence", []))
     for call in c.get("api_calls", []):
         api = call.get("api")
-        kb = get_api_knowledge(api)
+        kb = get_api_knowledge(api, include_fallback=api in evidence_set)
         # Keep known APIs plus rule-evidence calls. Unknown APIs are omitted from guidance chains.
         if api in evidence_set or kb:
             calls.append({
@@ -1575,7 +1630,7 @@ def build_behavior_chain_for_finding(f: Dict[str, Any], ctx: Dict[str, Dict[str,
     upstream = sorted(callers.get(fname, set()))[:8]
     downstream = sorted(callees.get(fname, set()))[:8]
     apis = [s.get("api") for s in steps if s.get("api")]
-    hypothesis = api_sequence_hypothesis(apis, f.get("behavior"))
+    hypothesis = api_sequence_hypothesis(apis, f.get("behavior"), f.get("rule_id"))
 
     # Build rich analyst steps with concrete actions per API
     analyst_steps = []
@@ -2012,8 +2067,8 @@ def build_breakpoint_candidates(raw: Dict[str, Any], findings: List[Dict[str, An
                     "analyst_action": action_for_api(api),
                     "parameter_tracking": parameter_tracking_for_api(api),
                     "return_tracking": return_tracking_for_api(api),
-                    "api_purpose": (get_api_knowledge(api) or {}).get("purpose"),
-                    "analyst_question": (get_api_knowledge(api) or {}).get("analyst_question"),
+                    "api_purpose": (get_api_knowledge(api, include_fallback=True) or {}).get("purpose"),
+                    "analyst_question": (get_api_knowledge(api, include_fallback=True) or {}).get("analyst_question"),
                     "breakpoint_kind": "semantic_api",
                     "semantic_fallback": False,
                 })
@@ -2435,6 +2490,42 @@ def merge_pe_context(raw: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
+def rollup_top_behaviors(findings: List[Dict[str, Any]], limit: int = 8) -> List[Dict[str, Any]]:
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for finding in findings:
+        if finding.get("exclude_from_rollups") or finding.get("finding_scope") == "runtime_context":
+            continue
+        behavior_id = str(finding.get("rule_id") or finding.get("behavior") or "unknown")
+        row = grouped.setdefault(behavior_id, {
+            "behavior_id": behavior_id,
+            "behavior": finding.get("behavior"),
+            "finding_count": 0,
+            "functions": set(),
+            "max_severity": "info",
+            "max_confidence": 0,
+            "finding_ids": [],
+        })
+        row["finding_count"] += 1
+        if finding.get("function"):
+            row["functions"].add(finding.get("function"))
+        if SEVERITY_ORDER.get(str(finding.get("severity")), 0) > SEVERITY_ORDER.get(row["max_severity"], 0):
+            row["max_severity"] = finding.get("severity")
+        row["max_confidence"] = max(row["max_confidence"], int(finding.get("confidence") or 0))
+        if finding.get("id"):
+            row["finding_ids"].append(finding.get("id"))
+    output = []
+    for row in grouped.values():
+        item = dict(row)
+        item["function_count"] = len(item.pop("functions"))
+        item["finding_ids"] = sorted(item["finding_ids"])
+        output.append(item)
+    output.sort(key=lambda item: (
+        -SEVERITY_ORDER.get(item["max_severity"], 0),
+        -int(item["max_confidence"]), -int(item["finding_count"]), item["behavior_id"],
+    ))
+    return output[:limit]
+
+
 def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     raw = merge_pe_context(raw)
     enriched_functions, fn_class_map = enrich_code_classes(raw)
@@ -2463,6 +2554,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     breakpoint_candidates = build_breakpoint_candidates({**raw, "instructions": instructions}, findings)
     api_counter = Counter()
     for c in ctx.values():
+        if c.get("function", {}).get("code_class") == "compiler_runtime":
+            continue
         api_counter.update(c["apis"])
     iocs = extract_iocs(raw)
     ioc_function_map = build_ioc_function_map(raw, ctx, iocs)
@@ -2489,7 +2582,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         public_functions.append(item)
     return {
         "schema_version": SCHEMA_VERSION,
-        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v9-targeted-pcode-pipeline"},
+        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v10-evidence-correctness"},
         "sample": raw.get("sample", {}),
         "export_mode": raw.get("export_mode", "legacy"),
         "export_limits": raw.get("export_limits", {}),
@@ -2503,7 +2596,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "high_count": sum(1 for f in findings if f.get("severity") == "high"),
             "medium_count": sum(1 for f in findings if f.get("severity") == "medium"),
             "low_count": sum(1 for f in findings if f.get("severity") == "low"),
-            "top_behaviors": [f.get("behavior") for f in findings[:6]],
+            "top_behaviors": rollup_top_behaviors(findings),
             "top_functions": [{"name": f.get("name"), "entry": f.get("entry"), "severity": f.get("severity"), "summary": f.get("summary")} for f in function_summaries[:8]],
         },
         "sections": raw.get("sections", []),

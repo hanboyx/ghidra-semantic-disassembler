@@ -1,8 +1,8 @@
 {
-  "schema_version": "fridascope.semantic_disasm.v9",
+  "schema_version": "fridascope.semantic_disasm.v10",
   "engine": {
     "base": "ghidra-headless",
-    "enrichment": "semantic-rules-v9-static-pcode-pipeline"
+    "enrichment": "semantic-rules-v10-evidence-correctness"
   },
   "sample": {
     "filename": "demo.exe",
@@ -328,7 +328,15 @@
     "medium_count": 1,
     "low_count": 0,
     "top_behaviors": [
-      "Dynamic API Resolution"
+      {
+        "behavior_id": "dynamic_api_resolution",
+        "behavior": "Dynamic API Resolution",
+        "finding_count": 1,
+        "function_count": 1,
+        "max_severity": "medium",
+        "max_confidence": 84,
+        "finding_ids": ["dynamic_api_resolution:sub_401000"]
+      }
     ],
     "top_functions": [
       {
@@ -814,35 +822,29 @@
       ],
       "evidence_calls": [
         {
-          "address": "0x00401000",
-          "api": "GetProcAddress",
-          "breakpoint": "bp 0x00401000",
-          "frida_target": "GetProcAddress"
-        },
-        {
           "address": "0x00401028",
           "api": "GetProcAddress",
           "breakpoint": "bp 0x00401028",
-          "frida_target": "GetProcAddress"
-        },
-        {
-          "address": "0x00401000",
-          "api": "LoadLibraryA",
-          "breakpoint": "bp 0x00401000",
-          "frida_target": "LoadLibraryA"
+          "frida_target": "GetProcAddress",
+          "source": "instruction_call"
         },
         {
           "address": "0x00401010",
           "api": "LoadLibraryA",
           "breakpoint": "bp 0x00401010",
-          "frida_target": "LoadLibraryA"
+          "frida_target": "LoadLibraryA",
+          "source": "instruction_call"
         }
       ],
+      "evidence_mentions": [
+        {"api": "GetProcAddress", "source": "function_imports", "address": "0x00401000", "raw": "GetProcAddress"},
+        {"api": "LoadLibraryA", "source": "function_imports", "address": "0x00401000", "raw": "LoadLibraryA"}
+      ],
       "addresses": [
-        "0x00401000",
         "0x00401010",
         "0x00401028"
       ],
+      "navigation_addresses": ["0x00401000"],
       "summary": "Resolves APIs dynamically using LoadLibrary/LdrLoadDll and GetProcAddress/LdrGetProcedureAddress.",
       "analyst_guidance": {
         "look_at_function": "sub_401000",

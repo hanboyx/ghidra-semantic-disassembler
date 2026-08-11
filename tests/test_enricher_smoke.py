@@ -438,10 +438,25 @@ pollution = enrich(regression_raw([
 assert pollution["api_index"] == [], "Ghidra data labels and decompiler-only mentions must not become API calls"
 assert not any(item["rule_id"] == "anti_debug" for item in pollution["findings"])
 
+crt_resolver = enrich(regression_raw([
+    fn("__crtMessageBoxW", "0x401100", ["LoadLibraryW", "GetProcAddress"])
+]))
+crt_finding = next(item for item in crt_resolver["findings"] if item["rule_id"] == "dynamic_api_resolution")
+assert crt_finding["finding_scope"] == "runtime_context"
+assert crt_finding["severity"] == "info" and crt_finding["exclude_from_rollups"] is True
+assert crt_resolver["executive_summary"]["top_behaviors"] == []
+assert crt_resolver["api_index"] == [], "compiler-runtime APIs must not pollute the user-code API index"
+
 dropper = enrich(regression_raw([
     fn("drop_resource", "0x402000", ["FindResourceA", "LoadResource", "SizeofResource", "CreateFileA", "WriteFile"])
 ]))
 assert any(item["rule_id"] == "embedded_resource_drop" for item in dropper["findings"])
+dropper_finding = next(item for item in dropper["findings"] if item["rule_id"] == "embedded_resource_drop")
+assert dropper_finding["evidence_calls"] == [] and dropper_finding["addresses"] == []
+assert dropper_finding["evidence_mentions"], "function import summaries are navigation mentions, not call sites"
+assert not dropper["breakpoint_candidates"] or all(
+    item.get("semantic_fallback") for item in dropper["breakpoint_candidates"]
+), "function-entry mentions must never create semantic API breakpoints"
 
 privilege = enrich(regression_raw([
     fn("enable_priv", "0x403000", ["OpenProcessToken", "LookupPrivilegeValueA", "AdjustTokenPrivileges"])
@@ -479,11 +494,16 @@ injection_functions = [
     {**fn("run_remote", "0x406600", ["CreateRemoteThread"]), "parameters": [{"ordinal": 0, "name": "target"}]},
 ]
 injection_instructions = []
-injection_high = [{"id": "0x406208:0", "address": "0x406208", "mnemonic": "COPY", "output": {"id": "unique:0x300:4", "space": "unique", "offset": "0x300", "size": 4}, "inputs": [{"id": "const:0x1234:4", "space": "const", "offset": "0x1234", "size": 4, "kind": "constant", "is_constant": True}]}]
+target_origin = {
+    "id": "ssa:target:register:0x20:4", "storage_id": "register:32:4",
+    "space": "register", "offset": "0x20", "size": 4, "kind": "register",
+    "is_register": True, "is_input": True, "identity_quality": "ssa_unique",
+}
+injection_high = []
 for index, callee in enumerate(["open_target", "alloc_remote", "write_remote", "run_remote"]):
     address = "0x%x" % (0x406210 + index * 0x10)
     injection_instructions.append({"address": address, "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": callee, "operands": callee, "raw_pcode": []})
-    injection_high.append({"id": address + ":0", "address": address, "mnemonic": "CALL", "output": None, "inputs": [{"id": "ram:%s:4" % injection_functions[index + 1]["entry"], "space": "ram", "offset": injection_functions[index + 1]["entry"], "size": 4}, {"id": "unique:0x300:4", "space": "unique", "offset": "0x300", "size": 4}]})
+    injection_high.append({"id": address + ":0", "address": address, "mnemonic": "CALL", "output": None, "inputs": [{"id": "ram:%s:4" % injection_functions[index + 1]["entry"], "space": "ram", "offset": injection_functions[index + 1]["entry"], "size": 4}, dict(target_origin)]})
 injection_functions[0]["high_pcode"] = injection_high
 injection_functions[0]["high_pcode_complete"] = True
 linked_injection = enrich(regression_raw(injection_functions, instructions=injection_instructions))
@@ -491,6 +511,41 @@ linked_injection_finding = next(item for item in linked_injection["findings"] if
 assert linked_injection_finding["evidence_scope"] == "bounded_interprocedural_parameter"
 assert linked_injection_finding["parameter_evidence"]
 assert linked_injection_finding["confidence"] < 100
+assert not any(
+    origin.get("origin_kind") == "constant"
+    for binding in linked_injection_finding["parameter_evidence"]
+    for origin in binding.get("nontrivial_origins", [])
+)
+
+# A shared NULL/zero argument is calling-convention context, not shared-value evidence.
+zero_functions = [
+    fn("main", "0x406700", callees=["open_target", "alloc_remote", "write_remote", "run_remote"]),
+    *injection_functions[1:],
+]
+zero_high = []
+zero_instructions = []
+for index, callee in enumerate(["open_target", "alloc_remote", "write_remote", "run_remote"]):
+    address = "0x%x" % (0x406710 + index * 0x10)
+    zero_instructions.append({"address": address, "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": callee, "operands": callee, "raw_pcode": []})
+    zero_high.append({"id": address + ":0", "address": address, "mnemonic": "CALL", "output": None, "inputs": [
+        {"id": "ram:%s:4" % zero_functions[index + 1]["entry"], "space": "ram", "offset": zero_functions[index + 1]["entry"], "size": 4},
+        {"id": "const:0:4", "space": "const", "offset": "0x0", "size": 4, "kind": "constant", "is_constant": True},
+    ]})
+zero_functions[0]["high_pcode"] = zero_high
+zero_functions[0]["high_pcode_complete"] = True
+zero_result = enrich(regression_raw(zero_functions, instructions=zero_instructions))
+assert not any(item["rule_id"] == "process_injection" for item in zero_result["findings"])
+assert zero_result["pcode_analysis"]["shared_value_evidence"] == []
+
+# An ancestor may expose topology, but cannot inherit a descendant's parameter proof.
+ancestor_functions = [fn("outer", "0x406100", callees=["main"]), *injection_functions]
+ancestor_functions[1] = {**ancestor_functions[1], "callers": ["outer"]}
+ancestor_instructions = [{"address": "0x406108", "function": "outer", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "main", "operands": "main", "raw_pcode": []}, *injection_instructions]
+ancestor_result = enrich(regression_raw(ancestor_functions, instructions=ancestor_instructions))
+assert not any(item["rule_id"] == "process_injection" and item["function"] == "outer" for item in ancestor_result["findings"])
+
+rollups = linked_injection["executive_summary"]["top_behaviors"]
+assert rollups and all(isinstance(item, dict) and "finding_count" in item and "function_count" in item for item in rollups)
 
 parameter_raw = regression_raw([
     fn("main", "0x407000", ["CreateProcessA"], callees=["make_path"]),

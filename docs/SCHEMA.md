@@ -5,7 +5,23 @@ The version string is defined once, as `SCHEMA_VERSION` in
 every result document. This file is the human-readable side of that constant;
 `tests/test_enricher_smoke.py` fails if the two drift apart.
 
-**Current: `fridascope.semantic_disasm.v9`**
+**Current: `fridascope.semantic_disasm.v10`**
+
+## v10 evidence-correctness changes
+
+- `findings[].evidence_calls` contains real instruction/High-P-code call sites only.
+  Function-entry import/decompiler evidence is exposed as `evidence_mentions` and
+  must never be used as a breakpoint.
+- `executive_summary.top_behaviors` is a behavior rollup with `finding_count`,
+  `function_count`, `max_severity`, `max_confidence`, and `finding_ids`.
+- High-P-code varnode identities carry SSA/definition/high-symbol provenance.
+  Pure numeric constants and unversioned register storage cannot establish a
+  shared-value or interprocedural parameter link.
+- Compiler-runtime findings use `finding_scope: runtime_context`, severity
+  `info`, and are excluded from behavior rollups.
+- Consumers migrating from v9 must treat `top_behaviors` as objects and use
+  `navigation_addresses`/`evidence_mentions` only for navigation, never for
+  breakpoint creation.
 
 Bump the version on any change that removes or renames a field, or changes the
 meaning of an existing one. Adding new fields is additive and does not need a
@@ -19,6 +35,7 @@ bump.
 | v7 | Interprocedural graph added (`v3-interprocedural-graph`). |
 | v8 | `frida_watchers` replaced by `behavior_hints` (tool-neutral categories). |
 | v9 | Static pipeline metadata, normalized P-code analysis, and a provenance-bearing evidence graph added. The Ghidra raw export advances to `ghidra.raw_semantic_export.v3`. |
+| v10 | SSA/definition-aware origin identities, non-trivial interprocedural links, call-site-only breakpoint evidence, runtime-context findings, and deduplicated behavior rollups. |
 
 > The unmerged `feat/copilot-simplified-graph` branch also labels itself v8, for
 > a different shape. Its dominator-tree and SESE-group output is purely additive;

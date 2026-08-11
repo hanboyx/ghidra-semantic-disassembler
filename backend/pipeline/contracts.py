@@ -1,7 +1,7 @@
 """Versioned contracts for the static semantic analysis pipeline."""
 from __future__ import annotations
 
-SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v9"
+SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v10"
 RAW_GHIDRA_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"
 STATIC_PIPELINE_VERSION = "static-pcode-v2"
 

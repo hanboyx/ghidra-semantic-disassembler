@@ -54,6 +54,10 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     assert manifest["scope"]["includes_pe_metadata"] is True
     assert manifest["scope"]["includes_raw_embedded_payloads"] is False
     assert "executable_path" not in manifest["sample"], "host paths must not leak into portable corpus metadata"
+    coverage = manifest["quality"]["call_transition_coverage_percent"]
+    assert coverage is None or 0.0 <= coverage <= 100.0
+    if coverage is None:
+        assert manifest["quality"]["call_transition_coverage_unavailable_reason"]
     rows = [json.loads(line) for line in archive.read("functions.jsonl").decode("utf-8").splitlines()]
     assert rows and rows[0]["name"] == "sub_401000"
     assert rows[0]["pseudocode"], "function corpus must include Ghidra pseudocode"
