@@ -1,0 +1,12 @@
+{
+  "schema_version": "fridascope.raw_capture_cases.v1",
+  "cases": [
+    {"id": "malware-9-dropper", "filename": "9.exe", "sha256": "859082e7f389991bfabb050b37f3c398a67f6d92b950026fa7e65e6d7d05c9d6", "sha256_prefix": null},
+    {"id": "malware-brbbot", "filename": "brbbot.exe", "sha256": "f47060d0f7de5ee651878eb18dd2d24b5003bdb03ef4f49879f448f05034a21e", "sha256_prefix": null},
+    {"id": "malware-packed-brbbot-scope-control", "filename": "packed_brbbot.exe", "sha256": "f9227a44ea25a7ee8148e2d0532b14bb640f6dc52cb5b22a9f4fa7fa037417fa", "sha256_prefix": null},
+    {"id": "malware-dynamic-process-injection", "filename": "processinjection.exe", "sha256": "1c79d02819eade0c7cbc746a9667a5fdbf7bc773f264bb05a7832417ce67408c", "sha256_prefix": null},
+    {"id": "malware-great-rat", "filename": "great.exe", "sha256": "d4f9ed4b89319068fba23adaf8d4242d2848b12bbb9aa4a907c13a0f1342868e", "sha256_prefix": null},
+    {"id": "malware-raas", "filename": "raas.exe", "sha256": null, "sha256_prefix": "c04836696d71"},
+    {"id": "malware-getdown", "filename": "getdown.exe", "sha256": null, "sha256_prefix": "cd78cf4af8e3"}
+  ]
+}

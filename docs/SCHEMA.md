@@ -323,11 +323,12 @@ URL/domain/IP compatibility view.
 ## AI corpus derivative
 
 The optional ZIP export uses its own additive contract,
-`ghidra.semantic_ai_corpus.v4`, rather than changing the semantic result shape.
+`ghidra.semantic_ai_corpus.v5`, rather than changing the semantic result shape.
 See `docs/AI_CORPUS_EXPORT.md`. The corpus is a deterministic derivative of the
 v9 static result and contains no dynamic evidence or automatic AI upload. v2
 adds dedicated PE, section, import/export, string/XREF, assembly, resource, TLS,
 and overlay artifacts and removes local executable paths from the manifest. v3
 adds explicit function-parameter-to-API-use facts and defines `iocs.json` as
-the `role: ioc` subset of `observables.json`. v4 adds channel-aware scope,
-dynamic-resolution telemetry, and behavior rollup artifacts.
+the `role: ioc` subset of `observables.json`. v4 added channel-aware scope,
+dynamic-resolution telemetry, and behavior rollup artifacts. v5 adds
+`breakpoint-candidates.json` so a full corpus is a valid benchmark artifact.

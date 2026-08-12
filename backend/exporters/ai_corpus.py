@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Set
 
 
-AI_CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v4"
+AI_CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v5"
 SUPPORTED_MODES = {"compact", "full"}
 RUNTIME_CLASSES = {"compiler_runtime", "import_thunk", "system_api"}
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
@@ -527,6 +527,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         "xrefs.jsonl": _jsonl_bytes(context["xrefs"]),
         "findings.json": _json_bytes(_table(analysis.get("finding_instances") or analysis.get("findings") or [])),
         "behavior-rollups.json": _json_bytes(_table(analysis.get("behavior_rollups") or [])),
+        "breakpoint-candidates.json": _json_bytes(_table(analysis.get("breakpoint_candidates") or [])),
         "behavior-chains.json": _json_bytes(_table(analysis.get("behavior_chains") or [])),
         "iocs.json": _json_bytes(_table([
             row for row in analysis.get("observables") or [] if row.get("role") == "ioc"

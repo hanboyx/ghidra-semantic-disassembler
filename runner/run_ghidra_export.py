@@ -129,6 +129,7 @@ def main() -> int:
     ap.add_argument("--workdir", default=os.environ.get("GHIDRA_WORKDIR", ""), help="Working directory for temporary Ghidra projects")
     ap.add_argument("--out", required=True, help="Enriched semantic JSON output path")
     ap.add_argument("--raw-out", default="", help="Optional raw Ghidra JSON output path")
+    ap.add_argument("--pe-metadata-out", default="", help="Optional durable PE metadata sidecar path")
     ap.add_argument("--project-name", default="", help="Optional Ghidra project name")
     ap.add_argument("--timeout", type=int, default=int(os.environ.get("GHIDRA_ANALYSIS_TIMEOUT", "1800")), help="Ghidra timeout seconds")
     ap.add_argument("--keep-project", action="store_true", help="Do not delete temporary Ghidra project")
@@ -151,6 +152,15 @@ def main() -> int:
 
     project_name = args.project_name or f"case_{uuid.uuid4().hex[:12]}"
     raw_out = Path(args.raw_out).resolve() if args.raw_out else out.with_name(out.stem + ".ghidra_raw.json")
+    default_pe_name = (
+        raw_out.name[:-len(".ghidra_raw.json")] + ".pe.json"
+        if raw_out.name.endswith(".ghidra_raw.json") else raw_out.stem + ".pe.json"
+    )
+    pe_metadata_out = (
+        Path(args.pe_metadata_out).resolve() if args.pe_metadata_out
+        else raw_out.with_name(default_pe_name)
+    )
+    pe_metadata_out.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         cmd = [
@@ -199,7 +209,6 @@ def main() -> int:
         # PE structure parsing is independent of Ghidra and bounded. It adds
         # headers, entropy, TLS/resource and overlay facts without extending
         # decompiler work or copying raw embedded payloads into the result.
-        pe_metadata_out = workdir / (project_name + ".pe_metadata.json")
         pe_metadata_out.write_text(
             json.dumps(parse_pe_metadata(sample), indent=2, ensure_ascii=False),
             encoding="utf-8",
@@ -214,6 +223,7 @@ def main() -> int:
             "status": "success_degraded" if ghidra_warning else "success",
             "sample": str(sample),
             "raw_output": str(raw_out),
+            "pe_metadata_output": str(pe_metadata_out),
             "semantic_output": str(out),
             "export_mode": "standard",
             "ghidra_stdout_tail": ghidra_proc.stdout[-4000:],

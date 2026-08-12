@@ -57,7 +57,8 @@ assert build_ai_corpus_files(ordering_a, "compact")["imports.json"] == build_ai_
 with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     assert archive.namelist() == [
         "AI-USAGE.md", "analysis-scope.json", "analysis-summary.md", "analyst-workflow.json", "assembly.jsonl",
-        "attack.json", "behavior-chains.json", "behavior-rollups.json", "callgraph.json", "dynamic-api.json", "evidence-graph.json",
+        "attack.json", "behavior-chains.json", "behavior-rollups.json", "breakpoint-candidates.json", "callgraph.json",
+        "dynamic-api.json", "evidence-graph.json",
         "executive-summary.json", "exports.json", "findings.json", "functions.jsonl",
         "imports.json", "iocs.json", "manifest.json", "observables.json", "overlay.json",
         "pe-metadata.json", "pipeline.json", "resources.json", "sections.json",
@@ -85,6 +86,7 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     assert "internal_return_uses" in evidence_export["pcode_analysis"]
     assert "function_parameter_uses" in evidence_export["pcode_analysis"]
     assert json.loads(archive.read("findings.json"))["records"] == analysis.get("findings", [])
+    assert json.loads(archive.read("breakpoint-candidates.json"))["records"] == analysis.get("breakpoint_candidates", [])
     ioc_export = json.loads(archive.read("iocs.json"))
     assert ioc_export["count"] == 1 and ioc_export["records"][0]["role"] == "ioc"
     assert "rule_pack" in json.loads(archive.read("attack.json"))

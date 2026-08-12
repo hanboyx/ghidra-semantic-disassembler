@@ -387,3 +387,13 @@ The archive also contains PE headers, section entropy/hashes, imports/exports,
 TLS callbacks, resource metadata, and bounded overlay facts. Raw embedded
 payloads and host-local executable paths are excluded. It can also be generated
 by CLI. See [docs/AI_CORPUS_EXPORT.md](docs/AI_CORPUS_EXPORT.md).
+
+## Benchmark artifact contract
+
+The behavior benchmark accepts complete semantic JSON or a
+`ghidra.semantic_ai_corpus.v5` archive exported in `full` mode. FridaScope
+sessions and compact corpora are intentionally rejected because they omit
+instruction/P-code evidence required by invariants. See
+[`docs/PR-A-MEASUREMENT-CONTRACT.md`](docs/PR-A-MEASUREMENT-CONTRACT.md) for the
+frozen finding tuple, breakpoint rules, raw-capture workflow, and
+`incomplete_results` contract.

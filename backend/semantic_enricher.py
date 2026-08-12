@@ -1187,6 +1187,8 @@ def build_interprocedural_findings(
                 "related_evidence": {"callees": source_functions[1:], "callers": []},
                 "confidence_reason": guidance["confidence_note"],
                 "contributes_to": [],
+                "finding_scope": "behavior_candidate",
+                "chain_depth": max(1, parameter_chain_depth),
                 "attack": rule.get("attack") or {"techniques": []},
             })
     output.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry"))))
@@ -1241,6 +1243,8 @@ def attach_intraprocedural_value_evidence(
                 "linked_parameter_uses": linked_uses,
                 "evidence_strength": "intraprocedural_shared_argument_origin",
                 "evidence_status": row.get("evidence_status"),
+                "chain_depth": 0,
+                "max_chain_depth": 0,
             })
         if not linked_rows:
             continue
@@ -2427,7 +2431,8 @@ def build_breakpoint_candidates(raw: Dict[str, Any], findings: List[Dict[str, An
             api = instruction_api(ins) or None
             if api and api in SUSPICIOUS_API_BREAKPOINTS:
                 candidates.append({
-                    "address": a, "function": f.get("function"), "api": api, "reason": f.get("behavior"),
+                    "address": a, "function": ins.get("function"), "api": api, "reason": f.get("behavior"),
+                    "anchor_function": f.get("function"), "anchor_finding_id": f.get("id"),
                     "severity": f.get("severity"), "confidence": f.get("confidence"),
                     "x64dbg": f"bp {a}", "ida": f"set breakpoint at {a}",
                     "behavior_hints": sorted(set(g.get("behavior_hints", [])) | set(behavior_hints_for_api(api))),
@@ -2457,6 +2462,13 @@ def build_structural_breakpoint_candidates(
     """Return honest navigation breakpoints when semantic rules yield none."""
     itinerary = (interprocedural_graph or {}).get("analysis_itinerary") or {}
     candidates: List[Dict[str, Any]] = []
+    instruction_functions = {
+        str(item.get("address")): item.get("function")
+        for item in instructions if item.get("address")
+    }
+
+    def instruction_function(address: Any, fallback: Any = None) -> Any:
+        return instruction_functions.get(str(address)) or fallback
 
     def add(address: Any, function: Any, label: str, reason: str, question: str, confidence: int, kind: str) -> None:
         if not address or len(candidates) >= limit:
@@ -2491,8 +2503,9 @@ def build_structural_breakpoint_candidates(
     )
 
     main = itinerary.get("main_candidate") or {}
+    main_call_site = main.get("call_site")
     add(
-        main.get("call_site") or main.get("entry"), main.get("function"), "Main transition",
+        main_call_site, instruction_function(main_call_site), "Main transition",
         "Statically ranked transition from startup into the proposed Main function.",
         "Does this transition enter user behavior, or another compiler/runtime bridge?", int(main.get("confidence") or 55), "main_transition",
     )
@@ -2505,8 +2518,9 @@ def build_structural_breakpoint_candidates(
         )
 
     for step in (itinerary.get("steps") or [])[1:]:
+        call_site = step.get("call_site")
         add(
-            step.get("call_site") or step.get("entry"), step.get("caller") or step.get("function"),
+            call_site, instruction_function(call_site, step.get("caller")),
             "Route CALL", step.get("purpose") or "Call site in the ordered static analysis itinerary.",
             "Which arguments cross this call, and does the callee's observed behavior match its structural role?",
             int(step.get("confidence") or 50), "itinerary_call",
@@ -3346,6 +3360,11 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     findings.extend(build_interprocedural_findings(raw, ctx, findings, preliminary_pcode))
     attach_intraprocedural_value_evidence(findings, preliminary_pcode)
     findings.extend(build_composite_findings(findings, ctx))
+    for finding in findings:
+        if finding.get("finding_scope") is None:
+            finding["finding_scope"] = "behavior_candidate"
+        if finding.get("chain_depth") is None:
+            finding["chain_depth"] = 0
     attach_group_evidence(findings)
     for finding in findings:
         finding["assessability"] = assessability_by_rule.get(str(finding.get("rule_id") or ""), {})

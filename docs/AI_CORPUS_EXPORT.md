@@ -4,7 +4,7 @@ The AI corpus exporter packages an enriched static-analysis result for use with
 model-assisted analysis and retrieval pipelines. It does not call, upload to,
 or depend on an AI service.
 
-**Corpus schema:** `ghidra.semantic_ai_corpus.v4`
+**Corpus schema:** `ghidra.semantic_ai_corpus.v5`
 
 ## Export modes
 
@@ -45,6 +45,7 @@ sample-semantic-ai-compact.zip
 |-- dynamic-api.json
 |-- findings.json
 |-- behavior-rollups.json
+|-- breakpoint-candidates.json
 |-- analysis-summary.md
 `-- AI-USAGE.md
 ```
@@ -74,6 +75,9 @@ would be lost in a pseudocode-only export.
 `manifest.json` records the source schema, selected scope, file hashes, and
 quality measurements such as decompile, available P-code, truncation, and explained
 call-transition coverage.
+
+Only `full` corpus v5 is accepted by the behavior benchmark. Compact mode is a
+filtered retrieval view and cannot satisfy assembly-backed invariants.
 
 `analysis-scope.json` preserves channel visibility, limitations, observed rule
 assessability, and the coverage verdict. `dynamic-api.json` separates resolver

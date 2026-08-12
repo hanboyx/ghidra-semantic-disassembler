@@ -1,16 +1,16 @@
 {
-  "schema_version": "fridascope.semantic_benchmark_ground_truth.v2",
+  "schema_version": "fridascope.semantic_benchmark_ground_truth.v3",
   "required_result_schema": "fridascope.semantic_disasm.v12",
   "notes": [
     "Behavior labels are analyst ground truth and are intentionally separate from rule IDs.",
-    "Re-run the samples with semantic schema v12 and place the result files in the benchmark results directory.",
+    "Benchmark inputs are complete semantic JSON documents or full ghidra.semantic_ai_corpus.v5 archives; FridaScope sessions and compact corpora are not benchmark inputs.",
     "Ground truth, expected assessability, and detection result are independent axes; the engine cannot exempt itself from ground truth.",
     "Clean MSVC cases must be produced from locally controlled benign binaries; malware or copyrighted binaries are not stored in this repository."
   ],
   "cases": [
     {
       "id": "malware-9-dropper",
-      "result_file": "9.exe_fridascope_session.json",
+      "result_file": "9.exe-859082e7f389-semantic-ai-full.zip",
       "sha256": "859082e7f389",
       "expected_behaviors": ["security_policy_tamper", "privilege_enablement", "resource_drop", "timestamp_manipulation", "process_execution"],
       "allowed_behaviors": ["dynamic_api_resolution"],
@@ -19,7 +19,7 @@
     },
     {
       "id": "malware-brbbot",
-      "result_file": "brbbot.exe_fridascope_session.json",
+      "result_file": "brbbot.exe-f47060d0f7de-semantic-ai-full.zip",
       "sha256": "f47060d0f7de",
       "expected_behaviors": ["network_http", "download_execute", "registry_persistence", "resource_drop", "crypto_config", "process_execution"],
       "allowed_behaviors": ["dynamic_api_resolution"],
@@ -28,7 +28,7 @@
     },
     {
       "id": "malware-raas",
-      "result_file": "raas.exe_fridascope_session.json",
+      "result_file": "raas.exe-c04836696d71-semantic-ai-full.zip",
       "sha256": "c04836696d71",
       "expected_behaviors": ["environment_evasion", "process_discovery", "exception_anti_analysis"],
       "allowed_behaviors": ["dynamic_api_resolution", "anti_debug", "executable_memory"],
@@ -37,7 +37,7 @@
     },
     {
       "id": "malware-packed-brbbot-scope-control",
-      "result_file": "packed_brbbot.exe_fridascope_session.json",
+      "result_file": "packed_brbbot.exe-f9227a44ea25-semantic-ai-full.zip",
       "sha256": "f9227a44ea25",
       "ground_truth": {
         "network_http": "present", "registry_persistence": "present",
@@ -61,24 +61,32 @@
     },
     {
       "id": "malware-dynamic-process-injection",
-      "result_file": "processinjection.exe_fridascope_session.json",
+      "result_file": "processinjection.exe-1c79d02819ea-semantic-ai-full.zip",
       "sha256": "1c79d02819ea",
       "ground_truth": {"process_injection": "present", "dynamic_api_resolution": "present"},
       "expected_assessability": {
-        "process_injection": "not_assessable", "dynamic_api_resolution": "partially_assessable"
+        "process_injection": "not_assessable", "dynamic_api_resolution": "assessable"
       },
+      "expected_channel_visibility": {
+        "dynamic_api_resolution": "high", "dynamic_api_invocations": "unavailable"
+      },
+      "decision_notes": [
+        "GetProcAddress/resolver usage is statically assessable because resolution records are present.",
+        "Calling the resolved pointer remains not assessable until resolved-pointer invocation tracking exists.",
+        "One compiler-runtime context finding is permitted and remains excluded from behavior rollups."
+      ],
       "expected_scope": {"packing_status": "not_detected", "api_visibility_class": "low"},
       "allowed_behaviors": ["process_discovery"],
       "max_findings_per_behavior": 4,
       "thresholds": {
-        "min_recall": 0.5, "min_assessable_recall": 1.0, "min_partial_recall": 1.0, "min_precision": 1.0,
-        "max_runtime_findings": 0, "max_duplicate_excess": 0,
+        "min_recall": 0.5, "min_assessable_recall": 1.0, "min_partial_recall": 0.0, "min_precision": 1.0,
+        "max_runtime_findings": 1, "max_duplicate_excess": 0,
         "max_false_assessable_misses": 0, "max_false_not_assessable": 0
       }
     },
     {
       "id": "malware-great-rat",
-      "result_file": "great.exe_fridascope_session.json",
+      "result_file": "great.exe-d4f9ed4b8931-semantic-ai-full.zip",
       "sha256": "d4f9ed4b8931",
       "ground_truth": {
         "process_injection": "present", "network_http": "present", "process_discovery": "present",
@@ -93,7 +101,7 @@
     },
     {
       "id": "malware-getdown",
-      "result_file": "getdown.exe_fridascope_session.json",
+      "result_file": "getdown.exe-cd78cf4af8e3-semantic-ai-full.zip",
       "sha256": "cd78cf4af8e3",
       "ground_truth": {"download_execute": "present", "process_execution": "present"},
       "allowed_behaviors": ["anti_debug", "dynamic_api_resolution"],

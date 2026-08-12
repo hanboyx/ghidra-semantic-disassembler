@@ -2511,8 +2511,14 @@ function exportFridaScope(){
   ['filename','sha256','size','executable_format','language','arch','compiler','image_base','min_address','max_address','entry_point','entry_function','subsystem','compile_timestamp_utc','dll_characteristics']
     .forEach(key=>{ if(current.sample && current.sample[key]!==undefined) safeSample[key]=current.sample[key]; });
   const session = {
-    schema_version: current.schema_version,
-    engine: current.engine,
+    schema_version: 'fridascope.session.v2',
+    source_schema_version: current.schema_version,
+    engine: {
+      ...(current.engine ?? {}),
+      rule_pack_version: current.engine?.rule_pack_version ?? current.rule_pack?.version ?? null,
+      rule_pack_content_sha256: current.engine?.rule_pack_content_sha256 ?? current.rule_pack?.content_sha256 ?? null,
+    },
+    rule_pack: current.rule_pack ?? {},
     sample: safeSample,
     export_mode: current.export_mode,
     pipeline: current.pipeline,
@@ -2526,11 +2532,19 @@ function exportFridaScope(){
     function_summaries: current.function_summaries,
     analyst_workflow: current.analyst_workflow,
     executive_summary: current.executive_summary,
-    findings: current.findings,
+    sample_class: current.sample_class ?? {},
+    channel_visibility: current.channel_visibility ?? {},
+    analysis_limitations: current.analysis_limitations ?? [],
+    coverage_verdict: current.coverage_verdict ?? {},
+    rule_assessability: current.rule_assessability ?? [],
+    findings: current.findings ?? [],
+    finding_instances: current.finding_instances ?? current.findings ?? [],
+    behavior_rollups: current.behavior_rollups ?? [],
     behavior_chains: current.behavior_chains,
     breakpoint_candidates: current.breakpoint_candidates,
     iocs: current.iocs,
     ioc_function_map: current.ioc_function_map,
+    observables: current.observables ?? [],
     api_index: current.api_index,
   };
   downloadJson(`${sample}_fridascope_session.json`, session);
