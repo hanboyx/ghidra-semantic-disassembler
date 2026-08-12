@@ -67,6 +67,7 @@ class PcodeStats(BaseModel):
     origin_kind_counts: Dict[str, int] = Field(default_factory=dict)
     constant_origin_percent: float = 0.0
     constant_origin_interpretation: str = "unavailable"
+    identity_collision_count: int = 0
 
 class PcodeAnalysis(BaseModel):
     functions: List[Dict[str, Any]] = Field(default_factory=list)
@@ -75,6 +76,7 @@ class PcodeAnalysis(BaseModel):
     interprocedural_parameter_bindings: List[Dict[str, Any]] = Field(default_factory=list)
     internal_return_uses: List[Dict[str, Any]] = Field(default_factory=list)
     shared_value_evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    identity_collisions: List[Dict[str, Any]] = Field(default_factory=list)
     stats: PcodeStats
     limitations: List[str] = Field(default_factory=list)
 

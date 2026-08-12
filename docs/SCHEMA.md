@@ -5,7 +5,19 @@ The version string is defined once, as `SCHEMA_VERSION` in
 every result document. This file is the human-readable side of that constant;
 `tests/test_enricher_smoke.py` fails if the two drift apart.
 
-**Current: `fridascope.semantic_disasm.v10`**
+**Current: `fridascope.semantic_disasm.v11`**
+
+## v11 deterministic-origin changes
+
+- Raw Ghidra export advances to `ghidra.raw_semantic_export.v4`.
+- Varnode IDs prefer function-scoped definition sites over transient AST IDs.
+- Explicit `global_data`, definition-site-backed `stack_local`, and fail-closed
+  `identity_collisions` replace ambiguous storage-only identity.
+- Shared-value evidence carries its complete origin and is explicitly marked
+  `experimental_bounded_static`.
+- The benchmark verifies finding evidence and semantic breakpoint candidates
+  against the actual instruction CALL/JMP address, function, and API, and
+  rejects parameter-evidence attribution leakage.
 
 ## v10 evidence-correctness changes
 
@@ -17,6 +29,12 @@ every result document. This file is the human-readable side of that constant;
 - High-P-code varnode identities carry SSA/definition/high-symbol provenance.
   Pure numeric constants and unversioned register storage cannot establish a
   shared-value or interprocedural parameter link.
+- Definition-site identities are preferred over decompiler AST IDs and are
+  scoped by function name plus entry address. Global RAM addresses are stable
+  `global_data` origins; stack slots are `stack_local` evidence only when tied
+  to a concrete definition site. If one legacy/malformed ID describes multiple
+  semantic identities inside a function, `pcode_analysis.identity_collisions`
+  reports it and the value is excluded from shared/parameter evidence.
 - Compiler-runtime findings use `finding_scope: runtime_context`, severity
   `info`, and are excluded from behavior rollups.
 - Consumers migrating from v9 must treat `top_behaviors` as objects and use
@@ -36,6 +54,7 @@ bump.
 | v8 | `frida_watchers` replaced by `behavior_hints` (tool-neutral categories). |
 | v9 | Static pipeline metadata, normalized P-code analysis, and a provenance-bearing evidence graph added. The Ghidra raw export advances to `ghidra.raw_semantic_export.v3`. |
 | v10 | SSA/definition-aware origin identities, non-trivial interprocedural links, call-site-only breakpoint evidence, runtime-context findings, and deduplicated behavior rollups. |
+| v11 | Deterministic function/def-site varnode IDs, stack/global origin classes, identity-collision fail-closed behavior, and stronger benchmark invariants. Raw export advances to v4. |
 
 > The unmerged `feat/copilot-simplified-graph` branch also labels itself v8, for
 > a different shape. Its dominator-tree and SESE-group output is purely additive;
@@ -67,9 +86,10 @@ bump.
   the tool-neutral categories documented alongside `BEHAVIOR_HINTS` in
   `backend/api_knowledge_base.py`; a consumer maps those to whatever it runs.
 
-## Raw Ghidra export v3
+## Raw Ghidra export v4
 
-`ghidra.raw_semantic_export.v3` supports two optional P-code views:
+`ghidra.raw_semantic_export.v4` supports two optional P-code views and the
+deterministic origin identity contract documented above:
 
 - Each instruction may carry `raw_pcode`, preserving the operations emitted
   directly for that machine instruction.
@@ -84,8 +104,9 @@ those temporary operations into compact origin/API facts. Exhaustively calling
 `Instruction.getPcode()` and deserializing every function's `HighFunction`
 caused a major performance and heap regression. The main semantic JSON omits
 raw High P-code arrays and exposes per-function `deep_analysis` status plus the
-top-level coverage summary instead. Existing v3 JSON containing P-code remains
-supported; consumers must check capability flags and coverage before using it.
+top-level coverage summary instead. Existing v3 JSON remains readable as
+degraded legacy input; consumers must not treat its storage-only varnode IDs as
+v4 shared-value proof and must check capability flags and coverage.
 
 ## v9 static-analysis fields
 
@@ -104,11 +125,13 @@ supported; consumers must check capability flags and coverage before using it.
   a later call argument without claiming undocumented side effects.
 - `pcode_analysis.shared_value_evidence` reports when the same locally traced
   source reaches more than one API argument. This is evidence of value reuse,
-  not proof of execution order or mutation.
+  not proof of execution order or mutation. Every row is labeled
+  `evidence_status: experimental_bounded_static`; it must not independently
+  raise severity or confidence.
 - `evidence_graph` provides compact `function`, `api_call`, `value_origin`, and
   `finding` nodes. `contains`, `passed_as_argument`, and `supports` edges retain
   provenance instead of turning inference into a confirmed claim.
-  In static-pcode-v2 it also carries `internal_call` and `function_parameter`
+  In static-pcode-v3 it also carries `internal_call` and `function_parameter`
   nodes plus `invokes`, `binds_parameter`, and `flows_to_parameter` edges. The
   old graph shape alone was not sufficient for interprocedural matching;
   consumers must require these explicit parameter/return records when a rule

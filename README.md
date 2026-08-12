@@ -62,6 +62,11 @@ durable core checkpoint is written before this 60-second deep pass, so an OOM or
 timeout returns usable pseudocode/CFG/call data with partial coverage instead of
 failing the complete analysis. Raw High P-code arrays are normalized into
 compact origin/API facts and are not copied into the main semantic JSON.
+Definition-site identities are preferred over transient decompiler AST IDs.
+Global RAM origins and definition-site-backed stack locals may support bounded
+value reuse; constants, unversioned registers, unresolved values, and detected
+within-function identity collisions cannot. Shared-value rows remain explicitly
+experimental static evidence and never independently raise severity.
 The deep candidate ceiling scales between 96 and 256 functions with program
 size. Results report coverage separately against every function and against
 the prioritized candidate set, and list high-priority functions skipped by

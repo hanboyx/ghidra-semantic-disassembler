@@ -277,6 +277,7 @@ def _filter_evidence(analysis: Mapping[str, Any], selected: Set[str]) -> Dict[st
             "interprocedural_parameter_bindings": [row for row in pcode.get("interprocedural_parameter_bindings", []) or [] if row.get("caller") in selected and row.get("callee") in selected],
             "internal_return_uses": [row for row in pcode.get("internal_return_uses", []) or [] if row.get("producer_function") in selected and row.get("consumer_function") in selected],
             "shared_value_evidence": [row for row in pcode.get("shared_value_evidence", []) or [] if row.get("function") in selected],
+            "identity_collisions": [row for row in pcode.get("identity_collisions", []) or [] if row.get("function") in selected],
             "stats": pcode.get("stats") or {},
             "limitations": pcode.get("limitations") or [],
         },

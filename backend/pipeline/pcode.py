@@ -61,10 +61,14 @@ def _classify_origin(varnode: Dict[str, Any], strings_by_address: Dict[str, Dict
         item["origin_kind"] = "constant"
     elif varnode.get("is_input"):
         item["origin_kind"] = "function_input"
+    elif str(varnode.get("space") or "").lower() == "stack":
+        item["origin_kind"] = "stack_local"
+    elif str(varnode.get("space") or "").lower() in {"ram", "memory"}:
+        item["origin_kind"] = "global_data"
     elif varnode.get("is_register") or str(varnode.get("kind") or "").lower() == "register":
         item["origin_kind"] = "register"
-    elif str(varnode.get("space") or "").lower() in {"ram", "memory"}:
-        item["origin_kind"] = "memory"
+    elif varnode.get("def_pcode_op") and str(varnode.get("identity_quality") or "") in {"ssa_unique", "definition_site"}:
+        item["origin_kind"] = "ssa_value"
     else:
         item["origin_kind"] = "unresolved"
     return item
@@ -79,17 +83,47 @@ def _is_nontrivial_origin(origin: Dict[str, Any]) -> bool:
     """
     kind = str(origin.get("origin_kind") or "unresolved")
     quality = str(origin.get("identity_quality") or "")
+    if origin.get("identity_collision"):
+        return False
     if kind == "string":
         return bool(origin.get("string_address") or origin.get("string"))
     if kind == "call_result":
         return bool(origin.get("producer_pcode_op") and origin.get("producer_address"))
     if kind == "function_input":
         return quality in {"ssa_unique", "definition_site", "high_symbol"}
-    if kind == "memory":
-        return quality in {"ssa_unique", "definition_site", "high_symbol"}
+    if kind == "global_data":
+        return bool(origin.get("storage_id") or origin.get("address") or origin.get("offset"))
+    if kind in {"stack_local", "ssa_value"}:
+        return quality in {"ssa_unique", "definition_site"} and bool(origin.get("def_pcode_op"))
     if kind == "register":
         return quality in {"ssa_unique", "definition_site", "high_symbol"} and bool(origin.get("def_pcode_op"))
     return False
+
+
+def _identity_signature(varnode: Dict[str, Any]) -> Tuple[str, str]:
+    """Describe the recovered semantic identity independently from its public ID."""
+    parts = [
+        "def=%s" % str(varnode.get("def_pcode_op") or ""),
+        "symbol=%s" % str(varnode.get("high_symbol_id") if varnode.get("high_symbol_id") is not None else ""),
+        "ast=%s" % str(varnode.get("ssa_unique_id") if varnode.get("ssa_unique_id") is not None else ""),
+        "name=%s" % str(varnode.get("high_name") or ""),
+        "storage=%s" % str(varnode.get("storage_id") or ""),
+    ]
+    return "semantic_identity", "|".join(parts)
+
+
+def _identity_collisions(operations: Iterable[Dict[str, Any]]) -> Dict[str, List[Dict[str, str]]]:
+    signatures: Dict[str, Set[Tuple[str, str]]] = defaultdict(set)
+    for operation in operations:
+        varnodes = [operation.get("output"), *(operation.get("inputs") or [])]
+        for varnode in varnodes:
+            var_id = _varnode_id(varnode)
+            if var_id and varnode:
+                signatures[var_id].add(_identity_signature(varnode))
+    return {
+        var_id: [{"kind": kind, "value": value} for kind, value in sorted(values)]
+        for var_id, values in signatures.items() if len(values) > 1
+    }
 
 
 def _trace_origins(
@@ -217,6 +251,8 @@ def analyze_pcode(
     functions_with_high = 0
     traced_argument_count = 0
     origin_kind_counts: Dict[str, int] = defaultdict(int)
+    identity_collisions: List[Dict[str, Any]] = []
+    origin_catalog: Dict[str, Dict[str, Any]] = {}
 
     for function in raw.get("functions", []) or []:
         fname = function.get("name") or function.get("entry") or "unknown"
@@ -224,10 +260,12 @@ def analyze_pcode(
         high_op_count += len(operations)
         if operations:
             functions_with_high += 1
+        function_collisions = _identity_collisions(operations)
+        identity_collisions.extend({"function": fname, "origin_varnode": var_id, "signatures": signatures} for var_id, signatures in sorted(function_collisions.items()))
         definitions = {
             _varnode_id(op.get("output")): op
             for op in operations
-            if _varnode_id(op.get("output"))
+            if _varnode_id(op.get("output")) and _varnode_id(op.get("output")) not in function_collisions
         }
         fn_calls = []
         for op in operations:
@@ -242,6 +280,10 @@ def analyze_pcode(
             # High P-code CALL input 0 is the call target; remaining inputs are arguments.
             for index, varnode in enumerate((op.get("inputs") or [])[1:]):
                 origins, trace = _trace_origins(varnode, definitions, strings_by_address, producer_index)
+                for origin in origins:
+                    if origin.get("id") in function_collisions:
+                        origin["identity_collision"] = True
+                        origin["identity_collision_signatures"] = function_collisions[str(origin.get("id"))]
                 argument = {
                     "index": index,
                     "varnode": varnode,
@@ -254,7 +296,9 @@ def analyze_pcode(
                     origin_kind_counts[str(origin.get("origin_kind") or "unresolved")] += 1
                     origin_id = origin.get("id")
                     if origin_id and call and _is_nontrivial_origin(origin):
-                        origin_uses["%s:%s" % (fname, origin_id)].append({
+                        qualified_origin = "%s:%s" % (fname, origin_id)
+                        origin_catalog[qualified_origin] = dict(origin)
+                        origin_uses[qualified_origin].append({
                             "function": fname,
                             "api": call["api"],
                             "address": call["address"],
@@ -327,7 +371,9 @@ def analyze_pcode(
         shared.append({
             "function": function,
             "origin_varnode": origin_id,
+            "origin": origin_catalog.get(qualified_origin) or {},
             "uses": uses,
+            "evidence_status": "experimental_bounded_static",
             "assessment": "The same locally traced origin reaches multiple API arguments. This is shared-value evidence, not yet a proven mutation or interprocedural flow.",
         })
 
@@ -342,13 +388,14 @@ def analyze_pcode(
         constant_interpretation = "not a majority"
     limitations = []
     if high_op_count == 0:
-        limitations.append("No High P-code was available. Re-run analysis with the v3 Ghidra exporter.")
+        limitations.append("No High P-code was available. Re-run analysis with the v4 Ghidra exporter.")
     limitations.extend([
         "Origin tracing inside a function follows only transparent SSA operations.",
         "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal and internal return -> caller API use; it is not whole-program symbolic execution.",
         "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
         "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation.",
         "Pure numeric constants and unversioned register storage are excluded from shared-value and parameter-link evidence.",
+        "Identity collisions within one function are reported and excluded from shared-value and parameter-link evidence.",
     ])
     return {
         "functions": function_rows,
@@ -357,6 +404,7 @@ def analyze_pcode(
         "interprocedural_parameter_bindings": parameter_bindings,
         "internal_return_uses": internal_return_uses,
         "shared_value_evidence": shared,
+        "identity_collisions": identity_collisions,
         "stats": {
             "function_count": len(function_rows),
             "function_with_high_pcode_count": functions_with_high,
@@ -371,6 +419,7 @@ def analyze_pcode(
             "origin_kind_counts": dict(sorted(origin_kind_counts.items())),
             "constant_origin_percent": constant_percent,
             "constant_origin_interpretation": constant_interpretation,
+            "identity_collision_count": len(identity_collisions),
         },
         "limitations": limitations,
     }

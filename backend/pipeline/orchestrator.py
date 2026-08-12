@@ -21,6 +21,7 @@ def run_static_pipeline(
 ) -> Dict[str, Any]:
     input_schema = raw.get("schema_version")
     input_status = "completed" if input_schema == RAW_GHIDRA_SCHEMA_VERSION else "degraded"
+    identity_contract_current = input_schema == RAW_GHIDRA_SCHEMA_VERSION
     stages = [{
         "id": "input_contract",
         "status": input_status,
@@ -29,6 +30,14 @@ def run_static_pipeline(
     }]
     try:
         pcode = precomputed_pcode if precomputed_pcode is not None else analyze_pcode(raw, instructions, api_resolver)
+        if not identity_contract_current:
+            pcode["shared_value_evidence"] = []
+            for binding in pcode.get("interprocedural_parameter_bindings", []) or []:
+                binding["nontrivial_origins"] = []
+                binding["has_nontrivial_origin"] = False
+            pcode.setdefault("limitations", []).append(
+                "Legacy raw input lacks the v4 deterministic varnode identity contract; shared-value and parameter-origin proof is disabled."
+            )
         pcode_status = "completed" if pcode["stats"]["high_op_count"] else "degraded"
         stages.append({
             "id": "pcode_normalization",
@@ -78,8 +87,8 @@ def run_static_pipeline(
                 "raw_pcode": pcode["stats"]["raw_op_count"] > 0,
                 "high_pcode": pcode["stats"]["high_op_count"] > 0,
                 "intraprocedural_origin_tracing": pcode["stats"]["high_op_count"] > 0,
-                "interprocedural_data_flow": pcode["stats"].get("parameter_binding_count", 0) > 0,
-                "bounded_interprocedural_parameter_flow": pcode["stats"].get("parameter_binding_count", 0) > 0,
+                "interprocedural_data_flow": identity_contract_current and pcode["stats"].get("parameter_binding_count", 0) > 0,
+                "bounded_interprocedural_parameter_flow": identity_contract_current and pcode["stats"].get("parameter_binding_count", 0) > 0,
                 "internal_return_flow": pcode["stats"].get("internal_return_use_count", 0) > 0,
                 "dynamic_evidence": False,
             },

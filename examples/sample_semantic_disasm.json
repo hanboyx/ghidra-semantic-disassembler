@@ -1,8 +1,8 @@
 {
-  "schema_version": "fridascope.semantic_disasm.v10",
+  "schema_version": "fridascope.semantic_disasm.v11",
   "engine": {
     "base": "ghidra-headless",
-    "enrichment": "semantic-rules-v10-evidence-correctness"
+    "enrichment": "semantic-rules-v11-deterministic-origins"
   },
   "sample": {
     "filename": "demo.exe",
@@ -14,16 +14,16 @@
     "entry_function": "sub_401000"
   },
   "pipeline": {
-    "version": "static-pcode-v2",
+    "version": "static-pcode-v3",
     "mode": "static_only",
-    "input_schema_version": "ghidra.raw_semantic_export.v3",
-    "expected_input_schema_version": "ghidra.raw_semantic_export.v3",
+    "input_schema_version": "ghidra.raw_semantic_export.v4",
+    "expected_input_schema_version": "ghidra.raw_semantic_export.v4",
     "stages": [
       {
         "id": "input_contract",
         "status": "completed",
-        "input_schema_version": "ghidra.raw_semantic_export.v3",
-        "expected_schema_version": "ghidra.raw_semantic_export.v3"
+        "input_schema_version": "ghidra.raw_semantic_export.v4",
+        "expected_schema_version": "ghidra.raw_semantic_export.v4"
       },
       {
         "id": "pcode_normalization",
@@ -1545,6 +1545,7 @@
     "interprocedural_parameter_bindings": [],
     "internal_return_uses": [],
     "shared_value_evidence": [],
+    "identity_collisions": [],
     "stats": {
       "function_count": 1,
       "function_with_high_pcode_count": 1,
@@ -1558,7 +1559,8 @@
       "origin_count": 2,
       "origin_kind_counts": {"call_result": 1, "string": 1},
       "constant_origin_percent": 0.0,
-      "constant_origin_interpretation": "not a majority"
+      "constant_origin_interpretation": "not a majority",
+      "identity_collision_count": 0
     },
     "limitations": [
       "Origin tracing inside a function follows only transparent SSA operations.",

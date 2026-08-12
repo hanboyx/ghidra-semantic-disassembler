@@ -89,8 +89,8 @@ assert any(item["value"] == "https://fallback.example/path" for item in no_signa
 # -- Static P-code pipeline ---------------------------------------------------
 pipeline = out["pipeline"]
 assert pipeline["mode"] == "static_only"
-assert pipeline["input_schema_version"] == "ghidra.raw_semantic_export.v3"
-assert pipeline["expected_input_schema_version"] == "ghidra.raw_semantic_export.v3"
+assert pipeline["input_schema_version"] == "ghidra.raw_semantic_export.v4"
+assert pipeline["expected_input_schema_version"] == "ghidra.raw_semantic_export.v4"
 assert pipeline["capabilities"]["raw_pcode"] is True
 assert pipeline["capabilities"]["high_pcode"] is True
 assert pipeline["capabilities"]["intraprocedural_origin_tracing"] is True
@@ -136,6 +136,16 @@ legacy = enrich(legacy_raw)
 assert legacy["pipeline"]["stages"][0]["status"] == "degraded"
 assert legacy["pipeline"]["capabilities"]["high_pcode"] is False
 assert legacy["pcode_analysis"]["api_calls"] == []
+
+# v3 remains structurally readable, but its storage-only varnode IDs cannot
+# support v4 shared-value or parameter-origin proof.
+legacy_v3_raw = json.loads(json.dumps(raw))
+legacy_v3_raw["schema_version"] = "ghidra.raw_semantic_export.v3"
+legacy_v3 = enrich(legacy_v3_raw)
+assert legacy_v3["pipeline"]["stages"][0]["status"] == "degraded"
+assert legacy_v3["pipeline"]["capabilities"]["bounded_interprocedural_parameter_flow"] is False
+assert legacy_v3["pcode_analysis"]["shared_value_evidence"] == []
+assert any("Legacy raw input lacks the v4" in item for item in legacy_v3["pcode_analysis"]["limitations"])
 
 # A malformed optional P-code payload must not suppress the established rules.
 malformed_raw = json.loads(json.dumps(raw))
@@ -376,7 +386,7 @@ for field in ("entry_point", "entry_function"):
 for field in ("raw_pcode", "high_pcode", "high_pcode_complete", "decompile_completed"):
     assert '"%s"' % field in exporter, \
         "ExportSemanticDisasm.py must emit %s" % field
-assert 'RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"' in exporter
+assert 'RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"' in exporter
 assert "getHighFunction" in exporter, "targeted deep analysis must recover selected HighFunction trees"
 assert ".getPcode()" not in exporter, "standard export must not build Raw P-code for every instruction"
 assert "select_deep_analysis_candidates" in exporter and "export_targeted_high_pcode" in exporter
@@ -437,7 +447,7 @@ print("ok")
 # -- Evidence provenance and malware-family regression fixtures -------------
 def regression_raw(functions, strings=None, instructions=None):
     return {
-        "schema_version": "ghidra.raw_semantic_export.v3",
+        "schema_version": "ghidra.raw_semantic_export.v4",
         "sample": {"filename": "regression.exe", "entry_point": functions[0]["entry"]},
         "functions": functions, "strings": strings or [], "instructions": instructions or [],
         "imports": [], "exports": [], "sections": [{"name": ".text", "class": "code"}],
@@ -612,6 +622,64 @@ zero_functions[0]["high_pcode_complete"] = True
 zero_result = enrich(regression_raw(zero_functions, instructions=zero_instructions))
 assert not any(item["rule_id"] == "process_injection" for item in zero_result["findings"])
 assert zero_result["pcode_analysis"]["shared_value_evidence"] == []
+
+# A stable RAM address is valid global-data identity; a stack slot is valid
+# only when tied to one concrete definition site.
+global_raw = regression_raw([
+    fn("main", "0x406800", ["CryptHashData", "WriteFile"]),
+], instructions=[
+    {"address": "0x406810", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "CryptHashData", "raw_pcode": []},
+    {"address": "0x406820", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "WriteFile", "raw_pcode": []},
+])
+global_value = {
+    "id": "global:main:ram:0x409900:8", "storage_id": "ram:0x409900:8",
+    "space": "ram", "offset": "0x409900", "size": 8, "kind": "memory",
+    "identity_quality": "definition_site", "def_pcode_op": "0x406808:1",
+}
+global_raw["functions"][0]["high_pcode"] = [
+    {"id": "0x406810:0", "address": "0x406810", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:CryptHashData"}, dict(global_value)]},
+    {"id": "0x406820:0", "address": "0x406820", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:WriteFile"}, dict(global_value)]},
+]
+global_result = enrich(global_raw)
+global_shared = global_result["pcode_analysis"]["shared_value_evidence"]
+assert global_shared and global_shared[0]["origin"]["origin_kind"] == "global_data"
+
+stack_raw = regression_raw([
+    fn("main", "0x406900", ["CryptHashData", "WriteFile"]),
+], instructions=[
+    {"address": "0x406910", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "CryptHashData", "raw_pcode": []},
+    {"address": "0x406920", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "WriteFile", "raw_pcode": []},
+])
+stack_value = {
+    "id": "def:main:0x406908:1:stack:4:8", "storage_id": "stack:4:8",
+    "space": "stack", "offset": "0x4", "size": 8, "kind": "memory",
+    "identity_quality": "definition_site", "def_pcode_op": "0x406908:1",
+}
+stack_raw["functions"][0]["high_pcode"] = [
+    {"id": "0x406908:1", "address": "0x406908", "mnemonic": "INT_ADD", "output": dict(stack_value), "inputs": [{"id": "input:a"}, {"id": "input:b"}]},
+    {"id": "0x406910:0", "address": "0x406910", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:CryptHashData"}, dict(stack_value)]},
+    {"id": "0x406920:0", "address": "0x406920", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:WriteFile"}, dict(stack_value)]},
+]
+stack_result = enrich(stack_raw)
+stack_shared = stack_result["pcode_analysis"]["shared_value_evidence"]
+assert stack_shared and stack_shared[0]["origin"]["origin_kind"] == "stack_local"
+
+# If old or malformed input reuses one ID for different HighVariables, report
+# the collision and exclude it from all shared-value evidence.
+collision_raw = regression_raw([
+    fn("main", "0x406a00", ["CryptHashData", "WriteFile"]),
+], instructions=[
+    {"address": "0x406a10", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "CryptHashData", "raw_pcode": []},
+    {"address": "0x406a20", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "WriteFile", "raw_pcode": []},
+])
+collision_raw["functions"][0]["high_pcode"] = [
+    {"id": "0x406a10:0", "address": "0x406a10", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:a"}, {"id": "register:0:8", "storage_id": "register:0:8", "space": "register", "is_register": True, "identity_quality": "ssa_unique", "ssa_unique_id": 1, "high_name": "first"}]},
+    {"id": "0x406a20:0", "address": "0x406a20", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:b"}, {"id": "register:0:8", "storage_id": "register:0:8", "space": "register", "is_register": True, "identity_quality": "ssa_unique", "ssa_unique_id": 2, "high_name": "second"}]},
+]
+collision_analysis = enrich(collision_raw)["pcode_analysis"]
+assert collision_analysis["identity_collisions"]
+assert collision_analysis["stats"]["identity_collision_count"] == 1
+assert collision_analysis["shared_value_evidence"] == []
 
 # An ancestor may expose topology, but cannot inherit a descendant's parameter proof.
 ancestor_functions = [fn("outer", "0x406100", callees=["main"]), *injection_functions]

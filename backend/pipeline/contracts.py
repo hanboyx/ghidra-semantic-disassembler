@@ -1,9 +1,9 @@
 """Versioned contracts for the static semantic analysis pipeline."""
 from __future__ import annotations
 
-SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v10"
-RAW_GHIDRA_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"
-STATIC_PIPELINE_VERSION = "static-pcode-v2"
+SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v11"
+RAW_GHIDRA_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
+STATIC_PIPELINE_VERSION = "static-pcode-v3"
 
 
 def empty_evidence_graph() -> dict:
@@ -22,6 +22,7 @@ def empty_pcode_analysis() -> dict:
         "interprocedural_parameter_bindings": [],
         "internal_return_uses": [],
         "shared_value_evidence": [],
+        "identity_collisions": [],
         "stats": {
             "function_count": 0,
             "function_with_high_pcode_count": 0,
@@ -36,8 +37,9 @@ def empty_pcode_analysis() -> dict:
             "origin_kind_counts": {},
             "constant_origin_percent": 0.0,
             "constant_origin_interpretation": "unavailable",
+            "identity_collision_count": 0,
         },
         "limitations": [
-            "No High P-code was available. Re-run analysis with the v3 Ghidra exporter.",
+            "No High P-code was available. Re-run analysis with the v4 Ghidra exporter.",
         ],
     }

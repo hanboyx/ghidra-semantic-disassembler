@@ -550,7 +550,8 @@ def evidence_addresses(c: Dict[str, Any], evidence: List[str]) -> List[Dict[str,
         for addr in sorted(set(c.get("api_evidence", {}).get(api, [])), key=hex_int):
             if addr:
                 rows.append({
-                    "address": addr, "api": api, "breakpoint": f"bp {addr}",
+                    "address": addr, "function": c.get("function", {}).get("name"),
+                    "api": api, "breakpoint": f"bp {addr}",
                     "frida_target": api, "source": "instruction_call",
                 })
     return rows
@@ -2669,7 +2670,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         public_functions.append(item)
     return {
         "schema_version": SCHEMA_VERSION,
-        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v10-evidence-correctness"},
+        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v11-deterministic-origins"},
         "rule_pack": {
             "schema_version": RULE_PACK["schema_version"],
             "version": RULE_PACK["version"],

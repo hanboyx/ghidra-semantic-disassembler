@@ -53,7 +53,28 @@ def _finding_behaviors(finding: Mapping[str, Any]) -> Set[str]:
 def _trivial_origin(origin: Mapping[str, Any]) -> bool:
     kind = str(origin.get("origin_kind") or "")
     quality = str(origin.get("identity_quality") or "")
-    return kind == "constant" or (kind == "register" and quality in {"", "unversioned"})
+    return kind in {"constant", "unresolved"} or bool(origin.get("identity_collision")) or (
+        kind == "register" and quality in {"", "unversioned"}
+    )
+
+
+def _instruction_call_sites(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+    sites = {}
+    for instruction in result.get("instructions") or []:
+        mnemonic = str(instruction.get("mnemonic") or "").lower()
+        flow_type = str(instruction.get("flow_type") or "").lower()
+        if instruction.get("address") and (
+            mnemonic.startswith("call") or mnemonic == "jmp" or "call" in flow_type or "jump" in flow_type
+        ):
+            sites[str(instruction["address"])] = instruction
+    return sites
+
+
+def _api_name(value: Any) -> str:
+    text = str(value or "").replace("::", "!").split("!")[-1].lower()
+    for prefix in ("__imp_", "_imp__"):
+        text = text.replace(prefix, "")
+    return text.lstrip("_").split("@")[0]
 
 
 def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[str, Any]:
@@ -78,16 +99,51 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
     runtime_count = sum(1 for item in findings if item.get("finding_scope") == "runtime_context")
 
     invalid_breakpoints: List[Dict[str, Any]] = []
+    call_sites = _instruction_call_sites(result)
     for finding in findings:
         for evidence in finding.get("evidence_calls") or []:
-            if evidence.get("source") not in {"instruction_call", "direct_high_pcode_call_site"} or not evidence.get("address"):
+            address = str(evidence.get("address") or "")
+            instruction = call_sites.get(address)
+            function_mismatch = bool(
+                instruction and evidence.get("function") and instruction.get("function")
+                and evidence.get("function") != instruction.get("function")
+            )
+            instruction_api = instruction.get("resolved_api") or instruction.get("resolved_target") if instruction else None
+            api_mismatch = bool(evidence.get("api") and instruction_api and _api_name(evidence.get("api")) != _api_name(instruction_api))
+            if (
+                evidence.get("source") not in {"instruction_call", "direct_high_pcode_call_site"}
+                or not address or instruction is None or function_mismatch or api_mismatch
+            ):
                 invalid_breakpoints.append({"finding": finding.get("id"), "evidence": evidence})
+
+    for candidate in result.get("breakpoint_candidates") or []:
+        if candidate.get("semantic_fallback"):
+            continue
+        address = str(candidate.get("address") or "")
+        instruction = call_sites.get(address)
+        instruction_api = instruction.get("resolved_api") or instruction.get("resolved_target") if instruction else None
+        if (
+            instruction is None
+            or (candidate.get("function") and instruction.get("function") and candidate.get("function") != instruction.get("function"))
+            or (candidate.get("api") and instruction_api and _api_name(candidate.get("api")) != _api_name(instruction_api))
+        ):
+            invalid_breakpoints.append({"breakpoint_candidate": candidate})
+
+    parameter_attribution_leaks = []
+    for finding in findings:
+        finding_function = finding.get("function")
+        for binding in finding.get("parameter_evidence") or []:
+            if not finding_function or binding.get("caller") != finding_function:
+                parameter_attribution_leaks.append({"finding": finding.get("id"), "binding": binding})
 
     trivial_shared = []
     for row in (result.get("pcode_analysis") or {}).get("shared_value_evidence") or []:
         origin = row.get("origin") or {}
-        if _trivial_origin(origin) or str(row.get("origin_varnode") or "").startswith(("const:", "unversioned:register:")):
+        origin_id = str(row.get("origin_varnode") or "")
+        if _trivial_origin(origin) or origin_id.startswith(("const:", "const-use:", "unversioned:register:")):
             trivial_shared.append(row)
+
+    identity_collisions = list((result.get("pcode_analysis") or {}).get("identity_collisions") or [])
 
     thresholds = case.get("thresholds") or {}
     failures = []
@@ -101,8 +157,12 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         failures.append("duplicate_behavior_limit_exceeded")
     if invalid_breakpoints:
         failures.append("non_call_site_breakpoint_evidence")
+    if parameter_attribution_leaks:
+        failures.append("parameter_evidence_attribution_leak")
     if trivial_shared:
         failures.append("trivial_shared_origin_evidence")
+    if identity_collisions:
+        failures.append("varnode_identity_collision")
 
     return {
         "case_id": case.get("id"),
@@ -117,7 +177,9 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         "runtime_finding_count": runtime_count,
         "duplicate_excess": duplicate_excess,
         "invalid_breakpoint_count": len(invalid_breakpoints),
+        "parameter_attribution_leak_count": len(parameter_attribution_leaks),
         "trivial_shared_origin_count": len(trivial_shared),
+        "identity_collision_count": len(identity_collisions),
         "passed": not failures,
         "failures": failures,
     }

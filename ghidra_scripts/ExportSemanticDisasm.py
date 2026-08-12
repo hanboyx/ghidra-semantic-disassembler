@@ -13,7 +13,7 @@ import hashlib
 import re
 import time
 
-RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v3"
+RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
 
 # One predictable export mode.  Function pseudocode, disassembly, CFG, calls,
 # imports, and strings remain enabled. Exhaustive Raw P-code collection is
@@ -570,7 +570,7 @@ def pcode_seq_id(op):
         return None
 
 
-def export_varnode(v, use_site=None, input_index=None):
+def export_varnode(v, use_site=None, input_index=None, function_scope=None):
     if v is None:
         return None
     try:
@@ -594,20 +594,25 @@ def export_varnode(v, use_site=None, input_index=None):
                 high_symbol_id = int(symbol.getId())
         except Exception:
             pass
+        scope = safe(function_scope or "unknown-function")
+        is_input = bool(v.isInput())
         if bool(v.isConstant()):
-            identity = "const-use:%s:%s:%s" % (use_site or "unknown", input_index if input_index is not None else "out", base_id)
+            identity = "const-use:%s:%s:%s:%s" % (scope, use_site or "unknown", input_index if input_index is not None else "out", base_id)
             identity_quality = "use_site_constant"
-        elif unique_id is not None and unique_id >= 0:
-            identity = "ssa:%s:%s" % (unique_id, base_id)
-            identity_quality = "ssa_unique"
         elif def_site:
-            identity = "def:%s:%s" % (def_site, base_id)
+            identity = "def:%s:%s:%s" % (scope, def_site, base_id)
             identity_quality = "definition_site"
+        elif is_input and high_symbol_id is not None:
+            identity = "input-symbol:%s:%s:%s" % (scope, high_symbol_id, base_id)
+            identity_quality = "high_symbol"
+        elif unique_id is not None and unique_id >= 0:
+            identity = "ast:%s:%s:%s" % (scope, unique_id, base_id)
+            identity_quality = "ssa_unique"
         elif high_symbol_id is not None:
-            identity = "high:%s:%s" % (high_symbol_id, base_id)
+            identity = "high:%s:%s:%s" % (scope, high_symbol_id, base_id)
             identity_quality = "high_symbol"
         else:
-            identity = "unversioned:%s" % base_id
+            identity = "unversioned:%s:%s" % (scope, base_id)
             identity_quality = "unversioned"
         out = {
             "id": identity,
@@ -616,6 +621,7 @@ def export_varnode(v, use_site=None, input_index=None):
             "ssa_unique_id": unique_id,
             "def_pcode_op": def_site,
             "high_symbol_id": high_symbol_id,
+            "function_scope": scope,
             "space": space,
             "offset": "0x%x" % int(v.getOffset()),
             "address": safe(a),
@@ -640,7 +646,7 @@ def export_varnode(v, use_site=None, input_index=None):
         return {"id": safe(v), "kind": "unknown", "text": safe(v)}
 
 
-def export_pcode_op(op):
+def export_pcode_op(op, function_scope=None):
     try:
         seq = op.getSeqnum()
         target = addr(seq.getTarget()) if seq is not None else None
@@ -648,7 +654,7 @@ def export_pcode_op(op):
         op_id = "%s:%s" % (target or "unknown", order)
         inputs = []
         for i in range(int(op.getNumInputs())):
-            inputs.append(export_varnode(op.getInput(i), op_id, i))
+            inputs.append(export_varnode(op.getInput(i), op_id, i, function_scope))
         return {
             "id": op_id,
             "address": target,
@@ -656,7 +662,7 @@ def export_pcode_op(op):
             "opcode": int(op.getOpcode()),
             "mnemonic": safe(op.getMnemonic()),
             "representation": "high",
-            "output": export_varnode(op.getOutput(), op_id, None),
+            "output": export_varnode(op.getOutput(), op_id, None, function_scope),
             "inputs": inputs,
         }
     except Exception:
@@ -887,7 +893,8 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             while iterator.hasNext() and not monitor.isCancelled():
                 if len(operations) >= EXPORT_LIMITS["deep_per_function_ops"] or EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
                     break
-                operations.append(export_pcode_op(iterator.next()))
+                function_scope = "%s@%s" % (name, safe(item.get("entry") or "unknown"))
+                operations.append(export_pcode_op(iterator.next(), function_scope))
                 EXPORT_BUDGET["high_pcode_ops"] += 1
             item["high_pcode"] = operations
             item["high_pcode_complete"] = not iterator.hasNext()

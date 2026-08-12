@@ -1,5 +1,5 @@
 {
-  "schema_version": "ghidra.raw_semantic_export.v3",
+  "schema_version": "ghidra.raw_semantic_export.v4",
   "sample": {
     "filename": "demo.exe",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

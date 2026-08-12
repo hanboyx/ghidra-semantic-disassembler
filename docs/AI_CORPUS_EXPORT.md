@@ -19,7 +19,7 @@ Dynamic traces and memory dumps are not included in either mode.
 
 Both modes preserve compact `internal_calls`,
 `interprocedural_parameter_bindings`, and `internal_return_uses` when the
-static-pcode-v2 pipeline recovered them. These are bounded static bindings, not
+static-pcode-v3 pipeline recovered them. These are bounded static bindings, not
 dynamic observations or whole-program symbolic execution.
 
 ## Archive layout
