@@ -36,6 +36,10 @@ RULE_TO_BEHAVIORS: Dict[str, Set[str]] = {
     "process_launch": {"process_execution"},
     "file_enumeration": {"file_discovery"},
     "download_execute": {"download_execute"},
+    "process_discovery": {"process_discovery"},
+    "process_termination": {"process_discovery", "process_termination"},
+    "analysis_tool_window_detection": {"environment_evasion"},
+    "veh_exception_evasion": {"exception_anti_analysis"},
 }
 
 

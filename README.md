@@ -62,6 +62,10 @@ durable core checkpoint is written before this 60-second deep pass, so an OOM or
 timeout returns usable pseudocode/CFG/call data with partial coverage instead of
 failing the complete analysis. Raw High P-code arrays are normalized into
 compact origin/API facts and are not copied into the main semantic JSON.
+The deep candidate ceiling scales between 96 and 256 functions with program
+size. Results report coverage separately against every function and against
+the prioritized candidate set, and list high-priority functions skipped by
+time, operation, complexity, or selection budgets.
 Runner timeouts still terminate the complete Ghidra process group, preventing
 orphan Java/decompiler processes from keeping a job stuck after timeout.
 
@@ -94,7 +98,17 @@ breakpoint_candidates[].expected_iocs
 function_summaries[].analyst_focus
 instructions[].analyst_action
 instructions[].why_important
+rule_pack
+observables
 ```
+
+Semantic rules live in the versioned `backend/rules/default.yaml` pack rather
+than engine code. Every result records the pack version and content hash.
+`observables` is the schema-v10 artifact model: domains use a vendored
+public-suffix snapshot, while URL, IP, email, wallet, registry path, file/PDB
+path, command line, user agent, mutex and base64 records preserve all known
+string-xref functions and evidence addresses. The older `iocs` field remains a
+compatibility projection for domain/IP/URL consumers.
 
 ## Analist akışı
 

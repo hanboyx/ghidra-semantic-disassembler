@@ -33,6 +33,10 @@ BEHAVIOR_HINTS = frozenset({
     "security_policy_tamper",
     "privilege_escalation",
     "defense_evasion",
+    "process_discovery",
+    "process_termination",
+    "environment_evasion",
+    "exception_evasion",
 })
 
 
@@ -625,6 +629,40 @@ API_KB: Dict[str, Dict[str, Any]] = {
 }
 
 # ── Alias map: variant → canonical entry ─────────────────────────────────────
+def _rule_api_entry(category: str, purpose: str, question: str, hints: list[str], role: str) -> Dict[str, Any]:
+    """Compact but API-specific coverage for every primitive used by a rule."""
+    return _entry(
+        category, purpose, question, [],
+        {"name": "return_value", "meaning": "API result", "track": "Record success/failure and follow consumers."},
+        "Capture the real call-site parameters and return value; correlate them with adjacent rule evidence.",
+        ["call parameters", "return value"], [],
+        ["Follow callers and consumers that participate in the same behavior chain."], hints, role,
+    )
+
+
+API_KB.update({
+    "GetModuleHandleA": _rule_api_entry("Dynamic API Resolution", "Obtains a loaded module handle without loading a new DLL.", "Which module is selected and which exports are resolved from it?", ["dynamic_api_resolution"], "load_module"),
+    "OpenProcessToken": _rule_api_entry("Privilege", "Opens a process token for inspection or modification.", "Which token access rights are requested and whose token is opened?", ["privilege_escalation"], "open_token"),
+    "LookupPrivilegeValueA": _rule_api_entry("Privilege", "Resolves a privilege name to its LUID.", "Which privilege name is resolved?", ["privilege_escalation"], "resolve_privilege"),
+    "AdjustTokenPrivileges": _rule_api_entry("Privilege", "Enables or disables privileges in an access token.", "Which privilege LUID and attributes are applied?", ["privilege_escalation"], "adjust_privilege"),
+    "FindResourceA": _rule_api_entry("Resource", "Locates an embedded PE resource.", "Which resource identifier and type are selected?", ["file_activity"], "find_resource"),
+    "LoadResource": _rule_api_entry("Resource", "Loads an embedded resource into memory.", "Which located resource is loaded and where are its bytes consumed?", ["file_activity"], "load_resource"),
+    "SizeofResource": _rule_api_entry("Resource", "Returns the byte size of an embedded resource.", "Does the size flow into allocation or file-write operations?", ["file_activity"], "size_resource"),
+    "RegOpenKeyExA": _rule_api_entry("Registry", "Opens a registry key for query or modification.", "What full key path and access mask are used?", ["security_policy_tamper", "registry_persistence"], "open_registry_key"),
+    "GetFileTime": _rule_api_entry("File Metadata", "Reads file timestamps.", "Which file handle is queried and where are the timestamps reused?", ["defense_evasion", "file_activity"], "read_timestamp"),
+    "SetFileTime": _rule_api_entry("File Metadata", "Changes file timestamps.", "Which file is modified and which timestamp values are written?", ["defense_evasion", "file_activity"], "write_timestamp"),
+    "FindFirstFileA": _rule_api_entry("File Discovery", "Starts filesystem enumeration.", "Which path pattern is enumerated?", ["file_activity"], "enumerate_files"),
+    "FindNextFileA": _rule_api_entry("File Discovery", "Continues filesystem enumeration.", "How are discovered names filtered and consumed?", ["file_activity"], "enumerate_files"),
+    "URLDownloadToFileA": _rule_api_entry("Network / File", "Downloads a URL directly to a file.", "Which URL and destination path are paired?", ["network_http", "file_activity"], "download_file"),
+    "InternetReadFile": _rule_api_entry("HTTP", "Reads response bytes from a WinINet request.", "Where do the response bytes and count flow next?", ["network_http"], "receive_http"),
+    "CreateToolhelp32Snapshot": _rule_api_entry("Process Discovery", "Creates a snapshot used to enumerate processes.", "Which snapshot flags are requested?", ["process_discovery"], "snapshot_processes"),
+    "Process32NextA": _rule_api_entry("Process Discovery", "Advances process enumeration.", "Which process names or PIDs are compared and acted upon?", ["process_discovery"], "enumerate_processes"),
+    "TerminateProcess": _rule_api_entry("Process Control", "Terminates a process through an open handle.", "Which PID/process name owns the terminated handle and why was it selected?", ["process_termination"], "terminate_process"),
+    "FindWindowA": _rule_api_entry("Environment Evasion", "Searches for a window by class or title.", "Which class/title strings identify analysis tools or security products?", ["environment_evasion"], "probe_window"),
+    "AddVectoredExceptionHandler": _rule_api_entry("Exception Evasion", "Registers a vectored exception handler.", "Where is the handler and is an exception deliberately triggered afterward?", ["exception_evasion", "anti_debug"], "register_exception_handler"),
+})
+
+
 _ALIAS_TO_BASE: Dict[str, str] = {
     "LoadLibraryW": "LoadLibraryA", "LoadLibraryExA": "LoadLibraryA",
     "LoadLibraryExW": "LoadLibraryA", "LdrLoadDll": "LoadLibraryA",
@@ -662,6 +700,13 @@ _ALIAS_TO_BASE: Dict[str, str] = {
     "PrintWindow": "BitBlt",
     "TerminateProcess": "ExitProcess", "GetCurrentProcess": "ExitProcess",
     "VirtualAllocEx": "VirtualAllocEx",  # has own entry above
+    "GetModuleHandleW": "GetModuleHandleA",
+    "LookupPrivilegeValueW": "LookupPrivilegeValueA",
+    "FindResourceW": "FindResourceA",
+    "RegOpenKeyExW": "RegOpenKeyExA",
+    "FindFirstFileW": "FindFirstFileA", "FindNextFileW": "FindNextFileA",
+    "URLDownloadToFileW": "URLDownloadToFileA", "WinHttpReadData": "InternetReadFile",
+    "Process32NextW": "Process32NextA", "FindWindowW": "FindWindowA",
 }
 
 

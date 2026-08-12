@@ -1100,7 +1100,7 @@ function renderEvidenceBlock(f){
   return `<div class="small">
     <p><b>Evidence strength:</b> <span class="${strengthColor}">${esc(strength)}</span></p>
     <p><b>Confidence reason:</b> ${esc(em.confidence_reason || f.confidence_reason || '')}</p>
-    ${Object.keys(confidenceModel).length ? `<p><b>Confidence model:</b> base ${esc(confidenceModel.base_rule_confidence??'—')} → final ${esc(confidenceModel.final_confidence??f.confidence??'—')}; ATT&CK used: ${confidenceModel.attack_mapping_used?'yes':'no'}</p>` : ''}
+    ${Object.keys(confidenceModel).length ? `<p><b>Confidence model:</b> base ${esc(confidenceModel.base_rule_confidence??'—')} → final ${esc(confidenceModel.final_confidence??f.confidence??'—')}; ATT&CK mapped: ${confidenceModel.attack_mapping_present?'yes':'no'}; used for confidence: ${confidenceModel.attack_mapping_used_for_confidence?'yes':'no'}</p>` : ''}
     <details open><summary>Direct evidence (call sites)</summary>
       ${directCalls.length
         ? directCalls.map(x=>`<div><span class="mono warn">${esc(x.address||'')}</span> ${tag(x.api,'api')} <span class="muted">${esc(x.operands||'')}</span> <button class="small" onclick="gotoAddress('${esc(x.address||'')}')">→</button></div>`).join('')
@@ -2367,6 +2367,17 @@ function renderApis(data){
 }
 
 function renderIocs(data){
+  const observables = data.observables||[];
+  if(observables.length){
+    iocTab.innerHTML = `<p class="small muted">Schema-v10 observables with definition/xref provenance</p>` +
+    observables.map(x=>`<div class="card ${x.confidence>=85?'ioc-high':x.confidence>=70?'ioc-med':'ioc-low'}" style="margin:5px 0">
+      <b>${esc((x.kind||'observable').toUpperCase())}</b>
+      <span class="mono" style="margin-left:6px">${esc(x.value)}</span>
+      <span class="tag">${esc(x.role||'artifact')} / ${esc(x.confidence||0)}</span>
+      <br><span class="muted small">Functions: ${esc((x.functions||[]).join(', ')||'unassigned')} / Evidence: ${esc((x.evidence_addresses||[]).join(', ')||x.source_address||'unknown')}</span>
+    </div>`).join('');
+    return;
+  }
   const mapped = data.ioc_function_map||[];
   if(mapped.length){
     iocTab.innerHTML = `<p class="small muted">IOC → Function mapping with confidence and analysis hints</p>` +
@@ -2458,7 +2469,7 @@ function exportFrida(){
 function exportIOCs(){
   if(!current){ alert('Load analysis first.'); return; }
   const sample = (current.sample?.filename||'sample').replace(/[^A-Za-z0-9._-]/g,'_');
-  downloadJson(`${sample}_iocs.json`, { sample, iocs: current.iocs, ioc_function_map: current.ioc_function_map });
+  downloadJson(`${sample}_iocs.json`, { sample, observables: current.observables, iocs: current.iocs, ioc_function_map: current.ioc_function_map });
 }
 
 function exportFull(){

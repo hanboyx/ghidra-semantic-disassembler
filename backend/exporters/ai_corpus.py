@@ -466,7 +466,23 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
     }
     context = _corpus_context_rows(analysis, mode, selected)
     pe_metadata = dict(analysis.get("pe_metadata") or {})
-    sections = list(analysis.get("sections") or pe_metadata.get("sections") or [])
+    sections = []
+    section_ids: Dict[str, str] = {}
+    for index, section in enumerate(analysis.get("sections") or pe_metadata.get("sections") or []):
+        item = dict(section)
+        item.setdefault("id", "section:%d:%s" % (index, _safe_name(item.get("name") or "unknown")))
+        sections.append(item)
+        if item.get("name") and item.get("name") not in section_ids:
+            section_ids[str(item.get("name"))] = str(item["id"])
+    assembly = []
+    for instruction in context["instructions"]:
+        item = dict(instruction)
+        if not item.get("raw_pcode"):
+            item.pop("raw_pcode", None)
+        item.pop("section_info", None)
+        if item.get("section") in section_ids:
+            item["section_id"] = section_ids[str(item.get("section"))]
+        assembly.append(item)
     imports = _sorted_rows(analysis.get("imports") or [], "address")
     exports = _sorted_rows(analysis.get("exports") or [], "address")
     resources = list(analysis.get("resources") or pe_metadata.get("resources") or [])
@@ -475,7 +491,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
     files: Dict[str, bytes] = {
         "AI-USAGE.md": _ai_usage_markdown().encode("utf-8"),
         "analysis-summary.md": _summary_markdown(analysis, records, mode).encode("utf-8"),
-        "assembly.jsonl": _jsonl_bytes(context["instructions"]),
+        "assembly.jsonl": _jsonl_bytes(assembly),
         "callgraph.json": _json_bytes(callgraph),
         "evidence-graph.json": _json_bytes(evidence),
         "exports.json": _json_bytes(_table(exports)),
@@ -493,11 +509,27 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
             "callbacks": tls_callbacks,
         }),
         "xrefs.jsonl": _jsonl_bytes(context["xrefs"]),
+        "findings.json": _json_bytes(_table(analysis.get("findings") or [])),
+        "behavior-chains.json": _json_bytes(_table(analysis.get("behavior_chains") or [])),
+        "iocs.json": _json_bytes(analysis.get("iocs") or {}),
+        "observables.json": _json_bytes(_table(analysis.get("observables") or [])),
+        "analyst-workflow.json": _json_bytes(analysis.get("analyst_workflow") or {}),
+        "pipeline.json": _json_bytes(analysis.get("pipeline") or {}),
+        "executive-summary.json": _json_bytes(analysis.get("executive_summary") or {}),
+        "attack.json": _json_bytes({
+            "schema_version": AI_CORPUS_SCHEMA_VERSION,
+            "rule_pack": analysis.get("rule_pack") or {},
+            "findings": [
+                {"finding_id": item.get("id"), "rule_id": item.get("rule_id"), "attack": item.get("attack") or {"techniques": []}}
+                for item in analysis.get("findings") or []
+            ],
+        }),
     }
     quality = _quality_metrics(analysis, records)
     manifest = {
         "schema_version": AI_CORPUS_SCHEMA_VERSION,
         "source_schema_version": analysis.get("schema_version"),
+        "rule_pack": analysis.get("rule_pack") or {},
         "mode": mode,
         "sample": _corpus_sample(analysis),
         "scope": {

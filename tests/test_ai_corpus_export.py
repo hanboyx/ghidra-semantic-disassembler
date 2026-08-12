@@ -41,10 +41,12 @@ assert compact_a == compact_b, "same analysis must produce byte-identical corpus
 
 with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     assert archive.namelist() == [
-        "AI-USAGE.md", "analysis-summary.md", "assembly.jsonl", "callgraph.json",
-        "evidence-graph.json", "exports.json", "functions.jsonl", "imports.json",
-        "manifest.json", "overlay.json", "pe-metadata.json", "resources.json",
-        "sections.json", "strings.jsonl", "tls.json", "xrefs.jsonl",
+        "AI-USAGE.md", "analysis-summary.md", "analyst-workflow.json", "assembly.jsonl",
+        "attack.json", "behavior-chains.json", "callgraph.json", "evidence-graph.json",
+        "executive-summary.json", "exports.json", "findings.json", "functions.jsonl",
+        "imports.json", "iocs.json", "manifest.json", "observables.json", "overlay.json",
+        "pe-metadata.json", "pipeline.json", "resources.json", "sections.json",
+        "strings.jsonl", "tls.json", "xrefs.jsonl",
     ]
     manifest = json.loads(archive.read("manifest.json"))
     assert manifest["schema_version"] == AI_CORPUS_SCHEMA_VERSION
@@ -66,6 +68,8 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     evidence_export = json.loads(archive.read("evidence-graph.json"))
     assert "interprocedural_parameter_bindings" in evidence_export["pcode_analysis"]
     assert "internal_return_uses" in evidence_export["pcode_analysis"]
+    assert json.loads(archive.read("findings.json"))["records"] == analysis.get("findings", [])
+    assert "rule_pack" in json.loads(archive.read("attack.json"))
     markdown = archive.read("analysis-summary.md").decode("utf-8")
     assert "## sub_401000" in markdown and "### Pseudocode" in markdown
     usage = archive.read("AI-USAGE.md").decode("utf-8")
@@ -76,6 +80,10 @@ full_rows = [json.loads(line) for line in full_files["functions.jsonl"].decode("
 assert "high_pcode" not in full_rows[0], "AI corpus must not duplicate raw High P-code arrays"
 assert full_rows[0]["pcode_facts"]["api_calls"], "full corpus must retain compact normalized P-code facts"
 assert len(full_files["assembly.jsonl"].decode("utf-8").splitlines()) == len(analysis.get("instructions") or [])
+for row in full_files["assembly.jsonl"].decode("utf-8").splitlines():
+    instruction = json.loads(row)
+    assert instruction.get("raw_pcode") != []
+    assert "section_info" not in instruction
 assert len(full_files["strings.jsonl"].decode("utf-8").splitlines()) == len(analysis.get("strings") or [])
 assert len(full_files["xrefs.jsonl"].decode("utf-8").splitlines()) == len(analysis.get("xrefs") or [])
 assert json.loads(full_files["resources.json"])["count"] == 1

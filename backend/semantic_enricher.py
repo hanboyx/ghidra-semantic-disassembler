@@ -26,6 +26,7 @@ from api_knowledge_base import (
     dump_targets_for_api, behavior_hints_for_api,
 )
 from pipeline import SEMANTIC_SCHEMA_VERSION, analyze_pcode, run_static_pipeline
+from rule_loader import load_default_rule_pack
 
 # The only place the output schema version is defined. Bump it on any breaking
 # change to the emitted document, and update docs/SCHEMA.md in the same commit —
@@ -69,6 +70,10 @@ API_ALIASES = {
     "findfirstfilea": "FindFirstFileA", "findfirstfilew": "FindFirstFileW", "findnextfilea": "FindNextFileA", "findnextfilew": "FindNextFileW",
     "urldownloadtofilea": "URLDownloadToFileA", "urldownloadtofilew": "URLDownloadToFileW",
     "internetreadfile": "InternetReadFile", "winhttpreaddata": "WinHttpReadData",
+    "createtoolhelp32snapshot": "CreateToolhelp32Snapshot", "process32firsta": "Process32FirstA", "process32firstw": "Process32FirstW",
+    "process32nexta": "Process32NextA", "process32nextw": "Process32NextW",
+    "findwindowa": "FindWindowA", "findwindoww": "FindWindowW",
+    "addvectoredexceptionhandler": "AddVectoredExceptionHandler",
 }
 API_SCAN_RE = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(API_ALIASES.keys(), key=len, reverse=True)) + r")\b", re.I)
 
@@ -138,76 +143,9 @@ def enrich_code_classes(raw: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
         enriched_functions.append(item)
     return enriched_functions, fn_map
 
-RULES = [
-    {"id": "dynamic_api_resolution", "behavior": "Dynamic API Resolution", "severity": "medium", "confidence": 84,
-     "groups": [["LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "LdrLoadDll", "GetModuleHandleA", "GetModuleHandleW"], ["GetProcAddress", "LdrGetProcedureAddress"]],
-     "summary": "Obtains a module handle and resolves APIs dynamically with GetProcAddress/LdrGetProcedureAddress."},
-    {"id": "process_injection", "behavior": "Process Injection Candidate", "severity": "high", "confidence": 92,
-     "parameter_sensitive": True, "requires_parameter_link_interprocedural": True,
-     "groups": [["OpenProcess", "NtOpenProcess"], ["VirtualAllocEx", "NtAllocateVirtualMemory"], ["WriteProcessMemory", "NtWriteVirtualMemory"], ["CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThreadEx", "RtlCreateUserThread", "QueueUserAPC", "NtQueueApcThread"]],
-     "summary": "Combines remote process access, remote allocation/write, and remote execution primitives."},
-    {"id": "remote_write_staging", "behavior": "Remote Memory Write Staging", "severity": "medium", "confidence": 78,
-     "groups": [["OpenProcess", "NtOpenProcess"], ["WriteProcessMemory", "NtWriteVirtualMemory"]],
-     "summary": "Writes data into another process; inspect target PID, buffer and following execution primitive dynamically."},
-    {"id": "process_hollowing", "behavior": "Process Hollowing / RunPE Candidate", "severity": "high", "confidence": 88,
-     "parameter_sensitive": True, "requires_parameter_link_interprocedural": True,
-     "groups": [["CreateProcessA", "CreateProcessW", "NtCreateUserProcess"], ["NtUnmapViewOfSection", "ZwUnmapViewOfSection"], ["WriteProcessMemory", "NtWriteVirtualMemory"], ["SetThreadContext"], ["ResumeThread"]],
-     "summary": "Creates/manipulates a suspended process and rewrites execution context, consistent with hollowing."},
-    {"id": "unpacking_shellcode", "behavior": "Shellcode / Unpacking Candidate", "severity": "medium", "confidence": 80,
-     "groups": [["VirtualAlloc", "NtAllocateVirtualMemory"], ["VirtualProtect", "NtProtectVirtualMemory"]], "hints": ["indirect_call", "call_reg", "jmp_reg"],
-     "summary": "Allocates/protects memory and performs indirect control transfer; candidate unpacking or shellcode staging."},
-    {"id": "memory_exec_transition", "behavior": "Executable Memory Preparation", "severity": "medium", "confidence": 72,
-     "groups": [["VirtualProtect", "VirtualProtectEx", "NtProtectVirtualMemory"]],
-     "summary": "Changes memory protection; check for RW→RX/RWX transitions during dynamic analysis."},
-    {"id": "registry_persistence", "behavior": "Registry Persistence Candidate", "severity": "medium", "confidence": 86,
-     "groups": [["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"]], "string_regex": r"(?i)(currentversion\\run|currentversion\\runonce|\\runonce$|\\run$)",
-     "summary": "Writes to registry autorun locations commonly abused for persistence."},
-    {"id": "http_c2", "behavior": "HTTP C2 Communication Candidate", "severity": "medium", "confidence": 82,
-     "groups": [["InternetOpenA", "InternetOpenW", "WinHttpOpen"], ["InternetConnectA", "InternetConnectW", "WinHttpConnect"], ["HttpSendRequestA", "HttpSendRequestW", "WinHttpSendRequest"]],
-     "summary": "Uses WinINet/WinHTTP request sequence consistent with HTTP C2 or downloader behavior."},
-    {"id": "socket_network", "behavior": "Raw Socket Communication Candidate", "severity": "medium", "confidence": 74,
-     "groups": [["connect", "getaddrinfo", "DnsQuery_A", "DnsQuery_W"], ["send", "WSASend", "recv", "WSARecv"]],
-     "summary": "Uses DNS/socket connect and send/receive APIs; inspect remote IP/port and payload dynamically."},
-    {"id": "crypto_config", "behavior": "Crypto / Config Decode Candidate", "severity": "low", "confidence": 72,
-     "groups": [["BCryptDecrypt", "CryptDecrypt", "BCryptEncrypt", "CryptEncrypt"]],
-     "summary": "Uses Windows crypto APIs; decrypted buffers should be captured with Frida watchers."},
-    {"id": "anti_debug", "behavior": "Anti-Debug / Anti-Analysis Check", "severity": "low", "confidence": 72,
-     "groups": [["IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess"]],
-     "summary": "Uses API commonly associated with debugger or process introspection checks."},
-    {"id": "exception_anti_analysis", "behavior": "Exception / Unwind Anti-Analysis Candidate", "severity": "low", "confidence": 58,
-     "groups": [["RtlCaptureContext", "RtlVirtualUnwind", "RtlLookupFunctionEntry"]],
-     "summary": "Uses context/unwind APIs. Often benign in runtime libraries, but can also appear in anti-analysis or exception-driven control flow."},
-    {"id": "keylogging_stealer", "behavior": "Keylogger / Clipboard Stealer Candidate", "severity": "medium", "confidence": 78,
-     "groups": [["GetAsyncKeyState", "GetKeyState", "OpenClipboard", "GetClipboardData"]],
-     "summary": "Uses keyboard state or clipboard APIs commonly seen in stealers/keyloggers."},
-    {"id": "screenshot_capture", "behavior": "Screenshot / RAT Capture Candidate", "severity": "medium", "confidence": 76,
-     "groups": [["BitBlt", "GetDIBits", "PrintWindow"]],
-     "summary": "Uses a concrete screen-transfer/readback primitive. Device-context acquisition alone is not treated as screenshot evidence."},
-    {"id": "debug_privilege", "behavior": "Debug Privilege Enablement Candidate", "severity": "medium", "confidence": 88,
-     "groups": [["OpenProcessToken"], ["LookupPrivilegeValueA", "LookupPrivilegeValueW"], ["AdjustTokenPrivileges"]],
-     "string_regex": r"(?i)SeDebugPrivilege", "summary": "Looks up and enables SeDebugPrivilege on the current process token."},
-    {"id": "embedded_resource_drop", "behavior": "Embedded Resource Extraction / Drop Candidate", "severity": "medium", "confidence": 86,
-     "groups": [["FindResourceA", "FindResourceW"], ["LoadResource"], ["SizeofResource"], ["CreateFileA", "CreateFileW"], ["WriteFile"]],
-     "summary": "Reads an embedded resource and writes bytes to a file; validate the resource type, output path and written buffer."},
-    {"id": "uac_policy_tamper", "behavior": "UAC / Security Policy Tampering Candidate", "severity": "high", "confidence": 90,
-     "groups": [["RegOpenKeyExA", "RegOpenKeyExW"], ["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"]],
-     "string_regex": r"(?i)(ConsentPromptBehaviorAdmin|Policies\\System)",
-     "summary": "Writes a Windows UAC/security policy value. Confirm the exact key, value data and required privileges."},
-    {"id": "timestamp_manipulation", "behavior": "File Timestamp Manipulation Candidate", "severity": "low", "confidence": 84,
-     "groups": [["GetFileTime"], ["SetFileTime"]], "summary": "Reads and rewrites file timestamps, consistent with timestomping or metadata preservation."},
-    {"id": "process_launch", "behavior": "Process Launch Candidate", "severity": "low", "confidence": 76,
-     "groups": [["CreateProcessA", "CreateProcessW", "NtCreateUserProcess"]],
-     "summary": "Creates a process. Inspect the command line, creation flags and inherited handles before assigning malicious intent."},
-    {"id": "file_enumeration", "behavior": "File Enumeration Candidate", "severity": "low", "confidence": 74,
-     "groups": [["FindFirstFileA", "FindFirstFileW"], ["FindNextFileA", "FindNextFileW"]],
-     "summary": "Enumerates filesystem entries. Inspect the search pattern and how matching paths are consumed."},
-    {"id": "download_execute", "behavior": "Downloader / Execute Chain Candidate", "severity": "high", "confidence": 88,
-     "parameter_sensitive": True, "requires_parameter_link_interprocedural": True,
-     "groups": [["InternetReadFile", "WinHttpReadData", "URLDownloadToFileA", "URLDownloadToFileW", "recv", "WSARecv"],
-                ["CreateFileA", "CreateFileW", "WriteFile", "URLDownloadToFileA", "URLDownloadToFileW"],
-                ["CreateProcessA", "CreateProcessW", "NtCreateUserProcess"]],
-     "summary": "Combines network retrieval, file materialization and process launch. Verify that the same artifact flows through all stages."},
-]
+# Rules are versioned data, not engine code.
+RULE_PACK = load_default_rule_pack()
+RULES = RULE_PACK["rules"]
 
 GUIDANCE = {
     "dynamic_api_resolution": {
@@ -371,6 +309,34 @@ GUIDANCE = {
         "expect_iocs": ["download URL/host", "payload path", "payload SHA256", "child PID"],
         "next": ["Correlate buffer hashes/paths between network and WriteFile.", "Confirm CreateProcess receives that path.", "Treat the static composition as a hypothesis until data flow is validated."],
     },
+    "process_discovery": {
+        "look_at": "Snapshot flags, returned PROCESSENTRY32 names/PIDs and downstream comparisons.",
+        "why": "Process enumeration becomes meaningful when selected names drive termination, injection or evasion.",
+        "behavior_hints": ["process_discovery"], "dump": ["process names", "PIDs", "snapshot flags"],
+        "expect_iocs": ["target process names", "security-tool process names"],
+        "next": ["Break on Process32Next.", "Capture each process name/PID.", "Follow comparisons and actions on matched entries."],
+    },
+    "process_termination": {
+        "look_at": "The enumerated process name/PID, OpenProcess access mask and TerminateProcess handle.",
+        "why": "A discovery-to-termination chain may disable defensive software or competing processes.",
+        "behavior_hints": ["process_discovery", "process_termination", "defense_evasion"],
+        "dump": ["selected process name", "PID", "exit code"], "expect_iocs": ["terminated process name"],
+        "next": ["Prove the enumerated PID owns the terminated handle.", "Record the name filter and requested access rights."],
+    },
+    "analysis_tool_window_detection": {
+        "look_at": "Every FindWindow class/title argument and the branch taken on a match.",
+        "why": "Repeated probes for debugger or analysis-tool windows are a concrete environment-evasion signal.",
+        "behavior_hints": ["environment_evasion", "anti_debug"], "dump": ["window class", "window title"],
+        "expect_iocs": ["analysis-tool window names"],
+        "next": ["Capture all FindWindow arguments.", "Map successful matches to exit, sleep or behavior suppression branches."],
+    },
+    "veh_exception_evasion": {
+        "look_at": "VEH handler address, handler order, deliberate exception site and resumed execution target.",
+        "why": "A registered VEH combined with an intentional exception can hide control flow or interfere with debugging.",
+        "behavior_hints": ["exception_evasion", "anti_debug"], "dump": ["handler pointer", "exception record", "context record"],
+        "expect_iocs": ["exception code", "resume address"],
+        "next": ["Break on AddVectoredExceptionHandler.", "Break on the real deliberate-exception instruction.", "Trace handler return disposition."],
+    },
 }
 
 SUSPICIOUS_API_BREAKPOINTS = set(API_ALIASES.values())
@@ -529,6 +495,8 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         if mnemonic in {"call", "jmp"} and re.search(r"\b(eax|ebx|ecx|edx|esi|edi|rax|rbx|rcx|rdx|rsi|rdi|r8|r9|r10|r11|r12|r13|r14|r15)\b", operands):
             c["instruction_hints"].add("call_reg" if mnemonic == "call" else "jmp_reg")
             c["instruction_hints"].add("indirect_call")
+        if mnemonic in {"int3", "icebp"} or (mnemonic == "int" and operands.strip() in {"3", "0x3"}):
+            c["instruction_hints"].add("deliberate_exception")
 
     for s in raw.get("strings", []):
         fname = s.get("function")
@@ -561,6 +529,13 @@ def rule_matches(rule: Dict[str, Any], c: Dict[str, Any]) -> Tuple[bool, List[st
         if not matched_hints:
             return False, [], []
         evidence.extend(sorted(matched_hints))
+    minimum_calls = int(rule.get("min_api_call_count") or 0)
+    if minimum_calls:
+        matched_api_names = {api for group in rule.get("groups", []) for api in group if api in apis}
+        call_count = sum(1 for call in c.get("api_calls", []) if call.get("api") in matched_api_names)
+        if call_count < minimum_calls:
+            return False, [], []
+        evidence.append("%d direct API call sites" % call_count)
     if rule.get("string_regex"):
         rgx = re.compile(rule["string_regex"])
         matched_strings = [s for s in strings if rgx.search(s)]
@@ -770,7 +745,8 @@ def calibrate_finding(rule: Dict[str, Any], c: Dict[str, Any], evidence_model: D
     return severity, confidence, {
         "base_rule_confidence": base, "final_confidence": confidence, "factors": factors,
         "high_pcode_available": bool(high_ops), "high_pcode_complete": high_complete,
-        "attack_mapping_used": False, "static_only_cap": 95,
+        "attack_mapping_present": bool((rule.get("attack") or {}).get("techniques")),
+        "attack_mapping_used_for_confidence": False, "static_only_cap": 95,
     }
 
 
@@ -824,6 +800,7 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
                 "related_evidence": evidence_model.get("related_evidence"),
                 "confidence_reason": evidence_model.get("confidence_reason"),
                 "confidence_model": confidence_model,
+                "attack": rule.get("attack") or {"techniques": []},
                 "finding_scope": finding_scope,
                 "exclude_from_rollups": exclude_from_rollups,
             })
@@ -974,7 +951,8 @@ def build_interprocedural_findings(
                     "parameter_or_return_link": has_parameter_link,
                     "topology_only_penalty": 0 if has_parameter_link else 20,
                     "static_only_cap": 95,
-                    "attack_mapping_used": False,
+                    "attack_mapping_present": bool((rule.get("attack") or {}).get("techniques")),
+                    "attack_mapping_used_for_confidence": False,
                 },
                 "evidence_model": {
                     "evidence_strength": "interprocedural_parameter_static" if has_parameter_link else "interprocedural_topology_static",
@@ -986,6 +964,7 @@ def build_interprocedural_findings(
                 "inferred_evidence": {"functions": source_functions, "max_depth": max_depth, "parameter_bindings": linked_parameter_evidence, "return_uses": return_evidence},
                 "related_evidence": {"callees": source_functions[1:], "callers": []},
                 "confidence_reason": guidance["confidence_note"],
+                "attack": rule.get("attack") or {"techniques": []},
             })
     output.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry"))))
     return output
@@ -2169,26 +2148,133 @@ def build_structural_breakpoint_candidates(
         output.append(candidate)
     return output[:limit]
 
-def extract_iocs(raw: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
+PUBLIC_SUFFIX_SNAPSHOT_VERSION = "2026-08-12"
+
+
+def _public_suffixes() -> Set[str]:
+    path = Path(__file__).resolve().parent / "data" / "public_suffixes.txt"
+    return {
+        line.strip().lower() for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+
+
+def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     domain_re = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
     ip_re = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
     url_re = re.compile(r"https?://[^\s'\"<>]+", re.I)
-    out = {"domains": [], "ips": [], "urls": []}
-    seen = set()
+    email_re = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+    eth_re = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
+    btc_re = re.compile(r"\b(?:bc1[a-zA-HJ-NP-Z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b")
+    registry_re = re.compile(r"(?i)\b(?:HKEY_[A-Z_]+|HKLM|HKCU|Software|System)\\[^\r\n\"']+")
+    path_re = re.compile(r"(?i)(?:[A-Z]:\\|%[A-Z0-9_]+%\\|\\\\[A-Z0-9_.-]+\\)[^\r\n\"'<>|]+")
+    base64_re = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{20,}={0,2}(?![A-Za-z0-9+/])")
+    suffixes = _public_suffixes()
+    output: List[Dict[str, Any]] = []
+    by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def references_for(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+        refs = []
+        for xref in item.get("xrefs", []) or []:
+            if xref.get("from"):
+                refs.append({
+                    "function": xref.get("function"), "address": xref.get("from"),
+                    "xref_type": xref.get("type"), "source": "string_xref",
+                })
+        if not refs and item.get("address"):
+            refs.append({
+                "function": item.get("function"), "address": item.get("address"),
+                "xref_type": "STRING_DEFINITION", "source": "defined_string",
+            })
+        return refs
+
+    def add(kind: str, value: str, item: Dict[str, Any], confidence: int, role: str) -> None:
+        normalized = value.strip('.,;:()[]{}').strip()
+        key = (kind, normalized.lower())
+        if not normalized:
+            return
+        refs = references_for(item)
+        if key in by_key:
+            existing = by_key[key]
+            ref_keys = {(ref.get("function"), ref.get("address"), ref.get("xref_type")) for ref in existing["references"]}
+            existing["references"].extend(
+                ref for ref in refs
+                if (ref.get("function"), ref.get("address"), ref.get("xref_type")) not in ref_keys
+            )
+            existing["functions"] = sorted({ref.get("function") for ref in existing["references"] if ref.get("function")})
+            existing["evidence_addresses"] = sorted({ref.get("address") for ref in existing["references"] if ref.get("address")}, key=hex_int)
+            existing["confidence"] = max(int(existing.get("confidence") or 0), confidence)
+            return
+        observable = {
+            "id": "observable:%s:%d" % (kind, len(output) + 1),
+            "kind": kind, "value": normalized, "normalized_value": normalized.lower(),
+            "role": role, "confidence": confidence,
+            "source": "defined_string", "source_address": item.get("address"),
+            "references": refs,
+            "functions": sorted({ref.get("function") for ref in refs if ref.get("function")}),
+            "evidence_addresses": sorted({ref.get("address") for ref in refs if ref.get("address")}, key=hex_int),
+            "public_suffix_snapshot": PUBLIC_SUFFIX_SNAPSHOT_VERSION if kind in {"domain", "email", "url"} else None,
+        }
+        by_key[key] = observable
+        output.append(observable)
+
     for s in raw.get("strings", []):
         val = str(s.get("value", ""))
-        src = s.get("address") or s.get("function") or "string"
-        for kind, rgx in [("urls", url_re), ("ips", ip_re), ("domains", domain_re)]:
-            for m in rgx.finditer(val):
-                v = m.group(0).strip('.,;:')
-                if v.lower().endswith((".dll", ".exe", ".ocx", ".sys", ".scr", ".drv", ".cpl", ".mui", ".pdb", ".manifest")):
-                    continue
-                key = (kind, v.lower())
-                if key in seen:
-                    continue
-                seen.add(key)
-                out[kind].append({"value": v, "source": src, "function": s.get("function"), "address": s.get("address")})
+        for match in url_re.finditer(val):
+            add("url", match.group(0), s, 90, "ioc")
+        for match in ip_re.finditer(val):
+            add("ip", match.group(0), s, 90, "ioc")
+        for match in email_re.finditer(val):
+            add("email", match.group(0), s, 85, "ioc")
+        for match in domain_re.finditer(val):
+            candidate = match.group(0).lower().strip(".")
+            matched_suffix = next((suffix for suffix in suffixes if candidate == suffix or candidate.endswith("." + suffix)), None)
+            if matched_suffix:
+                add("domain", candidate, s, 80, "ioc")
+        if re.search(r"(?i)mozilla/\d|user-agent:", val):
+            add("user_agent", val, s, 85, "artifact")
+        if re.search(r"(?i)^(?:global|local)\\[^\\\s]{3,}$", val):
+            add("mutex", val, s, 75, "ioc")
+        for match in registry_re.finditer(val):
+            add("registry_path", match.group(0), s, 85, "artifact")
+        for match in path_re.finditer(val):
+            kind = "pdb_path" if match.group(0).lower().endswith(".pdb") else "file_path"
+            add(kind, match.group(0), s, 80, "artifact")
+        if re.search(r"(?i)(?:cmd(?:\.exe)?\s+/c|powershell(?:\.exe)?\s+|rundll32(?:\.exe)?\s+|\.(?:exe|dll)\s+[-/])", val):
+            add("command_line", val, s, 75, "artifact")
+        for match in eth_re.finditer(val):
+            add("wallet", match.group(0), s, 90, "ioc")
+        for match in btc_re.finditer(val):
+            add("wallet", match.group(0), s, 90, "ioc")
+        for match in base64_re.finditer(val):
+            candidate = match.group(0)
+            if len(candidate) % 4 == 0:
+                add("base64_blob", candidate, s, 60, "artifact")
+    output.sort(key=lambda row: (-int(row.get("confidence") or 0), row.get("kind") or "", row.get("normalized_value") or ""))
+    return output
+
+
+def observables_to_legacy_iocs(observables: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    out = {"domains": [], "ips": [], "urls": []}
+    mapping = {"domain": "domains", "ip": "ips", "url": "urls"}
+    for observable in observables:
+        bucket = mapping.get(observable.get("kind"))
+        if not bucket:
+            continue
+        refs = observable.get("references") or [{}]
+        first = refs[0]
+        out[bucket].append({
+            "value": observable.get("value"),
+            "source": observable.get("source_address") or first.get("address") or "string",
+            "function": first.get("function"), "address": first.get("address"),
+            "observable_id": observable.get("id"),
+        })
     return out
+
+
+def extract_iocs(raw: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Deprecated v9 compatibility view over schema-v10 observables."""
+    return observables_to_legacy_iocs(extract_observables(raw))
 
 def build_ioc_function_map(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], iocs: Dict[str, List[Dict[str, str]]]) -> List[Dict[str, Any]]:
     """Map each IOC to its source function with nearby API context and specific analysis guidance."""
@@ -2557,7 +2643,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         if c.get("function", {}).get("code_class") == "compiler_runtime":
             continue
         api_counter.update(c["apis"])
-    iocs = extract_iocs(raw)
+    observables = extract_observables(raw)
+    iocs = observables_to_legacy_iocs(observables)
     ioc_function_map = build_ioc_function_map(raw, ctx, iocs)
     interprocedural_graph = build_interprocedural_graph(raw, ctx, function_summaries, findings)
     if not behavior_chains:
@@ -2583,6 +2670,11 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v10-evidence-correctness"},
+        "rule_pack": {
+            "schema_version": RULE_PACK["schema_version"],
+            "version": RULE_PACK["version"],
+            "content_sha256": RULE_PACK["content_sha256"],
+        },
         "sample": raw.get("sample", {}),
         "export_mode": raw.get("export_mode", "legacy"),
         "export_limits": raw.get("export_limits", {}),
@@ -2614,6 +2706,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "basic_blocks": basic_blocks,
         "api_index": [{"api": k, "function_count": v} for k, v in api_counter.most_common()],
         "strings": raw.get("strings", []),
+        "observables": observables,
         "iocs": iocs,
         "ioc_function_map": ioc_function_map,
         "xrefs": raw.get("xrefs", []),
@@ -2644,6 +2737,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "semantic_breakpoint_candidate_count": sum(1 for item in breakpoint_candidates if not item.get("semantic_fallback")),
             "structural_breakpoint_candidate_count": sum(1 for item in breakpoint_candidates if item.get("semantic_fallback")),
             "ioc_count": sum(len(v) for v in iocs.values()),
+            "observable_count": len(observables),
             "call_transition_count": len(call_transitions),
             "interprocedural_node_count": interprocedural_graph["stats"]["node_count"],
             "interprocedural_edge_count": interprocedural_graph["stats"]["edge_count"],
@@ -2656,6 +2750,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "deep_candidate_count": int((raw.get("deep_analysis", {}) or {}).get("candidate_count") or 0),
             "deep_analyzed_count": int((raw.get("deep_analysis", {}) or {}).get("analyzed_count") or 0),
             "deep_coverage_percent": float((raw.get("deep_analysis", {}) or {}).get("coverage_percent") or 0.0),
+            "deep_coverage_of_all_functions_percent": float((raw.get("deep_analysis", {}) or {}).get("coverage_of_all_functions_percent") or 0.0),
+            "deep_coverage_of_prioritized_candidates_percent": float((raw.get("deep_analysis", {}) or {}).get("coverage_of_prioritized_candidates_percent") or 0.0),
             "evidence_graph_node_count": static_pipeline["evidence_graph"]["stats"]["node_count"],
             "evidence_graph_edge_count": static_pipeline["evidence_graph"]["stats"]["edge_count"],
         },

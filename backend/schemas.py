@@ -94,6 +94,7 @@ class EvidenceGraph(BaseModel):
 class SemanticDisasmResult(BaseModel):
     schema_version: str
     engine: Dict[str, Any]
+    rule_pack: Dict[str, Any] = Field(default_factory=dict)
     sample: SampleInfo
     export_mode: str = "standard"
     export_limits: Dict[str, Any] = Field(default_factory=dict)
@@ -117,6 +118,7 @@ class SemanticDisasmResult(BaseModel):
     api_index: List[Dict[str, Any]] = Field(default_factory=list)
     basic_blocks: Dict[str, Any] = Field(default_factory=dict)
     strings: List[Dict[str, Any]] = Field(default_factory=list)
+    observables: List[Dict[str, Any]] = Field(default_factory=list)
     xrefs: List[Dict[str, Any]] = Field(default_factory=list)
     iocs: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
     ioc_function_map: List[Dict[str, Any]] = Field(default_factory=list)

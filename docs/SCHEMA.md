@@ -177,13 +177,19 @@ supported; consumers must check capability flags and coverage before using it.
   `global_decompile_time_budget_exhausted` skip reason while retaining their
   static disassembly and CFG data.
 - `deep_analysis` reports candidate, selected, analyzed, failed, budget-skipped,
-  and complexity-skipped counts plus coverage. Candidate selection is
+  and complexity-skipped counts. `coverage_of_all_functions_percent` and
+  `coverage_of_prioritized_candidates_percent` use explicit denominators;
+  `coverage_percent` is a deprecated compatibility alias for the latter.
+  The candidate ceiling scales from 96 to 256 functions with program size,
+  while time, operation and complexity guards remain hard limits.
+  `skipped_priority_functions` names the highest-ranked omitted functions with
+  address, score, status and selection reasons. Candidate selection is
   recall-first: Entry/Main/exports, every direct external API caller, unresolved
   control transfers, transform loops, behavior-bearing strings, immediate
   caller/callee context, and shortest Entry-to-candidate paths. A core JSON
   checkpoint is written before this bounded pass; interruption produces a
   usable `partial` result and an `export_warnings` entry.
-- `functions[].runtime_classification` is produced before the 96-function deep
+- `functions[].runtime_classification` is produced before the adaptive deep
   selection cap. Ghidra library functions and recognized compiler-runtime
   helpers receive `deep_analysis.status: excluded_runtime_support`, so they do
   not consume the High P-code candidate budget.
@@ -214,8 +220,22 @@ links. Missing High P-code is a capability limitation rather than evidence
 against a behavior; it caps parameter-sensitive claims instead of suppressing
 them. Static findings are capped below 100, and a `critical` rule is downgraded
 unless direct call sites and complete parameter evidence are present. ATT&CK
-labels are taxonomy only and never participate in confidence calculation;
-`confidence_model.attack_mapping_used` is therefore false.
+labels are taxonomy only and never participate in confidence calculation.
+`confidence_model.attack_mapping_present` reports whether taxonomy exists;
+`attack_mapping_used_for_confidence` remains false.
+
+Rules are loaded from the versioned declarative
+`backend/rules/default.yaml` pack. Each result exposes the pack schema,
+version, and content SHA-256 under `rule_pack`. Every API used as rule evidence
+must resolve to API-specific analyst knowledge; the test suite enforces this
+after alias canonicalization.
+
+`observables[]` supersedes the narrow v9 IOC extractor. Each URL, domain, IP,
+email, wallet, registry path, file/PDB path, command line, user agent, mutex or
+base64 artifact carries a role, confidence, definition address, all known
+string-xref functions, and evidence addresses. Domain recognition is gated by
+a versioned, vendored public-suffix snapshot. `iocs` remains as a deprecated
+URL/domain/IP compatibility view.
 
 ## AI corpus derivative
 

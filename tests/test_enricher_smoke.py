@@ -6,8 +6,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE
-from api_knowledge_base import BEHAVIOR_HINTS, API_KB
+from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES, rule_matches
+from api_knowledge_base import BEHAVIOR_HINTS, API_KB, get_api_knowledge
+from rule_loader import rule_apis
 from schemas import SemanticDisasmResult
 
 raw = json.loads((ROOT / "examples" / "sample_raw_ghidra.json").read_text())
@@ -318,6 +319,26 @@ for rule_id, rule in GUIDANCE.items():
 for api, entry in API_KB.items():
     bad = set((entry or {}).get("behavior_hints", [])) - set(BEHAVIOR_HINTS)
     assert not bad, "API_KB[%r] has unknown behavior_hints %s" % (api, sorted(bad))
+missing_rule_knowledge = sorted(api for api in rule_apis(RULES) if get_api_knowledge(api) is None)
+assert not missing_rule_knowledge, "rule APIs missing canonical KB knowledge: %s" % missing_rule_knowledge
+assert RULE_PACK["version"] and len(RULE_PACK["content_sha256"]) == 64
+rule_fixtures = json.loads((ROOT / "backend" / "rules" / "fixtures.json").read_text(encoding="utf-8"))
+assert rule_fixtures["rule_pack_version"] == RULE_PACK["version"]
+fixture_by_rule = {item["rule_id"]: item for item in rule_fixtures["fixtures"]}
+assert set(fixture_by_rule) == {rule["id"] for rule in RULES}, "every declarative rule needs exactly one fixture"
+for rule in RULES:
+    fixture = fixture_by_rule[rule["id"]]
+    apis = set(fixture.get("apis") or [])
+    direct_count = int(fixture.get("direct_call_count") or len(apis))
+    calls = [{"api": api, "address": "0x%x" % (0x700000 + index * 0x10)} for index, api in enumerate(sorted(apis))]
+    while len(calls) < direct_count:
+        calls.append({"api": sorted(apis)[0], "address": "0x%x" % (0x700000 + len(calls) * 0x10)})
+    matched, _, _ = rule_matches(rule, {
+        "apis": apis, "strings": set(fixture.get("strings") or []),
+        "instruction_hints": set(fixture.get("hints") or []),
+        "api_calls": calls, "api_evidence": {api: [call["address"] for call in calls if call["api"] == api] for api in apis},
+    })
+    assert matched, "rule fixture does not match %s" % rule["id"]
 
 # Every documented category should be reachable from at least one rule or API,
 # so the vocabulary cannot quietly accumulate dead entries.
@@ -432,6 +453,61 @@ def fn(name, entry, imports=None, callees=None, decompiled=""):
     }
 
 
+observable_result = enrich(regression_raw(
+    [fn("main", "0x400000"), fn("worker", "0x401000")],
+    strings=[
+        {"address": "0x500000", "value": "brbconfig.tmp", "xrefs": [{"from": "0x400010", "function": "main", "type": "DATA"}]},
+        {"address": "0x500100", "value": "evil.com", "xrefs": [{"from": "0x400020", "function": "main", "type": "DATA"}]},
+        {"address": "0x500110", "value": "evil.com", "xrefs": [{"from": "0x401020", "function": "worker", "type": "DATA"}]},
+        {"address": "0x500200", "value": "HKCU\\Software\\Acme\\Run", "xrefs": [{"from": "0x400030", "function": "main", "type": "DATA"}]},
+        {"address": "0x500300", "value": "C:\\Temp\\payload.exe", "xrefs": [{"from": "0x400040", "function": "main", "type": "DATA"}]},
+        {"address": "0x500400", "value": "Mozilla/5.0 TestAgent", "xrefs": [{"from": "0x400050", "function": "main", "type": "DATA"}]},
+        {"address": "0x500500", "value": "cmd.exe /c C:\\Temp\\payload.exe -silent", "xrefs": [{"from": "0x400060", "function": "main", "type": "DATA"}]},
+        {"address": "0x500600", "value": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=", "xrefs": [{"from": "0x400070", "function": "main", "type": "DATA"}]},
+    ],
+))
+observables = observable_result["observables"]
+assert not any(row["kind"] == "domain" and row["value"] == "brbconfig.tmp" for row in observables)
+domain = next(row for row in observables if row["kind"] == "domain" and row["value"] == "evil.com")
+assert domain["functions"] == ["main", "worker"] and domain["evidence_addresses"] == ["0x400020", "0x401020"]
+for kind in ("registry_path", "file_path", "user_agent", "command_line", "base64_blob"):
+    assert any(row["kind"] == kind for row in observables), "missing observable kind %s" % kind
+assert observable_result["raw_stats"]["observable_count"] == len(observables)
+
+
+def direct_calls(function_name, base, apis):
+    return [
+        {"address": hex(base + index * 0x10), "function": function_name, "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": api, "resolved_api": api, "operands": api, "raw_pcode": []}
+        for index, api in enumerate(apis)
+    ]
+
+
+discovery = enrich(regression_raw(
+    [fn("enum", "0x410000", ["CreateToolhelp32Snapshot", "Process32NextW"])],
+    instructions=direct_calls("enum", 0x410010, ["CreateToolhelp32Snapshot", "Process32NextW"]),
+))
+assert any(row.get("rule_id") == "process_discovery" for row in discovery["findings"])
+
+single_probe = enrich(regression_raw(
+    [fn("probe", "0x420000", ["FindWindowW"])],
+    instructions=direct_calls("probe", 0x420010, ["FindWindowW"]),
+))
+assert not any(row.get("rule_id") == "analysis_tool_window_detection" for row in single_probe["findings"])
+repeated_probe = enrich(regression_raw(
+    [fn("probe", "0x420000", ["FindWindowW"])],
+    instructions=direct_calls("probe", 0x420010, ["FindWindowW", "FindWindowW", "FindWindowW"]),
+))
+assert any(row.get("rule_id") == "analysis_tool_window_detection" for row in repeated_probe["findings"])
+
+veh = enrich(regression_raw(
+    [fn("guard", "0x430000", ["AddVectoredExceptionHandler"])],
+    instructions=direct_calls("guard", 0x430010, ["AddVectoredExceptionHandler"]) + [
+        {"address": "0x430020", "function": "guard", "mnemonic": "INT3", "flow_type": "TERMINATOR", "operands": "", "raw_pcode": []},
+    ],
+))
+assert any(row.get("rule_id") == "veh_exception_evasion" for row in veh["findings"])
+
+
 pollution = enrich(regression_raw([
     fn("main", "0x401000", ["s_http_string_00409000", "IMAGE_DOS_HEADER_00400000", "sub_401100"], decompiled="IsDebuggerPresent is mentioned as data")
 ]))
@@ -476,7 +552,7 @@ http_graph = enrich(regression_raw([
 http_finding = next(item for item in http_graph["findings"] if item["rule_id"] == "http_c2")
 assert http_finding["evidence_scope"] == "bounded_interprocedural_topology"
 assert http_finding["evidence_model"]["evidence_strength"] == "interprocedural_topology_static"
-assert http_finding["confidence_model"]["attack_mapping_used"] is False
+assert http_finding["confidence_model"]["attack_mapping_used_for_confidence"] is False
 
 not_injection = enrich(regression_raw([
     fn("main", "0x406000", callees=["memory_helper"]),
@@ -573,4 +649,8 @@ exporter_source = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_tex
 assert exporter_source.index("def runtime_support_reasons") < exporter_source.index("def select_deep_analysis_candidates")
 assert '"status": "excluded_runtime_support"' in exporter_source
 assert exporter_source.index('name in runtime_names') < exporter_source.index('selected = ranked[:limit]'), \
-    "runtime/library filtering must happen before the 96-function High P-code cap"
+    "runtime/library filtering must happen before the adaptive High P-code cap"
+assert "adaptive_deep_function_limit" in exporter_source
+assert "coverage_of_all_functions_percent" in exporter_source
+assert "coverage_of_prioritized_candidates_percent" in exporter_source
+assert "skipped_priority_functions" in exporter_source

@@ -29,7 +29,9 @@ EXPORT_LIMITS = {
     "high_pcode_enabled": True,
     "deep_max_body": 8192,
     "deep_max_instructions": 4000,
-    "deep_max_functions": 96,
+    "deep_min_functions": 96,
+    "deep_max_functions": 256,
+    "deep_functions_per_100": 48,
     "deep_per_function_ops": 4000,
     "deep_total_ops": 50000,
     "deep_function_timeout": 6,
@@ -50,6 +52,7 @@ EXPORT_BUDGET = {
     "deep_failed": 0,
     "deep_skipped_budget": 0,
     "deep_skipped_complexity": 0,
+    "deep_function_limit": 0,
 }
 DECOMPILE_STARTED_AT = None
 INTERNAL_FUNCTION_NAMES = None
@@ -691,6 +694,16 @@ def add_deep_candidate(candidates, name, reason, score):
         item["reasons"].append(reason)
 
 
+def adaptive_deep_function_limit(function_count):
+    """Scale candidate count while preserving hard time, op and complexity budgets."""
+    units = max(1, (int(function_count) + 99) // 100)
+    scaled = units * int(EXPORT_LIMITS["deep_functions_per_100"])
+    return min(
+        int(EXPORT_LIMITS["deep_max_functions"]),
+        max(int(EXPORT_LIMITS["deep_min_functions"]), scaled),
+    )
+
+
 def select_deep_analysis_candidates(root):
     """Build a recall-first deep-analysis set from cheap whole-program facts."""
     functions = root.get("functions", []) or []
@@ -805,7 +818,8 @@ def select_deep_analysis_candidates(root):
             continue
         ranked.append((int(evidence["score"]), safe(fn.get("entry") or ""), name, evidence))
     ranked.sort(key=lambda row: (-row[0], row[1]))
-    limit = int(EXPORT_LIMITS["deep_max_functions"])
+    limit = adaptive_deep_function_limit(len(by_name))
+    EXPORT_BUDGET["deep_function_limit"] = limit
     selected = ranked[:limit]
     selected_names = set(row[2] for row in selected)
     for fn in functions:
@@ -899,6 +913,20 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
     status = "completed"
     if EXPORT_BUDGET["deep_failed"] or EXPORT_BUDGET["deep_skipped_budget"] or EXPORT_BUDGET["deep_skipped_complexity"] or EXPORT_BUDGET["deep_selected"] < EXPORT_BUDGET["deep_candidates"]:
         status = "partial"
+    all_function_count = len([
+        fn for fn in root.get("functions", []) or [] if not fn.get("is_external")
+    ])
+    skipped_priority = []
+    for fn in root.get("functions", []) or []:
+        deep = fn.get("deep_analysis") or {}
+        if deep.get("candidate") and deep.get("status") not in {"analyzed", "analyzed_truncated"}:
+            skipped_priority.append({
+                "function": safe(fn.get("name")), "entry": safe(fn.get("entry")),
+                "score": int(deep.get("score") or 0), "status": deep.get("status"),
+                "reasons": deep.get("reasons") or [],
+            })
+    skipped_priority.sort(key=lambda row: (-row["score"], row["entry"], row["function"]))
+    prioritized_coverage = round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0
     return {
         "status": status,
         "candidate_count": EXPORT_BUDGET["deep_candidates"],
@@ -907,7 +935,12 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
         "failed_count": EXPORT_BUDGET["deep_failed"],
         "skipped_budget_count": EXPORT_BUDGET["deep_skipped_budget"],
         "skipped_complexity_count": EXPORT_BUDGET["deep_skipped_complexity"],
-        "coverage_percent": round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0,
+        "adaptive_function_limit": EXPORT_BUDGET["deep_function_limit"],
+        "coverage_of_all_functions_percent": round(100.0 * EXPORT_BUDGET["deep_analyzed"] / all_function_count, 2) if all_function_count else 100.0,
+        "coverage_of_prioritized_candidates_percent": prioritized_coverage,
+        "coverage_percent": prioritized_coverage,
+        "coverage_percent_deprecated": True,
+        "skipped_priority_functions": skipped_priority[:32],
     }
 
 
@@ -1437,7 +1470,20 @@ root["deep_analysis"] = {
     "candidate_count": EXPORT_BUDGET["deep_candidates"],
     "selected_count": EXPORT_BUDGET["deep_selected"],
     "analyzed_count": 0,
+    "adaptive_function_limit": EXPORT_BUDGET["deep_function_limit"],
+    "coverage_of_all_functions_percent": 0.0 if root.get("functions") else 100.0,
+    "coverage_of_prioritized_candidates_percent": 0.0 if EXPORT_BUDGET["deep_candidates"] else 100.0,
     "coverage_percent": 0.0 if EXPORT_BUDGET["deep_candidates"] else 100.0,
+    "coverage_percent_deprecated": True,
+    "skipped_priority_functions": [
+        {"function": safe(fn.get("name")), "entry": safe(fn.get("entry")),
+         "score": int((fn.get("deep_analysis") or {}).get("score") or 0),
+         "status": (fn.get("deep_analysis") or {}).get("status"),
+         "reasons": (fn.get("deep_analysis") or {}).get("reasons") or []}
+        for fn in root.get("functions", []) or []
+        if (fn.get("deep_analysis") or {}).get("candidate")
+        and (fn.get("deep_analysis") or {}).get("status") != "selected"
+    ][:32],
     "guidance": "Core analysis is complete. Targeted High P-code enrichment is bounded and may finish partially.",
 }
 refresh_stats(root)
@@ -1449,12 +1495,27 @@ println("ExportSemanticDisasm.py> core checkpoint written; targeted deep candida
 try:
     root["deep_analysis"] = export_targeted_high_pcode(decompiler, root, selected_deep_functions)
 except Exception as exc:
+    all_function_count = len([fn for fn in root.get("functions", []) or [] if not fn.get("is_external")])
+    prioritized_coverage = round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0
     root["deep_analysis"] = {
         "status": "failed",
         "candidate_count": EXPORT_BUDGET["deep_candidates"],
         "selected_count": EXPORT_BUDGET["deep_selected"],
         "analyzed_count": EXPORT_BUDGET["deep_analyzed"],
-        "coverage_percent": round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0,
+        "adaptive_function_limit": EXPORT_BUDGET["deep_function_limit"],
+        "coverage_of_all_functions_percent": round(100.0 * EXPORT_BUDGET["deep_analyzed"] / all_function_count, 2) if all_function_count else 100.0,
+        "coverage_of_prioritized_candidates_percent": prioritized_coverage,
+        "coverage_percent": prioritized_coverage,
+        "coverage_percent_deprecated": True,
+        "skipped_priority_functions": [
+            {"function": safe(fn.get("name")), "entry": safe(fn.get("entry")),
+             "score": int((fn.get("deep_analysis") or {}).get("score") or 0),
+             "status": (fn.get("deep_analysis") or {}).get("status"),
+             "reasons": (fn.get("deep_analysis") or {}).get("reasons") or []}
+            for fn in root.get("functions", []) or []
+            if (fn.get("deep_analysis") or {}).get("candidate")
+            and (fn.get("deep_analysis") or {}).get("status") not in {"analyzed", "analyzed_truncated"}
+        ][:32],
         "error": safe(exc),
     }
 finally:
