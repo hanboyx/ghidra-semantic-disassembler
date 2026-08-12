@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 .env
 *.log
+benchmarks/clean_msvc/artifacts/
+benchmarks/results-v12/

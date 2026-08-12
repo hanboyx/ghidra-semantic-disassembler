@@ -8,6 +8,7 @@ interprocedural analysis without turning inference into a confirmed claim.
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 
@@ -16,6 +17,9 @@ TRANSPARENT_OPS = {
     "PTRADD", "PTRSUB", "MULTIEQUAL", "INDIRECT", "LOAD",
 }
 CALL_OPS = {"CALL", "CALLIND"}
+STACK_FRAME_REGISTER_NAMES = {
+    "sp", "esp", "rsp", "spl", "bp", "ebp", "rbp", "bpl",
+}
 
 
 def _hex_int(value: Any) -> Optional[int]:
@@ -74,6 +78,20 @@ def _classify_origin(varnode: Dict[str, Any], strings_by_address: Dict[str, Dict
     return item
 
 
+def _is_stack_or_frame_pointer(origin: Dict[str, Any]) -> bool:
+    """Reject architecture stack/frame registers as semantic value origins.
+
+    Storage offsets are language-specific, so they must not be guessed here.
+    The v4 exporter emits ``register_name``; the high-variable name is retained
+    as a compatibility fallback for fixtures and older producers.
+    """
+    names = {
+        str(origin.get("register_name") or "").lower().lstrip("$%"),
+        str(origin.get("high_name") or "").lower().lstrip("$%"),
+    }
+    return bool(names & STACK_FRAME_REGISTER_NAMES) or bool(origin.get("is_stack_or_frame_pointer"))
+
+
 def _is_nontrivial_origin(origin: Dict[str, Any]) -> bool:
     """Return whether an origin can safely support shared-value inference.
 
@@ -83,14 +101,21 @@ def _is_nontrivial_origin(origin: Dict[str, Any]) -> bool:
     """
     kind = str(origin.get("origin_kind") or "unresolved")
     quality = str(origin.get("identity_quality") or "")
-    if origin.get("identity_collision"):
+    if origin.get("identity_collision") or _is_stack_or_frame_pointer(origin):
         return False
     if kind == "string":
         return bool(origin.get("string_address") or origin.get("string"))
     if kind == "call_result":
         return bool(origin.get("producer_pcode_op") and origin.get("producer_address"))
     if kind == "function_input":
-        return quality in {"ssa_unique", "definition_site", "high_symbol"}
+        # An input register without a HighSymbol is commonly the architecture
+        # stack/frame pointer.  SSA uniqueness distinguishes uses, not semantic
+        # parameters, so only an identified input symbol is admissible.
+        return (
+            quality == "high_symbol"
+            and origin.get("high_symbol_id") is not None
+            and str(origin.get("high_name") or "").upper() not in {"", "UNNAMED"}
+        )
     if kind == "global_data":
         return bool(origin.get("storage_id") or origin.get("address") or origin.get("offset"))
     if kind in {"stack_local", "ssa_value"}:
@@ -98,6 +123,29 @@ def _is_nontrivial_origin(origin: Dict[str, Any]) -> bool:
     if kind == "register":
         return quality in {"ssa_unique", "definition_site", "high_symbol"} and bool(origin.get("def_pcode_op"))
     return False
+
+
+def _parameter_ordinal(function: Dict[str, Any], origin: Dict[str, Any]) -> Optional[int]:
+    """Map a recovered function-input origin to an exported parameter ordinal."""
+    if str(origin.get("origin_kind") or "") != "function_input" or not _is_nontrivial_origin(origin):
+        return None
+    parameters = function.get("parameters") or []
+    high_name = str(origin.get("high_name") or "")
+    for index, parameter in enumerate(parameters):
+        if high_name and high_name == str(parameter.get("name") or ""):
+            return int(parameter.get("ordinal", index))
+    match = re.match(r"(?i)^param_(\d+)$", high_name)
+    if match:
+        ordinal = int(match.group(1)) - 1
+        if 0 <= ordinal < len(parameters):
+            return int(parameters[ordinal].get("ordinal", ordinal))
+    register_name = str(origin.get("register_name") or "").upper()
+    if register_name:
+        for index, parameter in enumerate(parameters):
+            storage = str(parameter.get("storage") or "").upper()
+            if storage == register_name or storage.startswith(register_name + ":"):
+                return int(parameter.get("ordinal", index))
+    return None
 
 
 def _identity_signature(varnode: Dict[str, Any]) -> Tuple[str, str]:
@@ -244,6 +292,7 @@ def analyze_pcode(
     producer_index.update(internal_call_index)
     all_api_calls: List[Dict[str, Any]] = []
     internal_calls: List[Dict[str, Any]] = []
+    function_parameter_uses: List[Dict[str, Any]] = []
     function_rows: List[Dict[str, Any]] = []
     origin_uses: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     raw_op_count = sum(len(item.get("raw_pcode") or []) for item in raw.get("instructions", []) or [])
@@ -312,6 +361,28 @@ def analyze_pcode(
                     "evidence_strength": "direct_high_pcode",
                 }
                 fn_calls.append(row); all_api_calls.append(row)
+                for argument in arguments:
+                    for origin in argument.get("origins", []) or []:
+                        ordinal = _parameter_ordinal(function, origin)
+                        if ordinal is None:
+                            continue
+                        parameter = next(
+                            (
+                                item for index, item in enumerate(function.get("parameters") or [])
+                                if int(item.get("ordinal", index)) == ordinal
+                            ),
+                            {"ordinal": ordinal, "name": "param_%d" % ordinal},
+                        )
+                        function_parameter_uses.append({
+                            "function": fname,
+                            "parameter_ordinal": ordinal,
+                            "parameter": parameter,
+                            "consumer_api": call.get("api"),
+                            "consumer_address": call.get("address"),
+                            "argument_index": argument.get("index"),
+                            "origin": origin,
+                            "evidence_strength": "direct_parameter_to_api_argument",
+                        })
             else:
                 internal_calls.append({
                     "id": "internal_call:%s:%s:%s" % (fname, address_key, internal_call["callee"]),
@@ -335,9 +406,15 @@ def analyze_pcode(
         for argument in call.get("arguments", []) or []:
             index = int(argument.get("index") or 0)
             parameter = parameters[index] if index < len(parameters) else {"ordinal": index, "name": "param_%d" % index}
+            caller_parameters = []
+            for origin in argument.get("origins") or []:
+                ordinal = _parameter_ordinal(function_map.get(call.get("caller")) or {}, origin)
+                if ordinal is not None and ordinal not in caller_parameters:
+                    caller_parameters.append(ordinal)
             parameter_bindings.append({
                 "caller": call.get("caller"), "callee": call.get("callee"), "call_site": call.get("address"),
                 "argument_index": index, "callee_parameter": parameter,
+                "caller_parameter_ordinals": sorted(caller_parameters),
                 "origins": argument.get("origins") or [], "definition_trace": argument.get("definition_trace") or [],
                 "nontrivial_origins": [
                     origin for origin in (argument.get("origins") or []) if _is_nontrivial_origin(origin)
@@ -373,6 +450,7 @@ def analyze_pcode(
             "origin_varnode": origin_id,
             "origin": origin_catalog.get(qualified_origin) or {},
             "uses": uses,
+            "eligible_for_value_link": True,
             "evidence_status": "experimental_bounded_static",
             "assessment": "The same locally traced origin reaches multiple API arguments. This is shared-value evidence, not yet a proven mutation or interprocedural flow.",
         })
@@ -394,7 +472,7 @@ def analyze_pcode(
         "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal and internal return -> caller API use; it is not whole-program symbolic execution.",
         "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
         "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation.",
-        "Pure numeric constants and unversioned register storage are excluded from shared-value and parameter-link evidence.",
+        "Pure numeric constants, stack/frame pointers, anonymous input registers, and unversioned register storage are excluded from shared-value and parameter-link evidence.",
         "Identity collisions within one function are reported and excluded from shared-value and parameter-link evidence.",
     ])
     return {
@@ -402,6 +480,7 @@ def analyze_pcode(
         "api_calls": all_api_calls,
         "internal_calls": internal_calls,
         "interprocedural_parameter_bindings": parameter_bindings,
+        "function_parameter_uses": function_parameter_uses,
         "internal_return_uses": internal_return_uses,
         "shared_value_evidence": shared,
         "identity_collisions": identity_collisions,
@@ -413,6 +492,7 @@ def analyze_pcode(
             "api_call_count": len(all_api_calls),
             "internal_call_count": len(internal_calls),
             "parameter_binding_count": len(parameter_bindings),
+            "function_parameter_use_count": len(function_parameter_uses),
             "internal_return_use_count": len(internal_return_uses),
             "traced_argument_count": traced_argument_count,
             "origin_count": total_origins,
@@ -512,6 +592,19 @@ def build_evidence_graph(
             call_id, parameter_id, "binds_parameter", argument_index=binding.get("argument_index"),
             provenance={"source": "ghidra_high_pcode", "confidence": "bounded"},
         )
+        for caller_ordinal in binding.get("caller_parameter_ordinals") or []:
+            caller_parameter_id = "parameter:%s:%s" % (caller, caller_ordinal)
+            add_node({
+                "id": caller_parameter_id, "kind": "function_parameter",
+                "label": "param_%s" % caller_ordinal, "function": caller,
+                "ordinal": caller_ordinal,
+                "provenance": {"source": "ghidra_function_signature", "confidence": "direct"},
+            })
+            add_edge(
+                caller_parameter_id, parameter_id, "parameter_flows_to_parameter",
+                argument_index=binding.get("argument_index"),
+                provenance={"source": "bounded_parameter_binding", "confidence": "bounded"},
+            )
         for origin in binding.get("nontrivial_origins", []) or []:
             origin_id = "varnode:%s:%s" % (caller, origin.get("id"))
             add_node({
@@ -522,6 +615,31 @@ def build_evidence_graph(
             add_edge(
                 origin_id, parameter_id, "flows_to_parameter", argument_index=binding.get("argument_index"),
                 provenance={"source": "bounded_parameter_binding", "confidence": "bounded"},
+            )
+
+    api_call_index = {
+        (str(call.get("function")), _norm_addr(call.get("address")), str(call.get("api"))): call.get("id")
+        for call in pcode_analysis.get("api_calls", []) or []
+    }
+    for use in pcode_analysis.get("function_parameter_uses", []) or []:
+        function = str(use.get("function") or "unknown")
+        ordinal = use.get("parameter_ordinal")
+        parameter = use.get("parameter") or {}
+        parameter_id = "parameter:%s:%s" % (function, ordinal)
+        add_node({
+            "id": parameter_id, "kind": "function_parameter",
+            "label": parameter.get("name") or "param_%s" % ordinal,
+            "function": function, "ordinal": ordinal, "data_type": parameter.get("data_type"),
+            "provenance": {"source": "ghidra_function_signature", "confidence": "direct"},
+        })
+        call_id = api_call_index.get((
+            function, _norm_addr(use.get("consumer_address")), str(use.get("consumer_api")),
+        ))
+        if call_id:
+            add_edge(
+                parameter_id, call_id, "parameter_consumed_by_api",
+                argument_index=use.get("argument_index"),
+                provenance={"source": "ghidra_high_pcode", "confidence": "direct"},
             )
 
     for finding in findings:

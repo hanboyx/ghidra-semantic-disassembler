@@ -1,0 +1,34 @@
+{
+  "schema_version": "fridascope.semantic_benchmark_ground_truth.v2",
+  "required_result_schema": "fridascope.semantic_disasm.v12",
+  "notes": [
+    "These are locally compiled benign negative controls.",
+    "No behavior finding is allowed; up to four explicitly runtime-scoped findings are tolerated."
+  ],
+  "cases": [
+    {
+      "id": "clean-msvc-console",
+      "result_file": "clean_msvc_console.json",
+      "expected_behaviors": [],
+      "allowed_behaviors": [],
+      "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_total_findings": 4, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-msvc-messagebox",
+      "result_file": "clean_msvc_messagebox.json",
+      "expected_behaviors": [],
+      "allowed_behaviors": [],
+      "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_total_findings": 4, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-msvc-exception",
+      "result_file": "clean_msvc_exception.json",
+      "expected_behaviors": [],
+      "allowed_behaviors": [],
+      "max_findings_per_behavior": 1,
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_total_findings": 4, "max_duplicate_excess": 0}
+    }
+  ]
+}

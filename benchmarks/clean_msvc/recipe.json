@@ -1,0 +1,29 @@
+{
+  "schema_version": "fridascope.clean_control_recipe.v1",
+  "toolchain": "Microsoft Visual C++ x64",
+  "compiler_flags": ["/nologo", "/EHsc", "/O2", "/MD", "/Brepro"],
+  "cases": [
+    {
+      "id": "clean-msvc-console",
+      "source": "hello_console.cpp",
+      "result_file": "clean_msvc_console.json",
+      "expected_behaviors": [],
+      "max_total_findings": 4
+    },
+    {
+      "id": "clean-msvc-messagebox",
+      "source": "messagebox.cpp",
+      "result_file": "clean_msvc_messagebox.json",
+      "extra_compiler_flags": ["/SUBSYSTEM:WINDOWS", "user32.lib"],
+      "expected_behaviors": [],
+      "max_total_findings": 4
+    },
+    {
+      "id": "clean-msvc-exception",
+      "source": "exception.cpp",
+      "result_file": "clean_msvc_exception.json",
+      "expected_behaviors": [],
+      "max_total_findings": 4
+    }
+  ]
+}

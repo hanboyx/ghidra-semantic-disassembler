@@ -1,9 +1,9 @@
 """Versioned contracts for the static semantic analysis pipeline."""
 from __future__ import annotations
 
-SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v11"
+SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v12"
 RAW_GHIDRA_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
-STATIC_PIPELINE_VERSION = "static-pcode-v3"
+STATIC_PIPELINE_VERSION = "static-pcode-v4"
 
 
 def empty_evidence_graph() -> dict:
@@ -20,6 +20,7 @@ def empty_pcode_analysis() -> dict:
         "api_calls": [],
         "internal_calls": [],
         "interprocedural_parameter_bindings": [],
+        "function_parameter_uses": [],
         "internal_return_uses": [],
         "shared_value_evidence": [],
         "identity_collisions": [],
@@ -32,6 +33,7 @@ def empty_pcode_analysis() -> dict:
             "traced_argument_count": 0,
             "internal_call_count": 0,
             "parameter_binding_count": 0,
+            "function_parameter_use_count": 0,
             "internal_return_use_count": 0,
             "origin_count": 0,
             "origin_kind_counts": {},

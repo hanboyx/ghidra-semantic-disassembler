@@ -32,6 +32,8 @@ def run_static_pipeline(
         pcode = precomputed_pcode if precomputed_pcode is not None else analyze_pcode(raw, instructions, api_resolver)
         if not identity_contract_current:
             pcode["shared_value_evidence"] = []
+            pcode["function_parameter_uses"] = []
+            pcode.setdefault("stats", {})["function_parameter_use_count"] = 0
             for binding in pcode.get("interprocedural_parameter_bindings", []) or []:
                 binding["nontrivial_origins"] = []
                 binding["has_nontrivial_origin"] = False
@@ -53,6 +55,7 @@ def run_static_pipeline(
             "metrics": {
                 "internal_call_count": pcode["stats"].get("internal_call_count", 0),
                 "parameter_binding_count": pcode["stats"].get("parameter_binding_count", 0),
+                "function_parameter_use_count": pcode["stats"].get("function_parameter_use_count", 0),
                 "internal_return_use_count": pcode["stats"].get("internal_return_use_count", 0),
             },
         })

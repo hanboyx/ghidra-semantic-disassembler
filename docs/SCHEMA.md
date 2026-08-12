@@ -5,7 +5,34 @@ The version string is defined once, as `SCHEMA_VERSION` in
 every result document. This file is the human-readable side of that constant;
 `tests/test_enricher_smoke.py` fails if the two drift apart.
 
-**Current: `fridascope.semantic_disasm.v11`**
+**Current: `fridascope.semantic_disasm.v12`**
+
+## v12 channel-aware evidence changes
+
+- `sample_class`, `channel_visibility`, `analysis_limitations`, and
+  `coverage_verdict` separate parse integrity from behavioral coverage. A
+  correctly parsed import table may still have low behavioral coverage when a
+  sample resolves APIs dynamically.
+- `rule_assessability` evaluates versioned evidence profiles per rule. It is an
+  observed engine result, never a replacement for benchmark ground truth.
+  High-value rules declare profiles explicitly: string-dependent rules require
+  plaintext-string visibility, process discovery distinguishes direct from
+  resolved CFG evidence, and VEH requires instruction semantics. The benchmark
+  reports full and partial assessability recall independently.
+- `finding_instances` is the canonical site-level list; `findings` remains a
+  compatibility alias. `behavior_rollups` preserves one anchor plus bounded,
+  resource-aware `additional_sites` without deleting instances.
+- `findings[].group_evidence` uses stable rule-group IDs and records direct,
+  topology, parameter-linked, and return-linked evidence independently.
+  `evidence_scope` is now a derived summary and may be
+  `hybrid_partial_parameter`; the v11 value is retained in
+  `legacy_evidence_scope`.
+- `dynamic_api_resolutions` records plaintext/ordinal resolver telemetry.
+  Resolution is explicitly ineligible as behavior evidence until the returned
+  pointer is connected to an indirect call; `dynamic_api_invocations` remains
+  empty when that proof is unavailable.
+- `code_classification` records multi-signal provenance and confidence for
+  runtime/library filtering instead of exposing only a class label.
 
 ## v11 deterministic-origin changes
 
@@ -15,6 +42,9 @@ every result document. This file is the human-readable side of that constant;
   `identity_collisions` replace ambiguous storage-only identity.
 - Shared-value evidence carries its complete origin and is explicitly marked
   `experimental_bounded_static`.
+- Stack/frame-pointer registers and anonymous input-register SSA values are
+  execution context, not semantic origins, and are excluded from shared-value
+  and parameter-link evidence. Named HighSymbol parameters remain eligible.
 - The benchmark verifies finding evidence and semantic breakpoint candidates
   against the actual instruction CALL/JMP address, function, and API, and
   rejects parameter-evidence attribution leakage.
@@ -55,6 +85,7 @@ bump.
 | v9 | Static pipeline metadata, normalized P-code analysis, and a provenance-bearing evidence graph added. The Ghidra raw export advances to `ghidra.raw_semantic_export.v3`. |
 | v10 | SSA/definition-aware origin identities, non-trivial interprocedural links, call-site-only breakpoint evidence, runtime-context findings, and deduplicated behavior rollups. |
 | v11 | Deterministic function/def-site varnode IDs, stack/global origin classes, identity-collision fail-closed behavior, and stronger benchmark invariants. Raw export advances to v4. |
+| v12 | Channel-aware coverage and rule assessability, group-level evidence, instance/rollup separation, provenance-bearing runtime classification, and resolution-without-invocation telemetry. |
 
 > The unmerged `feat/copilot-simplified-graph` branch also labels itself v8, for
 > a different shape. Its dominator-tree and SESE-group output is purely additive;
@@ -77,11 +108,17 @@ bump.
   references and Ghidra string/data labels are excluded from `api_index`.
   Decompiler-text mentions remain in `api_mentions` and cannot satisfy a
   behavior rule without a resolved function-call summary or instruction call.
-- Findings composed across functions use `evidence_scope:
-  bounded_interprocedural_topology` or
+- Findings composed across functions use group-level evidence and a derived
+  `evidence_scope` such as `hybrid_partial_parameter`,
+  `bounded_interprocedural_topology` or
   `bounded_interprocedural_parameter` and preserve every source
   function/address. Topology-only compositions are lower confidence;
   parameter-scoped findings additionally require explicit bounded value links.
+- Function-local findings use `intraprocedural_direct`,
+  `intraprocedural_summary`, or `intraprocedural_direct_parameter`.
+  Same-function composite findings use `composite_same_function` and identify
+  their source findings through `contributing_findings`; each source carries a
+  reciprocal `contributes_to` link.
 - This service names no other tool's files. Behaviour routing is expressed as
   the tool-neutral categories documented alongside `BEHAVIOR_HINTS` in
   `backend/api_knowledge_base.py`; a consumer maps those to whatever it runs.
@@ -97,6 +134,8 @@ deterministic origin identity contract documented above:
   `decompile_completed` / `high_pcode_complete` quality flags. High P-code
   varnodes expose stable IDs, address-space information, size, storage kind,
   and High Variable names and types when Ghidra can recover them.
+  Register varnodes also expose `register_name` and an explicit
+  `is_stack_or_frame_pointer` classification when the language API resolves it.
 
 The standard live-analysis exporter keeps Raw P-code arrays empty. It recovers
 High P-code only for a bounded, evidence-derived candidate set and normalizes
@@ -123,16 +162,26 @@ v4 shared-value proof and must check capability flags and coverage.
   `definition_trace` records the P-code operations followed to reach them.
   `call_result` origins identify when a previous resolved API return value feeds
   a later call argument without claiming undocumented side effects.
+- `pcode_analysis.function_parameter_uses` is the missing consumption side of
+  caller bindings: it records that a named callee parameter reaches a concrete
+  API argument. Interprocedural rules may claim a parameter link only when a
+  bounded chain of bindings terminates in these direct consumption records.
+  Parameter chains are limited independently to three hops. Every linked API
+  use and root-attributed `parameter_evidence` row exposes `chain_depth`; depth
+  beyond one reduces confidence and consumers beyond depth three are ignored.
 - `pcode_analysis.shared_value_evidence` reports when the same locally traced
   source reaches more than one API argument. This is evidence of value reuse,
   not proof of execution order or mutation. Every row is labeled
-  `evidence_status: experimental_bounded_static`; it must not independently
+  `evidence_status: experimental_bounded_static` and new rows explicitly carry
+  `eligible_for_value_link: true`; unmarked legacy rows cannot raise a finding's
+  parameter-link status. Shared evidence must not independently
   raise severity or confidence.
 - `evidence_graph` provides compact `function`, `api_call`, `value_origin`, and
   `finding` nodes. `contains`, `passed_as_argument`, and `supports` edges retain
   provenance instead of turning inference into a confirmed claim.
-  In static-pcode-v3 it also carries `internal_call` and `function_parameter`
-  nodes plus `invokes`, `binds_parameter`, and `flows_to_parameter` edges. The
+  In static-pcode-v4 it also carries `internal_call` and `function_parameter`
+  nodes plus `invokes`, `binds_parameter`, `flows_to_parameter`,
+  `parameter_flows_to_parameter`, and `parameter_consumed_by_api` edges. The
   old graph shape alone was not sufficient for interprocedural matching;
   consumers must require these explicit parameter/return records when a rule
   depends on cross-function value continuity.
@@ -253,6 +302,17 @@ version, and content SHA-256 under `rule_pack`. Every API used as rule evidence
 must resolve to API-specific analyst knowledge; the test suite enforces this
 after alias canonicalization.
 
+The compact `engine` block repeats `rule_pack_version` and
+`rule_pack_content_sha256` so summary/session consumers can identify the exact
+rule content without retaining the full top-level rule-pack object.
+
+Composite rules count independent signal families rather than raw rule IDs.
+The default evasion composite requires three families and at least two
+contributors at confidence 80 or above. `exception_anti_analysis` is not a
+composite contributor because common compiler-runtime unwind patterns can
+produce it alongside debugger checks. Without a parameter/return link the
+composite confidence is capped at 88; linked composites may reach at most 93.
+
 `observables[]` supersedes the narrow v9 IOC extractor. Each URL, domain, IP,
 email, wallet, registry path, file/PDB path, command line, user agent, mutex or
 base64 artifact carries a role, confidence, definition address, all known
@@ -263,8 +323,11 @@ URL/domain/IP compatibility view.
 ## AI corpus derivative
 
 The optional ZIP export uses its own additive contract,
-`ghidra.semantic_ai_corpus.v2`, rather than changing the semantic result shape.
+`ghidra.semantic_ai_corpus.v4`, rather than changing the semantic result shape.
 See `docs/AI_CORPUS_EXPORT.md`. The corpus is a deterministic derivative of the
 v9 static result and contains no dynamic evidence or automatic AI upload. v2
 adds dedicated PE, section, import/export, string/XREF, assembly, resource, TLS,
-and overlay artifacts and removes local executable paths from the manifest.
+and overlay artifacts and removes local executable paths from the manifest. v3
+adds explicit function-parameter-to-API-use facts and defines `iocs.json` as
+the `role: ioc` subset of `observables.json`. v4 adds channel-aware scope,
+dynamic-resolution telemetry, and behavior rollup artifacts.

@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES, rule_matches
+from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES, rule_matches, _bounded_parameter_links
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB, get_api_knowledge
 from rule_loader import rule_apis
 from schemas import SemanticDisasmResult
@@ -42,7 +42,27 @@ for stale in (ROOT / "README.md", ROOT / "docs" / "FRIDASCOPE_INTEGRATION.md"):
 
 assert out["findings"], "expected at least one finding"
 assert out["findings"][0]["behavior"] == "Dynamic API Resolution"
+assert out["engine"]["rule_pack_version"] == RULE_PACK["version"]
+assert out["engine"]["rule_pack_content_sha256"] == RULE_PACK["content_sha256"]
+assert all(item.get("evidence_scope") for item in out["findings"])
 assert out["raw_stats"]["api_count"] == len(out["api_index"])
+
+explicit_profile_rules = {
+    rule["id"]: rule["evidence_profiles"] for rule in RULES
+    if rule["id"] in {
+        "dynamic_api_resolution", "process_injection", "registry_persistence",
+        "debug_privilege", "uac_policy_tamper", "process_discovery",
+        "veh_exception_evasion",
+    }
+}
+assert len(explicit_profile_rules) == 7
+assert "plaintext_strings" in explicit_profile_rules["uac_policy_tamper"][0]["requires_all"]
+assert "plaintext_strings" not in explicit_profile_rules["process_discovery"][0]["requires_all"]
+assert "instruction_semantics" in explicit_profile_rules["veh_exception_evasion"][0]["requires_all"]
+assert any(
+    "dynamic_api_invocations" in profile["requires_all"]
+    for profile in explicit_profile_rules["process_injection"]
+)
 
 # Sparse/packed exports must still guide the analyst without fabricating a
 # malware behavior. Structural route, breakpoints and raw IOC visibility are
@@ -338,6 +358,9 @@ fixture_by_rule = {item["rule_id"]: item for item in rule_fixtures["fixtures"]}
 assert set(fixture_by_rule) == {rule["id"] for rule in RULES}, "every declarative rule needs exactly one fixture"
 for rule in RULES:
     fixture = fixture_by_rule[rule["id"]]
+    if rule.get("kind") == "composite":
+        assert len(set(fixture.get("contributor_rule_ids") or [])) >= int(rule.get("min_contributors") or 3)
+        continue
     apis = set(fixture.get("apis") or [])
     direct_count = int(fixture.get("direct_call_count") or len(apis))
     calls = [{"api": api, "address": "0x%x" % (0x700000 + index * 0x10)} for index, api in enumerate(sorted(apis))]
@@ -474,6 +497,11 @@ observable_result = enrich(regression_raw(
         {"address": "0x500400", "value": "Mozilla/5.0 TestAgent", "xrefs": [{"from": "0x400050", "function": "main", "type": "DATA"}]},
         {"address": "0x500500", "value": "cmd.exe /c C:\\Temp\\payload.exe -silent", "xrefs": [{"from": "0x400060", "function": "main", "type": "DATA"}]},
         {"address": "0x500600", "value": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=", "xrefs": [{"from": "0x400070", "function": "main", "type": "DATA"}]},
+        {"address": "0x500700", "value": "EnterCriticalSection", "xrefs": [{"from": "0x400080", "function": "main", "type": "DATA"}]},
+        {"address": "0x500710", "value": "LeaveCriticalSection", "xrefs": [{"from": "0x400090", "function": "main", "type": "DATA"}]},
+        {"address": "0x500720", "value": "UnhandledExceptionFilter", "xrefs": [{"from": "0x4000a0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500730", "value": "CreateToolhelp32Snapshot", "xrefs": [{"from": "0x4000b0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500740", "value": "GetSystemWow64DirectoryA", "xrefs": [{"from": "0x4000c0", "function": "main", "type": "DATA"}]},
     ],
 ))
 observables = observable_result["observables"]
@@ -482,6 +510,17 @@ domain = next(row for row in observables if row["kind"] == "domain" and row["val
 assert domain["functions"] == ["main", "worker"] and domain["evidence_addresses"] == ["0x400020", "0x401020"]
 for kind in ("registry_path", "file_path", "user_agent", "command_line", "base64_blob"):
     assert any(row["kind"] == kind for row in observables), "missing observable kind %s" % kind
+assert any(
+    row["kind"] == "base64_blob" and row["value"] == "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
+    for row in observables
+), "a valid printable Base64 payload must survive the false-positive filters"
+assert not any(
+    row["kind"] == "base64_blob" and row["value"] in {
+        "EnterCriticalSection", "LeaveCriticalSection", "UnhandledExceptionFilter",
+        "CreateToolhelp32Snapshot", "GetSystemWow64DirectoryA",
+    }
+    for row in observables
+), "plain API identifiers must never be classified as Base64"
 assert observable_result["raw_stats"]["observable_count"] == len(observables)
 
 
@@ -564,6 +603,77 @@ assert http_finding["evidence_scope"] == "bounded_interprocedural_topology"
 assert http_finding["evidence_model"]["evidence_strength"] == "interprocedural_topology_static"
 assert http_finding["confidence_model"]["attack_mapping_used_for_confidence"] is False
 
+return_functions = [
+    fn("main", "0x405400", ["InternetConnectA", "HttpSendRequestA"], callees=["net_open"]),
+    fn("net_open", "0x405500", ["InternetOpenA"]),
+]
+return_instructions = [
+    {"address": "0x405410", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "net_open", "raw_pcode": []},
+    *direct_calls("main", 0x405420, ["InternetConnectA", "HttpSendRequestA"]),
+    *direct_calls("net_open", 0x405510, ["InternetOpenA"]),
+]
+returned_handle = {
+    "id": "def:main:0x405410:0:register:0:8", "storage_id": "register:0:8",
+    "space": "register", "offset": "0x0", "size": 8, "kind": "register",
+    "is_register": True, "identity_quality": "definition_site", "def_pcode_op": "0x405410:0",
+}
+return_functions[0]["high_pcode"] = [
+    {"id": "0x405410:0", "address": "0x405410", "mnemonic": "CALL", "output": dict(returned_handle), "inputs": [{"id": "target:net_open"}]},
+    {"id": "0x405420:0", "address": "0x405420", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:InternetConnectA"}, dict(returned_handle)]},
+    {"id": "0x405430:0", "address": "0x405430", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:HttpSendRequestA"}]},
+]
+return_functions[0]["high_pcode_complete"] = True
+return_functions[1]["high_pcode"] = [
+    {"id": "0x405510:0", "address": "0x405510", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:InternetOpenA"}]},
+]
+return_functions[1]["high_pcode_complete"] = True
+return_result = enrich(regression_raw(return_functions, instructions=return_instructions))
+return_finding = next(
+    item for item in return_result["findings"]
+    if item["rule_id"] == "http_c2" and item["function"] == "main"
+)
+assert return_finding["return_evidence"]
+assert return_finding["confidence_model"]["parameter_or_return_link"] is True
+assert return_finding["confidence_model"]["parameter_chain_depth"] == 1
+assert return_finding["evidence_scope"] == "hybrid_partial_parameter"
+assert return_finding["legacy_evidence_scope"] == "bounded_interprocedural_parameter"
+
+composite_instructions = direct_calls(
+    "evasion_hub", 0x405310,
+    ["LoadLibraryA", "GetProcAddress", "FindWindowW", "FindWindowW", "FindWindowW", "AddVectoredExceptionHandler"],
+)
+composite_instructions.append({
+    "address": "0x405380", "function": "evasion_hub", "mnemonic": "INT3",
+    "flow_type": "FALL_THROUGH", "operands": "", "raw_pcode": [],
+})
+composite_result = enrich(regression_raw([
+    fn("evasion_hub", "0x405300", [
+        "LoadLibraryA", "GetProcAddress", "FindWindowW", "AddVectoredExceptionHandler",
+    ]),
+], instructions=composite_instructions))
+composite = next(item for item in composite_result["findings"] if item["rule_id"] == "composite_evasion")
+assert composite["severity"] == "high" and composite["evidence_scope"] == "composite_same_function"
+assert composite["confidence"] == 88
+assert len(composite["contributing_findings"]) == 3
+assert composite["confidence_model"]["independent_family_count"] == 3
+assert composite["confidence_model"]["strong_contributor_count"] == 3
+assert all(
+    composite["id"] in item.get("contributes_to", [])
+    for item in composite_result["findings"]
+    if item["id"] in composite["contributing_findings"]
+)
+
+inline_crt_like = enrich(regression_raw([
+    fn("FUN_405390", "0x405390", [
+        "LoadLibraryA", "GetProcAddress", "IsDebuggerPresent", "RtlCaptureContext",
+    ]),
+], instructions=direct_calls(
+    "FUN_405390", 0x4053a0,
+    ["LoadLibraryA", "GetProcAddress", "IsDebuggerPresent", "RtlCaptureContext"],
+)))
+assert not any(item["rule_id"] == "composite_evasion" for item in inline_crt_like["findings"]), \
+    "an inlined CRT-like anti-debug/unwind pattern must not become a composite high"
+
 not_injection = enrich(regression_raw([
     fn("main", "0x406000", callees=["memory_helper"]),
     fn("memory_helper", "0x406100", ["VirtualAllocEx"]),
@@ -573,7 +683,7 @@ assert not any(item["rule_id"] == "process_injection" for item in not_injection[
 assert not_injection["iocs"]["domains"] == [], "file-like .ocx strings must not be reported as domains"
 
 injection_functions = [
-    fn("main", "0x406200", callees=["open_target", "alloc_remote", "write_remote", "run_remote"]),
+    {**fn("main", "0x406200", callees=["open_target", "alloc_remote", "write_remote", "run_remote"]), "parameters": [{"ordinal": 0, "name": "target"}]},
     {**fn("open_target", "0x406300", ["OpenProcess"]), "parameters": [{"ordinal": 0, "name": "target"}]},
     {**fn("alloc_remote", "0x406400", ["VirtualAllocEx"]), "parameters": [{"ordinal": 0, "name": "target"}]},
     {**fn("write_remote", "0x406500", ["WriteProcessMemory"]), "parameters": [{"ordinal": 0, "name": "target"}]},
@@ -581,21 +691,77 @@ injection_functions = [
 ]
 injection_instructions = []
 target_origin = {
-    "id": "ssa:target:register:0x20:4", "storage_id": "register:32:4",
+    "id": "input-symbol:main:1:register:0x20:4", "storage_id": "register:32:4",
     "space": "register", "offset": "0x20", "size": 4, "kind": "register",
-    "is_register": True, "is_input": True, "identity_quality": "ssa_unique",
+    "is_register": True, "is_input": True, "identity_quality": "high_symbol",
+    "high_symbol_id": 1, "high_name": "target",
 }
 injection_high = []
-for index, callee in enumerate(["open_target", "alloc_remote", "write_remote", "run_remote"]):
+injection_apis = ["OpenProcess", "VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread"]
+for index, (callee, api) in enumerate(zip(["open_target", "alloc_remote", "write_remote", "run_remote"], injection_apis)):
     address = "0x%x" % (0x406210 + index * 0x10)
     injection_instructions.append({"address": address, "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": callee, "operands": callee, "raw_pcode": []})
     injection_high.append({"id": address + ":0", "address": address, "mnemonic": "CALL", "output": None, "inputs": [{"id": "ram:%s:4" % injection_functions[index + 1]["entry"], "space": "ram", "offset": injection_functions[index + 1]["entry"], "size": 4}, dict(target_origin)]})
+    api_address = "0x%x" % (int(injection_functions[index + 1]["entry"], 16) + 8)
+    injection_instructions.append({"address": api_address, "function": callee, "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": api, "resolved_api": api, "operands": api, "raw_pcode": []})
+    helper_origin = {
+        "id": "input-symbol:%s:%d:register:0x20:4" % (callee, index + 10),
+        "storage_id": "register:32:4", "space": "register", "offset": "0x20", "size": 4,
+        "kind": "register", "is_register": True, "is_input": True,
+        "identity_quality": "high_symbol", "high_symbol_id": index + 10, "high_name": "target",
+    }
+    injection_functions[index + 1]["high_pcode"] = [{
+        "id": api_address + ":0", "address": api_address, "mnemonic": "CALL", "output": None,
+        "inputs": [{"id": "target:%s" % api}, helper_origin],
+    }]
+    injection_functions[index + 1]["high_pcode_complete"] = True
 injection_functions[0]["high_pcode"] = injection_high
 injection_functions[0]["high_pcode_complete"] = True
 linked_injection = enrich(regression_raw(injection_functions, instructions=injection_instructions))
 linked_injection_finding = next(item for item in linked_injection["findings"] if item["rule_id"] == "process_injection")
 assert linked_injection_finding["evidence_scope"] == "bounded_interprocedural_parameter"
+assert linked_injection_finding["legacy_evidence_scope"] == "bounded_interprocedural_parameter"
 assert linked_injection_finding["parameter_evidence"]
+assert linked_injection_finding["confidence_model"]["parameter_or_return_link"] is True
+assert linked_injection["pcode_analysis"]["function_parameter_uses"]
+assert all(binding["caller"] == "main" for binding in linked_injection_finding["parameter_evidence"])
+assert all(binding.get("linked_parameter_uses") for binding in linked_injection_finding["parameter_evidence"])
+assert all(binding["chain_depth"] == 1 and binding["max_chain_depth"] == 3 for binding in linked_injection_finding["parameter_evidence"])
+assert linked_injection_finding["confidence_model"]["parameter_chain_depth"] == 1
+assert all(
+    binding.get("caller") == finding.get("function")
+    for finding in linked_injection["findings"]
+    for binding in finding.get("parameter_evidence", [])
+), "parameter evidence must remain attributed to its finding root"
+
+http_rule = next(rule for rule in RULES if rule["id"] == "http_c2")
+depth_origin = {
+    "id": "input-symbol:root:1:register:8:8", "origin_kind": "function_input",
+    "identity_quality": "high_symbol", "high_symbol_id": 1, "high_name": "session",
+}
+depth_bindings = []
+for caller, callee, site in [
+    ("root", "a", "0x500010"), ("a", "b", "0x500020"),
+    ("b", "c", "0x500030"), ("c", "d", "0x500040"),
+]:
+    depth_bindings.append({
+        "caller": caller, "callee": callee, "call_site": site, "argument_index": 0,
+        "callee_parameter": {"ordinal": 0, "name": "session"},
+        "caller_parameter_ordinals": [0], "origins": [depth_origin],
+        "nontrivial_origins": [depth_origin], "has_nontrivial_origin": True,
+    })
+depth_links = _bounded_parameter_links(http_rule, "root", ["root", "a", "b", "c", "d"], {
+    "interprocedural_parameter_bindings": depth_bindings,
+    "function_parameter_uses": [
+        {"function": "a", "parameter_ordinal": 0, "consumer_api": "InternetOpenA", "consumer_address": "0x500110"},
+        {"function": "c", "parameter_ordinal": 0, "consumer_api": "InternetConnectA", "consumer_address": "0x500130"},
+        {"function": "d", "parameter_ordinal": 0, "consumer_api": "HttpSendRequestA", "consumer_address": "0x500140"},
+    ],
+})
+assert depth_links and depth_links[0]["chain_depth"] == 3
+assert all(use["chain_depth"] <= 3 for use in depth_links[0]["linked_parameter_uses"])
+assert not any(use["consumer_api"] == "HttpSendRequestA" for use in depth_links[0]["linked_parameter_uses"]), \
+    "parameter consumers beyond the depth-3 bound must be excluded"
 assert linked_injection_finding["confidence"] < 100
 assert not any(
     origin.get("origin_kind") == "constant"
@@ -623,6 +789,25 @@ zero_result = enrich(regression_raw(zero_functions, instructions=zero_instructio
 assert not any(item["rule_id"] == "process_injection" for item in zero_result["findings"])
 assert zero_result["pcode_analysis"]["shared_value_evidence"] == []
 
+# Stack/frame pointers and anonymous input registers are execution context, not
+# semantic values, even when the exporter gives them stable SSA identities.
+stack_pointer_raw = regression_raw([
+    fn("main", "0x406780", ["CreateFileA", "GetFileTime", "SetFileTime"]),
+], instructions=direct_calls("main", 0x406790, ["CreateFileA", "GetFileTime", "SetFileTime"]))
+stack_pointer_origin = {
+    "id": "ast:main:99:register:32:8", "storage_id": "register:32:8",
+    "space": "register", "offset": "0x20", "size": 8, "kind": "register",
+    "is_register": True, "is_input": True, "identity_quality": "ssa_unique",
+    "ssa_unique_id": 99, "high_name": "UNNAMED", "register_name": "RSP",
+}
+stack_pointer_raw["functions"][0]["high_pcode"] = [
+    {"id": "sp:%d" % index, "address": instruction["address"], "mnemonic": "CALL", "output": None,
+     "inputs": [{"id": "target:%s" % instruction["resolved_api"]}, dict(stack_pointer_origin)]}
+    for index, instruction in enumerate(stack_pointer_raw["instructions"])
+]
+stack_pointer_result = enrich(stack_pointer_raw)
+assert stack_pointer_result["pcode_analysis"]["shared_value_evidence"] == []
+
 # A stable RAM address is valid global-data identity; a stack slot is valid
 # only when tied to one concrete definition site.
 global_raw = regression_raw([
@@ -643,6 +828,7 @@ global_raw["functions"][0]["high_pcode"] = [
 global_result = enrich(global_raw)
 global_shared = global_result["pcode_analysis"]["shared_value_evidence"]
 assert global_shared and global_shared[0]["origin"]["origin_kind"] == "global_data"
+assert global_shared[0]["eligible_for_value_link"] is True
 
 stack_raw = regression_raw([
     fn("main", "0x406900", ["CryptHashData", "WriteFile"]),
@@ -722,3 +908,78 @@ assert "adaptive_deep_function_limit" in exporter_source
 assert "coverage_of_all_functions_percent" in exporter_source
 assert "coverage_of_prioritized_candidates_percent" in exporter_source
 assert "skipped_priority_functions" in exporter_source
+
+# -- v12 channel-aware coverage and evidence contracts ----------------------
+assert out["finding_instances"] == out["findings"]
+assert out["behavior_rollups"] and out["behavior_rollups"][0]["anchor_finding_id"]
+assert out["channel_visibility"]["direct_api_calls"]["parse_integrity"] == "reliable"
+assert out["coverage_verdict"]["not_assessable_is_not_ground_truth"] is True
+assert all(item.get("group_evidence") for item in out["findings"])
+assert return_finding["evidence_scope"] == "hybrid_partial_parameter"
+assert {item["strongest_scope"] for item in return_finding["group_evidence"]} >= {"topology", "return_linked"}
+
+packed_raw = regression_raw([
+    fn("entry", "0x410000"), fn("stub_1", "0x410100"), fn("stub_2", "0x410200"),
+])
+packed_raw["sections"] = [
+    {"name": "NPX0", "raw_size": 0, "entropy": 0.0, "characteristic_flags": ["MEM_EXECUTE", "MEM_WRITE"]},
+    {"name": "UPX1", "raw_size": 4096, "entropy": 7.89, "characteristic_flags": ["MEM_EXECUTE", "MEM_READ"]},
+]
+packed_raw["imports"] = [{"name": "LoadLibraryA"}, {"name": "GetProcAddress"}, {"name": "VirtualAlloc"}]
+packed_result = enrich(packed_raw)
+assert packed_result["sample_class"]["packing"]["status"] == "likely_packed"
+assert packed_result["sample_class"]["packing"]["packer_hint"] == "upx_like"
+assert packed_result["coverage_verdict"]["overall"] == "low"
+assert packed_result["analyst_workflow"]["mode"] == "coverage_limited"
+assert any(item["id"] == "packed_code_visibility_low" for item in packed_result["analysis_limitations"])
+
+hidden_functions = [
+    fn("resolver_%d" % index, "0x42%04x" % index, ["LoadLibraryExW", "GetProcAddress"])
+    for index in range(4)
+]
+hidden_instructions = []
+for index, function in enumerate(hidden_functions):
+    hidden_instructions.append({
+        "address": "0x43%04x" % index, "function": function["name"], "mnemonic": "CALL",
+        "flow_type": "CALL", "resolved_api": "GetProcAddress", "resolved_target": "GetProcAddress",
+        "operands": "GetProcAddress", "raw_pcode": [],
+    })
+    hidden_instructions.append({
+        "address": "0x44%04x" % index, "function": function["name"], "mnemonic": "CALL",
+        "flow_type": "CALL", "operands": "qword ptr [0x500000]", "raw_pcode": [],
+    })
+hidden_raw = regression_raw(hidden_functions, instructions=hidden_instructions)
+hidden_raw["imports"] = [{"name": "LoadLibraryExW"}, {"name": "GetProcAddress"}]
+hidden_result = enrich(hidden_raw)
+assert hidden_result["sample_class"]["packing"]["status"] == "not_detected"
+assert hidden_result["sample_class"]["api_obfuscation"]["status"] == "likely"
+assert hidden_result["channel_visibility"]["direct_api_calls"]["parse_integrity"] == "reliable"
+assert hidden_result["channel_visibility"]["direct_api_calls"]["behavioral_coverage"] == "low"
+assert next(item for item in hidden_result["rule_assessability"] if item["rule_id"] == "process_injection")["status"] == "not_assessable"
+assert next(item for item in hidden_result["rule_assessability"] if item["rule_id"] == "dynamic_api_resolution")["status"] in {"partially_assessable", "assessable"}
+
+runtime_result = enrich(regression_raw([
+    fn("try_get_function", "0x450000", ["LoadLibraryExW", "GetProcAddress"]),
+    fn("capture_current_context", "0x450100", ["RtlCaptureContext", "RtlVirtualUnwind"]),
+]))
+assert all(item["code_class"] == "compiler_runtime" for item in runtime_result["functions"])
+assert all(item["code_classification"]["sources"] for item in runtime_result["functions"])
+assert all(item.get("finding_scope") == "runtime_context" for item in runtime_result["findings"])
+
+resolver_raw = regression_raw([
+    fn("resolve_one", "0x460000", ["LoadLibraryA", "GetProcAddress"]),
+], strings=[
+    {"address": "0x470000", "value": "kernel32.dll", "function": "resolve_one"},
+    {"address": "0x470020", "value": "VirtualAllocEx", "function": "resolve_one"},
+], instructions=direct_calls("resolve_one", 0x460010, ["LoadLibraryA", "GetProcAddress"]))
+resolver_raw["functions"][0]["high_pcode"] = [
+    {"id": "0x460010:0", "address": "0x460010", "mnemonic": "CALL", "output": {"id": "def:resolve_one:0x460010:0:register:0:8", "space": "register", "offset": "0x0", "size": 8, "identity_quality": "definition_site", "def_pcode_op": "0x460010:0"}, "inputs": [{"id": "target:LoadLibraryA"}, {"id": "const:0x470000:8", "space": "const", "offset": "0x470000", "size": 8}]},
+    {"id": "0x460020:0", "address": "0x460020", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:GetProcAddress"}, {"id": "def:resolve_one:0x460010:0:register:0:8", "space": "register", "offset": "0x0", "size": 8, "identity_quality": "definition_site", "def_pcode_op": "0x460010:0"}, {"id": "const:0x470020:8", "space": "const", "offset": "0x470020", "size": 8}]},
+]
+resolver_raw["functions"][0]["high_pcode_complete"] = True
+resolver_result = enrich(resolver_raw)
+resolution = next(item for item in resolver_result["dynamic_api_resolutions"] if item["procedure"] == "VirtualAllocEx")
+assert resolution["module"] == "kernel32.dll"
+assert resolution["behavior_evidence_eligible"] is False
+assert resolution["invocation_status"] == "not_traced"
+assert resolver_result["dynamic_api_invocations"] == []

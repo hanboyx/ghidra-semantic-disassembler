@@ -1,6 +1,6 @@
 {
   "schema_version": "fridascope.semantic_rule_fixtures.v1",
-  "rule_pack_version": "2026.08.12.1",
+  "rule_pack_version": "2026.08.12.5",
   "fixtures": [
     {"rule_id":"dynamic_api_resolution","apis":["LoadLibraryA","GetProcAddress"]},
     {"rule_id":"process_injection","apis":["OpenProcess","VirtualAllocEx","WriteProcessMemory","CreateRemoteThread"]},
@@ -26,6 +26,7 @@
     {"rule_id":"process_discovery","apis":["CreateToolhelp32Snapshot","Process32NextA"]},
     {"rule_id":"process_termination","apis":["CreateToolhelp32Snapshot","OpenProcess","TerminateProcess"]},
     {"rule_id":"analysis_tool_window_detection","apis":["FindWindowA"],"direct_call_count":3},
-    {"rule_id":"veh_exception_evasion","apis":["AddVectoredExceptionHandler"],"hints":["deliberate_exception"]}
+    {"rule_id":"veh_exception_evasion","apis":["AddVectoredExceptionHandler"],"hints":["deliberate_exception"]},
+    {"rule_id":"composite_evasion","contributor_rule_ids":["veh_exception_evasion","analysis_tool_window_detection","dynamic_api_resolution"]}
   ]
 }

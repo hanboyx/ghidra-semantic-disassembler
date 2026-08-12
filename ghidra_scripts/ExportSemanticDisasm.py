@@ -634,6 +634,25 @@ def export_varnode(v, use_site=None, input_index=None, function_scope=None):
             "is_input": bool(v.isInput()),
             "is_persistent": bool(v.isPersistent()),
         }
+        if bool(v.isRegister()):
+            register = None
+            try:
+                register = currentProgram.getLanguage().getRegister(a, int(v.getSize()))
+            except Exception:
+                pass
+            if register is None:
+                try:
+                    register = currentProgram.getRegister(a)
+                except Exception:
+                    pass
+            try:
+                if register is not None:
+                    out["register_name"] = safe(register.getName())
+                    out["is_stack_or_frame_pointer"] = str(out["register_name"]).lower() in (
+                        "sp", "esp", "rsp", "spl", "bp", "ebp", "rbp", "bpl"
+                    )
+            except Exception:
+                pass
         try:
             high = v.getHigh()
             if high is not None:

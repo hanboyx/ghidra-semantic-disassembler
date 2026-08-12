@@ -1,8 +1,10 @@
 {
-  "schema_version": "fridascope.semantic_benchmark_ground_truth.v1",
+  "schema_version": "fridascope.semantic_benchmark_ground_truth.v2",
+  "required_result_schema": "fridascope.semantic_disasm.v12",
   "notes": [
     "Behavior labels are analyst ground truth and are intentionally separate from rule IDs.",
-    "Re-run the samples with schema v10 and place the result files in the benchmark results directory.",
+    "Re-run the samples with semantic schema v12 and place the result files in the benchmark results directory.",
+    "Ground truth, expected assessability, and detection result are independent axes; the engine cannot exempt itself from ground truth.",
     "Clean MSVC cases must be produced from locally controlled benign binaries; malware or copyrighted binaries are not stored in this repository."
   ],
   "cases": [
@@ -34,22 +36,90 @@
       "thresholds": {"min_recall": 1.0, "min_precision": 0.8, "max_runtime_findings": 3, "max_duplicate_excess": 0}
     },
     {
+      "id": "malware-packed-brbbot-scope-control",
+      "result_file": "packed_brbbot.exe_fridascope_session.json",
+      "sha256": "f9227a44ea25",
+      "ground_truth": {
+        "network_http": "present", "registry_persistence": "present",
+        "resource_drop": "present", "crypto_config": "present", "process_execution": "present"
+      },
+      "expected_assessability": {
+        "network_http": "not_assessable", "registry_persistence": "not_assessable",
+        "resource_drop": "not_assessable", "crypto_config": "not_assessable",
+        "process_execution": "not_assessable"
+      },
+      "expected_scope": {
+        "packing_status": "likely_packed", "code_visibility_class": "low", "coverage_overall": "low"
+      },
+      "allowed_behaviors": ["dynamic_api_resolution", "unpacking"],
+      "max_findings_per_behavior": 2,
+      "thresholds": {
+        "min_recall": 0.0, "min_assessable_recall": 1.0, "min_precision": 1.0,
+        "max_runtime_findings": 2, "max_duplicate_excess": 0,
+        "max_false_assessable_misses": 0, "max_false_not_assessable": 0
+      }
+    },
+    {
+      "id": "malware-dynamic-process-injection",
+      "result_file": "processinjection.exe_fridascope_session.json",
+      "sha256": "1c79d02819ea",
+      "ground_truth": {"process_injection": "present", "dynamic_api_resolution": "present"},
+      "expected_assessability": {
+        "process_injection": "not_assessable", "dynamic_api_resolution": "partially_assessable"
+      },
+      "expected_scope": {"packing_status": "not_detected", "api_visibility_class": "low"},
+      "allowed_behaviors": ["process_discovery"],
+      "max_findings_per_behavior": 4,
+      "thresholds": {
+        "min_recall": 0.5, "min_assessable_recall": 1.0, "min_partial_recall": 1.0, "min_precision": 1.0,
+        "max_runtime_findings": 0, "max_duplicate_excess": 0,
+        "max_false_assessable_misses": 0, "max_false_not_assessable": 0
+      }
+    },
+    {
+      "id": "malware-great-rat",
+      "result_file": "great.exe_fridascope_session.json",
+      "sha256": "d4f9ed4b8931",
+      "ground_truth": {
+        "process_injection": "present", "network_http": "present", "process_discovery": "present",
+        "input_capture": "present", "screen_capture": "present", "file_discovery": "present"
+      },
+      "allowed_behaviors": ["dynamic_api_resolution", "executable_memory", "process_execution"],
+      "max_findings_per_behavior": 12,
+      "thresholds": {
+        "min_recall": 1.0, "min_assessable_recall": 1.0, "min_precision": 0.85,
+        "max_runtime_findings": 3, "max_duplicate_excess": 0
+      }
+    },
+    {
+      "id": "malware-getdown",
+      "result_file": "getdown.exe_fridascope_session.json",
+      "sha256": "cd78cf4af8e3",
+      "ground_truth": {"download_execute": "present", "process_execution": "present"},
+      "allowed_behaviors": ["anti_debug", "dynamic_api_resolution"],
+      "max_findings_per_behavior": 2,
+      "thresholds": {
+        "min_recall": 1.0, "min_assessable_recall": 1.0, "min_precision": 1.0,
+        "max_runtime_findings": 3, "max_duplicate_excess": 0
+      }
+    },
+    {
       "id": "clean-msvc-console",
       "result_file": "clean_msvc_console.json",
       "expected_behaviors": [], "allowed_behaviors": [], "max_findings_per_behavior": 1,
-      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_total_findings": 4, "max_duplicate_excess": 0}
     },
     {
       "id": "clean-msvc-messagebox",
       "result_file": "clean_msvc_messagebox.json",
       "expected_behaviors": [], "allowed_behaviors": [], "max_findings_per_behavior": 1,
-      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_total_findings": 4, "max_duplicate_excess": 0}
     },
     {
       "id": "clean-msvc-exception",
       "result_file": "clean_msvc_exception.json",
       "expected_behaviors": [], "allowed_behaviors": [], "max_findings_per_behavior": 1,
-      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_duplicate_excess": 0}
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 4, "max_total_findings": 4, "max_duplicate_excess": 0}
     }
   ]
 }

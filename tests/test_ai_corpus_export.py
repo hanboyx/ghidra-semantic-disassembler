@@ -33,16 +33,31 @@ analysis["pe_metadata"] = {
 analysis["resources"] = analysis["pe_metadata"]["resources"]
 analysis["tls_callbacks"] = analysis["pe_metadata"]["tls_callbacks"]
 analysis["overlay"] = analysis["pe_metadata"]["overlay"]
+analysis["observables"] = [
+    {"id": "observable:domain:1", "kind": "domain", "value": "evil.example", "role": "ioc"},
+    {"id": "observable:registry_path:2", "kind": "registry_path", "value": "HKCU\\Software\\Acme", "role": "artifact"},
+]
 
 # Deterministic archives are important for caching, review, and corpus versioning.
 compact_a = build_ai_corpus_zip(analysis, "compact")
 compact_b = build_ai_corpus_zip(analysis, "compact")
 assert compact_a == compact_b, "same analysis must produce byte-identical corpus ZIPs"
 
+ordering_a = copy.deepcopy(analysis)
+ordering_b = copy.deepcopy(analysis)
+ordering_a["imports"] = [{
+    "name": "GetProcAddress", "address": "0x500000",
+    "call_sites": [{"address": "0x401020", "function": "b"}, {"address": "0x401010", "function": "a"}],
+}]
+ordering_b["imports"] = copy.deepcopy(ordering_a["imports"])
+ordering_b["imports"][0]["call_sites"].reverse()
+assert build_ai_corpus_files(ordering_a, "compact")["imports.json"] == build_ai_corpus_files(ordering_b, "compact")["imports.json"], \
+    "unordered Ghidra call-site arrays must not change corpus hashes"
+
 with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     assert archive.namelist() == [
-        "AI-USAGE.md", "analysis-summary.md", "analyst-workflow.json", "assembly.jsonl",
-        "attack.json", "behavior-chains.json", "callgraph.json", "evidence-graph.json",
+        "AI-USAGE.md", "analysis-scope.json", "analysis-summary.md", "analyst-workflow.json", "assembly.jsonl",
+        "attack.json", "behavior-chains.json", "behavior-rollups.json", "callgraph.json", "dynamic-api.json", "evidence-graph.json",
         "executive-summary.json", "exports.json", "findings.json", "functions.jsonl",
         "imports.json", "iocs.json", "manifest.json", "observables.json", "overlay.json",
         "pe-metadata.json", "pipeline.json", "resources.json", "sections.json",
@@ -68,8 +83,12 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     evidence_export = json.loads(archive.read("evidence-graph.json"))
     assert "interprocedural_parameter_bindings" in evidence_export["pcode_analysis"]
     assert "internal_return_uses" in evidence_export["pcode_analysis"]
+    assert "function_parameter_uses" in evidence_export["pcode_analysis"]
     assert json.loads(archive.read("findings.json"))["records"] == analysis.get("findings", [])
+    ioc_export = json.loads(archive.read("iocs.json"))
+    assert ioc_export["count"] == 1 and ioc_export["records"][0]["role"] == "ioc"
     assert "rule_pack" in json.loads(archive.read("attack.json"))
+    assert json.loads(archive.read("dynamic-api.json"))["resolved_does_not_imply_invoked"] is True
     markdown = archive.read("analysis-summary.md").decode("utf-8")
     assert "## sub_401000" in markdown and "### Pseudocode" in markdown
     usage = archive.read("AI-USAGE.md").decode("utf-8")

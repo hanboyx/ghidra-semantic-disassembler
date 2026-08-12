@@ -157,19 +157,23 @@ olmadan da CLI, API ve yerleşik UI tam olarak kullanılabilir.
 
 ## Behavior benchmark
 
-`backend.benchmark` evaluates schema-v10 result documents against analyst
+`backend.benchmark` evaluates schema-v12 result documents against analyst
 behavior labels kept in `benchmarks/ground_truth.json`. Rule IDs are projected
 to behavior labels separately, so splitting or renaming a rule does not rewrite
 ground truth. The report enforces behavior precision/recall, runtime-noise and
 duplicate ceilings, call-site-only breakpoint evidence, and the ban on trivial
-constant/register shared origins.
+constant/register shared origins. Fully and partially assessable behavior use
+separate recall thresholds; partial recall is opt-in with `min_partial_recall`.
+The suite rejects results whose schema differs from `required_result_schema`,
+so stale analyses cannot accidentally close a benchmark run.
 
 ```powershell
 python -m backend.benchmark --ground-truth benchmarks/ground_truth.json --results-dir path/to/results
 ```
 
 The repository stores hashes and expectations, not malware binaries. The three
-clean MSVC result slots must be populated from locally controlled benign builds.
+clean MSVC controls have source, build recipe, dedicated ground truth, and a
+hash-producing runner under `benchmarks/clean_msvc/`.
 
 
 ## v0.4 - API-aware Analyst Guidance

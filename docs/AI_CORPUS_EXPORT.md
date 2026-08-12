@@ -4,7 +4,7 @@ The AI corpus exporter packages an enriched static-analysis result for use with
 model-assisted analysis and retrieval pipelines. It does not call, upload to,
 or depend on an AI service.
 
-**Corpus schema:** `ghidra.semantic_ai_corpus.v2`
+**Corpus schema:** `ghidra.semantic_ai_corpus.v4`
 
 ## Export modes
 
@@ -18,8 +18,9 @@ or depend on an AI service.
 Dynamic traces and memory dumps are not included in either mode.
 
 Both modes preserve compact `internal_calls`,
-`interprocedural_parameter_bindings`, and `internal_return_uses` when the
-static-pcode-v3 pipeline recovered them. These are bounded static bindings, not
+`interprocedural_parameter_bindings`, `function_parameter_uses`, and
+`internal_return_uses` when the
+static-pcode-v4 pipeline recovered them. These are bounded static bindings, not
 dynamic observations or whole-program symbolic execution.
 
 ## Archive layout
@@ -40,6 +41,10 @@ sample-semantic-ai-compact.zip
 |-- xrefs.jsonl
 |-- callgraph.json
 |-- evidence-graph.json
+|-- analysis-scope.json
+|-- dynamic-api.json
+|-- findings.json
+|-- behavior-rollups.json
 |-- analysis-summary.md
 `-- AI-USAGE.md
 ```
@@ -69,6 +74,17 @@ would be lost in a pseudocode-only export.
 `manifest.json` records the source schema, selected scope, file hashes, and
 quality measurements such as decompile, available P-code, truncation, and explained
 call-transition coverage.
+
+`analysis-scope.json` preserves channel visibility, limitations, observed rule
+assessability, and the coverage verdict. `dynamic-api.json` separates resolver
+telemetry from proven indirect invocation; resolved names are not behavior
+evidence by themselves. `findings.json` contains site-level instances and
+`behavior-rollups.json` contains resource/topology-bounded analyst rollups.
+
+`observables.json` contains all extracted static observables. `iocs.json` is a
+table containing only observables whose `role` is `ioc`; artifacts such as user
+agents, registry paths, file paths, and candidate encoded blobs remain solely
+in `observables.json`.
 
 ## UI
 

@@ -14,7 +14,10 @@ Consumes raw Ghidra export and produces analyst-facing output:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
+import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -25,6 +28,7 @@ from api_knowledge_base import (
     parameter_tracking_for_api, return_tracking_for_api, expected_iocs_for_api,
     dump_targets_for_api, behavior_hints_for_api,
 )
+from analysis_scope import assess_rules, build_scope_assessment
 from pipeline import SEMANTIC_SCHEMA_VERSION, analyze_pcode, run_static_pipeline
 from rule_loader import load_default_rule_pack
 
@@ -85,9 +89,14 @@ SYSTEM_LIBRARY_NAMES = {
 RUNTIME_NAME_PATTERNS = re.compile(
     r"(?i)^(?:__security_|__scrt|__crt|__cxx|_+call_report|_+raise_|_+report_gs|"
     r"_?invoke_watson|_?getptd|_?localeupdate|_?doserrno|_?fileno|_?unlock_fhandle|"
+    r"_+write_nolock|write_(?:double|text)_.*_nolock|expand_argument_wildcards|"
     r"_seh_(?:prolog|epilog)|_initterm|_crt|_guard_|_except_handler|_seh_|"
-    r"__gshandler|__chkstk|memcpy|memset|memmove|strcpy|strlen|strcmp|operator new|operator delete)"
+    r"__gshandler|__chkstk|__acrt|__vcrt|__dcrt|memcpy|memset|memmove|strcpy|strlen|strcmp|operator new|operator delete)"
 )
+RUNTIME_EXACT_NAMES = {
+    "try_get_function", "capture_current_context", "capture_previous_context",
+    "invoke_watson", "getptd", "localeupdate", "doserrno", "fileno", "unlock_fhandle",
+}
 TYPE_FIELD_LABEL_RE = re.compile(
     r"^(?:IMAGE_[A-Z0-9_]+|PEB|TEB|DOS_HEADER|NT_HEADERS)(?:_[0-9a-fA-F]+)?(?:_[A-Za-z][A-Za-z0-9_]*)?$",
     re.I,
@@ -106,7 +115,11 @@ def classify_code_object(obj: Dict[str, Any]) -> str:
         return "system_api"
     if is_thunk or section_class == "import" or section in {".idata", "idata"}:
         return "import_thunk"
-    if RUNTIME_NAME_PATTERNS.search(name) or bool(obj.get("is_library")) or bool((obj.get("runtime_classification") or {}).get("is_runtime_support")):
+    if (
+        RUNTIME_NAME_PATTERNS.search(name) or lname in RUNTIME_EXACT_NAMES
+        or bool(obj.get("is_library"))
+        or bool((obj.get("runtime_classification") or {}).get("is_runtime_support"))
+    ):
         return "compiler_runtime"
     if any(lib in lname for lib in SYSTEM_LIBRARY_NAMES):
         return "system_api"
@@ -115,6 +128,39 @@ def classify_code_object(obj: Dict[str, Any]) -> str:
     if section_class == "code" or section in {".text", "text", "code"}:
         return "user_code"
     return "unknown"
+
+
+def code_classification_evidence(obj: Dict[str, Any], code_class: str) -> Dict[str, Any]:
+    """Explain code classification without treating any one classifier as truth."""
+    name = str(obj.get("name") or obj.get("function") or "")
+    lname = name.lower()
+    sources = []
+    runtime = obj.get("runtime_classification") or {}
+    if obj.get("is_library"):
+        sources.append("ghidra_library_function")
+    sources.extend(str(item) for item in runtime.get("reasons") or [])
+    if RUNTIME_NAME_PATTERNS.search(name) or lname in RUNTIME_EXACT_NAMES:
+        sources.append("runtime_name_pattern")
+    if obj.get("is_thunk"):
+        sources.append("ghidra_thunk")
+    if str(obj.get("section_class") or "").lower() == "import":
+        sources.append("import_section")
+    sources = sorted(set(sources))
+    if code_class == "compiler_runtime":
+        confidence = 98 if "ghidra_library_function" in sources and len(sources) > 1 else 92 if sources else 70
+    elif code_class in {"import_thunk", "system_api"}:
+        confidence = 95
+    elif code_class == "user_code":
+        confidence = 80
+    else:
+        confidence = 45
+    return {
+        "class": code_class,
+        "confidence": confidence,
+        "sources": sources or ["section_and_symbol_context"],
+        "classifier": "multi_signal_runtime_classifier_v1",
+        "fid_available": bool(obj.get("is_library") or "fid_match" in sources),
+    }
 
 def classify_instruction_code(ins: Dict[str, Any], fn_map: Dict[str, Dict[str, Any]]) -> str:
     fname = ins.get("function")
@@ -137,6 +183,7 @@ def enrich_code_classes(raw: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
     for fn in raw.get("functions", []):
         item = dict(fn)
         item["code_class"] = classify_code_object(item)
+        item["code_classification"] = code_classification_evidence(item, item["code_class"])
         item["is_user_code"] = item["code_class"] == "user_code"
         if item.get("name"):
             fn_map[item["name"]] = item
@@ -336,6 +383,14 @@ GUIDANCE = {
         "behavior_hints": ["exception_evasion", "anti_debug"], "dump": ["handler pointer", "exception record", "context record"],
         "expect_iocs": ["exception code", "resume address"],
         "next": ["Break on AddVectoredExceptionHandler.", "Break on the real deliberate-exception instruction.", "Trace handler return disposition."],
+    },
+    "composite_evasion": {
+        "look_at": "The common function and branches that combine the independent evasion signals.",
+        "why": "Multiple independent anti-analysis mechanisms in one user-code function are materially stronger than any individual API-presence signal.",
+        "behavior_hints": ["defense_evasion", "environment_evasion", "anti_debug"],
+        "dump": ["window names", "exception context", "resolved API names"],
+        "expect_iocs": ["analysis-tool names", "exception code", "late-resolved APIs"],
+        "next": ["Break at each contributing call site.", "Record which checks gate execution.", "Validate that the common function is reachable."],
     },
 }
 
@@ -757,6 +812,8 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
         if fname == "external":
             continue
         for rule in RULES:
+            if rule.get("kind") == "composite":
+                continue
             runtime_context = c.get("function", {}).get("code_class") == "compiler_runtime"
             if runtime_context and rule.get("id") != "dynamic_api_resolution":
                 continue
@@ -801,6 +858,8 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
                 "related_evidence": evidence_model.get("related_evidence"),
                 "confidence_reason": evidence_model.get("confidence_reason"),
                 "confidence_model": confidence_model,
+                "evidence_scope": "intraprocedural_direct" if evidence_model.get("direct_evidence", {}).get("api_calls") else "intraprocedural_summary",
+                "parameter_evidence": [], "return_evidence": [], "contributes_to": [],
                 "attack": rule.get("attack") or {"techniques": []},
                 "finding_scope": finding_scope,
                 "exclude_from_rollups": exclude_from_rollups,
@@ -813,6 +872,7 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
                 "behavior": "Unresolved Import/Thunk Dispatch Candidate", "function": fname, "function_entry": c["function"].get("entry"),
                 "evidence": evidence, "evidence_calls": [], "addresses": addresses,
                 "summary": "Many call targets remain unresolved; inspect this function after improving IAT/type recovery or in Ghidra UI.",
+                "evidence_scope": "structural_summary", "parameter_evidence": [], "return_evidence": [], "contributes_to": [],
                 "analyst_guidance": {
                     "look_at_function": fname, "look_at_address": c["function"].get("entry"),
                     "why_important": "The function may dispatch through unresolved IAT/thunk targets; behavior may be hidden from semantic rules.",
@@ -832,6 +892,170 @@ def build_findings(raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]]) -> List[
 INTERPROCEDURAL_RULE_IDS = {"http_c2", "socket_network", "process_injection", "process_hollowing", "download_execute"}
 
 
+def _rule_group_indexes(rule: Dict[str, Any], api: Any) -> Set[int]:
+    return {
+        index for index, group in enumerate(rule.get("groups") or [])
+        if str(api or "") in set(group)
+    }
+
+
+def _bounded_parameter_links(
+    rule: Dict[str, Any], root: str, neighborhood: List[str], pcode_analysis: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Find root-attributed values that reach rule APIs through parameters.
+
+    A caller binding is not enough by itself.  The target parameter must be
+    observed as an argument of a matching API, either in that callee or after a
+    bounded chain of parameter-to-parameter bindings.
+    """
+    neighborhood_set = set(neighborhood)
+    max_chain_depth = max(1, min(3, int(rule.get("max_parameter_chain_depth") or 3)))
+    bindings = [
+        row for row in pcode_analysis.get("interprocedural_parameter_bindings", []) or []
+        if row.get("caller") in neighborhood_set and row.get("callee") in neighborhood_set
+        and row.get("has_nontrivial_origin")
+    ]
+    uses_by_parameter: Dict[Tuple[str, int], List[Dict[str, Any]]] = defaultdict(list)
+    for use in pcode_analysis.get("function_parameter_uses", []) or []:
+        if use.get("function") not in neighborhood_set or not _rule_group_indexes(rule, use.get("consumer_api")):
+            continue
+        try:
+            key = (str(use.get("function")), int(use.get("parameter_ordinal")))
+        except (TypeError, ValueError):
+            continue
+        uses_by_parameter[key].append(use)
+
+    edges: Dict[Tuple[str, int], List[Tuple[Tuple[str, int], Dict[str, Any]]]] = defaultdict(list)
+    for binding in bindings:
+        parameter = binding.get("callee_parameter") or {}
+        try:
+            target = (str(binding.get("callee")), int(parameter.get("ordinal", binding.get("argument_index"))))
+        except (TypeError, ValueError):
+            continue
+        for ordinal in binding.get("caller_parameter_ordinals") or []:
+            try:
+                source = (str(binding.get("caller")), int(ordinal))
+            except (TypeError, ValueError):
+                continue
+            edges[source].append((target, binding))
+
+    source_flows: Dict[str, Dict[str, Any]] = {}
+    for binding in bindings:
+        if binding.get("caller") != root:
+            continue
+        parameter = binding.get("callee_parameter") or {}
+        try:
+            target = (str(binding.get("callee")), int(parameter.get("ordinal", binding.get("argument_index"))))
+        except (TypeError, ValueError):
+            continue
+        for origin in binding.get("nontrivial_origins") or []:
+            origin_id = str(origin.get("id") or "")
+            if not origin_id:
+                continue
+            flow = source_flows.setdefault(origin_id, {
+                "origin": origin, "seeds": {}, "root_bindings": [], "producer_uses": [],
+            })
+            flow["seeds"][target] = min(1, flow["seeds"].get(target, 1))
+            flow["root_bindings"].append(binding)
+            for ordinal in binding.get("caller_parameter_ordinals") or []:
+                caller_parameter = (root, int(ordinal))
+                flow["seeds"][caller_parameter] = 0
+            producer_api = origin.get("producer_api")
+            if producer_api and _rule_group_indexes(rule, producer_api):
+                flow["producer_uses"].append({
+                    "function": root, "consumer_api": producer_api,
+                    "consumer_address": origin.get("producer_address"),
+                    "argument_index": None, "evidence_strength": "direct_api_return_origin",
+                    "chain_depth": 0,
+                })
+
+    linked: List[Dict[str, Any]] = []
+    seen_rows = set()
+    for origin_id, flow in source_flows.items():
+        queue = sorted(flow["seeds"].items(), key=lambda item: item[1])
+        visited_depth: Dict[Tuple[str, int], int] = {}
+        traversed: List[Tuple[Dict[str, Any], int]] = []
+        linked_uses = list(flow["producer_uses"])
+        while queue and len(visited_depth) < 64:
+            parameter, depth = queue.pop(0)
+            if depth > max_chain_depth or visited_depth.get(parameter, max_chain_depth + 1) <= depth:
+                continue
+            visited_depth[parameter] = depth
+            linked_uses.extend({**use, "chain_depth": depth} for use in uses_by_parameter.get(parameter, []))
+            if depth >= max_chain_depth:
+                continue
+            for target, binding in edges.get(parameter, []):
+                next_depth = depth + 1
+                traversed.append((binding, next_depth))
+                if visited_depth.get(target, max_chain_depth + 1) > next_depth:
+                    queue.append((target, next_depth))
+        group_indexes = sorted({
+            index for use in linked_uses
+            for index in _rule_group_indexes(rule, use.get("consumer_api"))
+        })
+        distinct_calls = {
+            (use.get("consumer_api"), use.get("consumer_address")) for use in linked_uses
+            if use.get("consumer_api")
+        }
+        if len(group_indexes) < 2 or len(distinct_calls) < 2:
+            continue
+        chain_depth = max((int(use.get("chain_depth") or 0) for use in linked_uses), default=0)
+        downstream = [
+            {**row, "chain_depth": depth} for row, depth in traversed if row.get("caller") != root
+        ]
+        for binding in flow["root_bindings"]:
+            key = (
+                binding.get("caller"), binding.get("callee"), binding.get("call_site"),
+                binding.get("argument_index"), origin_id,
+            )
+            if key in seen_rows:
+                continue
+            seen_rows.add(key)
+            item = dict(binding)
+            item.update({
+                "linked_origin_id": origin_id,
+                "linked_rule_group_indexes": group_indexes,
+                "linked_parameter_uses": linked_uses[:24],
+                "downstream_bindings": downstream[:24],
+                "chain_depth": chain_depth,
+                "max_chain_depth": max_chain_depth,
+                "evidence_strength": "bounded_parameter_to_api_use",
+            })
+            linked.append(item)
+    return linked[:24]
+
+
+def _bounded_return_links(
+    rule: Dict[str, Any], root: str, neighborhood: List[str], ctx: Dict[str, Dict[str, Any]],
+    pcode_analysis: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    neighborhood_set = set(neighborhood)
+    output = []
+    for row in pcode_analysis.get("internal_return_uses", []) or []:
+        producer = row.get("producer_function")
+        consumer = row.get("consumer_function")
+        if producer not in neighborhood_set or consumer not in neighborhood_set:
+            continue
+        if producer != root and consumer != root:
+            continue
+        producer_apis = sorted(
+            api for api in (ctx.get(producer, {}).get("apis") or set())
+            if _rule_group_indexes(rule, api)
+        )
+        consumer_api = row.get("consumer_api")
+        group_indexes = set(_rule_group_indexes(rule, consumer_api))
+        for api in producer_apis:
+            group_indexes.update(_rule_group_indexes(rule, api))
+        if len(group_indexes) < 2:
+            continue
+        item = dict(row)
+        item["producer_apis"] = producer_apis
+        item["linked_rule_group_indexes"] = sorted(group_indexes)
+        item["chain_depth"] = 1
+        output.append(item)
+    return output[:24]
+
+
 def build_interprocedural_findings(
     raw: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], existing: List[Dict[str, Any]],
     pcode_analysis: Optional[Dict[str, Any]] = None,
@@ -846,7 +1070,6 @@ def build_interprocedural_findings(
     """
     _, callees = build_call_graph(raw)
     all_parameter_bindings = (pcode_analysis or {}).get("interprocedural_parameter_bindings") or []
-    all_return_uses = (pcode_analysis or {}).get("internal_return_uses") or []
     existing_ids = {item.get("id") for item in existing}
     output: List[Dict[str, Any]] = []
     for root, root_ctx in ctx.items():
@@ -893,34 +1116,18 @@ def build_interprocedural_findings(
                 matched_groups.append(chosen)
                 rows.extend(api_sources[chosen][:4])
             source_functions = sorted({row.get("function") for row in rows if row.get("function")})
-            parameter_evidence = [
+            parameter_context = [
                 binding for binding in all_parameter_bindings
                 if binding.get("caller") in neighborhood and binding.get("callee") in neighborhood
                 and (binding.get("caller") in source_functions or binding.get("callee") in source_functions)
                 and binding.get("has_nontrivial_origin")
             ][:24]
-            bindings_by_origin: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
-            for binding in parameter_evidence:
-                for origin in binding.get("nontrivial_origins", []) or []:
-                    if origin.get("id"):
-                        bindings_by_origin[(str(binding.get("caller")), str(origin.get("id")))].append(binding)
-            linked_parameter_evidence = []
-            for bindings in bindings_by_origin.values():
-                if len({item.get("callee") for item in bindings}) >= 2:
-                    linked_parameter_evidence.extend(bindings)
-            # A finding may only claim parameter evidence emitted at its own
-            # root call sites.  Ancestors still retain topology context, but do
-            # not inherit a descendant's value evidence as if it were theirs.
-            linked_parameter_evidence = [
-                binding for binding in linked_parameter_evidence
-                if binding.get("caller") == root
-            ][:24]
-            return_evidence = [
-                row for row in all_return_uses
-                if row.get("producer_function") in neighborhood and row.get("consumer_function") in neighborhood
-                and (row.get("producer_function") == root or row.get("consumer_function") == root)
-                and row.get("consumer_api") in matched_groups
-            ][:24]
+            linked_parameter_evidence = _bounded_parameter_links(
+                rule, root, neighborhood, pcode_analysis or {},
+            )
+            return_evidence = _bounded_return_links(
+                rule, root, neighborhood, ctx, pcode_analysis or {},
+            )
             finding_id = "%s:interprocedural:%s" % (rule["id"], root)
             if (
                 not matched or len(source_functions) < 2 or finding_id in existing_ids
@@ -932,9 +1139,20 @@ def build_interprocedural_findings(
             addresses = sorted({row.get("address") for row in direct_rows}, key=hex_int)
             guidance = build_analyst_guidance(rule["id"], root, root_ctx.get("function", {}).get("entry"), matched_groups, addresses)
             has_parameter_link = bool(linked_parameter_evidence or return_evidence)
-            confidence = max(40, int(rule["confidence"]) - (6 if has_parameter_link else 20))
+            parameter_chain_depth = max(
+                [int(row.get("chain_depth") or 0) for row in linked_parameter_evidence]
+                + [int(row.get("chain_depth") or 0) for row in return_evidence]
+                + [0]
+            )
+            chain_depth_penalty = max(0, parameter_chain_depth - 1) * 2
+            confidence = max(
+                40,
+                int(rule["confidence"]) - (6 + chain_depth_penalty if has_parameter_link else 20),
+            )
             guidance["confidence_note"] = (
-                "The API stages are connected by bounded High P-code caller/parameter or return-use evidence. This is static value-flow evidence, not proof of runtime reachability or mutation."
+                "The API stages are connected by bounded High P-code caller/parameter or return-use evidence "
+                "at chain depth %d. This is static value-flow evidence, not proof of runtime reachability or mutation."
+                % parameter_chain_depth
                 if has_parameter_link else
                 "The API stages are composed only from a bounded caller/callee topology. No parameter link was recovered; confirm shared data and runtime reachability before treating the chain as executed."
             )
@@ -945,11 +1163,14 @@ def build_interprocedural_findings(
                 "evidence": matched_groups, "evidence_calls": direct_rows, "evidence_mentions": mention_rows, "addresses": addresses,
                 "summary": rule["summary"], "analyst_guidance": guidance,
                 "evidence_scope": "bounded_interprocedural_parameter" if has_parameter_link else "bounded_interprocedural_topology",
-                "parameter_evidence": linked_parameter_evidence, "parameter_context": parameter_evidence, "return_evidence": return_evidence,
+                "parameter_evidence": linked_parameter_evidence, "parameter_context": parameter_context, "return_evidence": return_evidence,
                 "confidence_model": {
                     "base_rule_confidence": int(rule["confidence"]),
                     "final_confidence": confidence,
                     "parameter_or_return_link": has_parameter_link,
+                    "parameter_chain_depth": parameter_chain_depth,
+                    "chain_depth_penalty": chain_depth_penalty,
+                    "max_parameter_chain_depth": 3,
                     "topology_only_penalty": 0 if has_parameter_link else 20,
                     "static_only_cap": 95,
                     "attack_mapping_present": bool((rule.get("attack") or {}).get("techniques")),
@@ -965,9 +1186,177 @@ def build_interprocedural_findings(
                 "inferred_evidence": {"functions": source_functions, "max_depth": max_depth, "parameter_bindings": linked_parameter_evidence, "return_uses": return_evidence},
                 "related_evidence": {"callees": source_functions[1:], "callers": []},
                 "confidence_reason": guidance["confidence_note"],
+                "contributes_to": [],
                 "attack": rule.get("attack") or {"techniques": []},
             })
     output.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry"))))
+    return output
+
+
+def attach_intraprocedural_value_evidence(
+    findings: List[Dict[str, Any]], pcode_analysis: Optional[Dict[str, Any]],
+) -> None:
+    """Attach same-function argument/return links without changing rule truth."""
+    rule_map = {str(rule.get("id")): rule for rule in RULES}
+    shared_by_function: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for row in (pcode_analysis or {}).get("shared_value_evidence", []) or []:
+        if row.get("function"):
+            shared_by_function[str(row["function"])].append(row)
+    for finding in findings:
+        confidence_model = finding.setdefault("confidence_model", {})
+        confidence_model.setdefault("parameter_or_return_link", False)
+        finding.setdefault("parameter_evidence", [])
+        finding.setdefault("return_evidence", [])
+        finding.setdefault("contributes_to", [])
+        if str(finding.get("evidence_scope") or "").startswith("bounded_interprocedural"):
+            continue
+        rule = rule_map.get(str(finding.get("rule_id") or ""))
+        if not rule or rule.get("kind") == "composite":
+            continue
+        direct_calls = finding.get("evidence_calls") or []
+        direct_sites = {
+            (str(row.get("api") or ""), str(row.get("address") or "")) for row in direct_calls
+        }
+        linked_rows = []
+        for row in shared_by_function.get(str(finding.get("function") or ""), []):
+            if row.get("eligible_for_value_link") is not True:
+                continue
+            linked_uses = [
+                use for use in row.get("uses", []) or []
+                if (str(use.get("api") or ""), str(use.get("address") or "")) in direct_sites
+            ]
+            group_indexes = sorted({
+                index for use in linked_uses
+                for index in _rule_group_indexes(rule, use.get("api"))
+            })
+            distinct_calls = {(use.get("api"), use.get("address")) for use in linked_uses}
+            if len(group_indexes) < 2 or len(distinct_calls) < 2:
+                continue
+            linked_rows.append({
+                "caller": finding.get("function"), "callee": None,
+                "call_site": linked_uses[0].get("address") if linked_uses else None,
+                "linked_origin_id": row.get("origin_varnode"),
+                "origin": row.get("origin") or {},
+                "linked_rule_group_indexes": group_indexes,
+                "linked_parameter_uses": linked_uses,
+                "evidence_strength": "intraprocedural_shared_argument_origin",
+                "evidence_status": row.get("evidence_status"),
+            })
+        if not linked_rows:
+            continue
+        finding["parameter_evidence"] = linked_rows[:24]
+        finding["evidence_scope"] = "intraprocedural_direct_parameter"
+        confidence_model["parameter_or_return_link"] = True
+        confidence_model.setdefault("factors", []).append({
+            "factor": "bounded_intraprocedural_argument_link", "effect": 0,
+            "count": len(linked_rows),
+        })
+
+
+def build_composite_findings(
+    findings: List[Dict[str, Any]], ctx: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Promote multiple independent same-function evasion signals."""
+    output = []
+    for rule in (item for item in RULES if item.get("kind") == "composite"):
+        allowed = set(rule.get("contributor_rule_ids") or [])
+        minimum = int(rule.get("min_contributors") or 3)
+        family_map = rule.get("contributor_families") or {}
+        minimum_families = int(rule.get("min_contributor_families") or minimum)
+        strong_threshold = int(rule.get("strong_confidence_threshold") or 80)
+        minimum_strong = int(rule.get("min_strong_contributors") or 1)
+        by_function: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for finding in findings:
+            if finding.get("rule_id") in allowed and not finding.get("exclude_from_rollups") and finding.get("function"):
+                by_function[str(finding["function"])].append(finding)
+        for function, contributors in by_function.items():
+            unique = {}
+            for finding in contributors:
+                unique.setdefault(str(finding.get("rule_id")), finding)
+            by_family: Dict[str, Dict[str, Any]] = {}
+            for rule_id, finding in unique.items():
+                family = str(family_map.get(rule_id) or rule_id)
+                current = by_family.get(family)
+                if current is None or (
+                    SEVERITY_ORDER.get(str(finding.get("severity")), 0), int(finding.get("confidence") or 0)
+                ) > (
+                    SEVERITY_ORDER.get(str(current.get("severity")), 0), int(current.get("confidence") or 0)
+                ):
+                    by_family[family] = finding
+            selected = list(by_family.values())
+            strong = [item for item in selected if int(item.get("confidence") or 0) >= strong_threshold]
+            if len(selected) < minimum or len(by_family) < minimum_families or len(strong) < minimum_strong:
+                continue
+            composite_id = "%s:%s" % (rule["id"], function)
+            calls = []
+            mentions = []
+            for contributor in selected:
+                contributor.setdefault("contributes_to", []).append(composite_id)
+                calls.extend(contributor.get("evidence_calls") or [])
+                mentions.extend(contributor.get("evidence_mentions") or [])
+            call_keys = set()
+            direct_calls = []
+            for call in calls:
+                key = (call.get("function"), call.get("address"), call.get("api"))
+                if key not in call_keys:
+                    call_keys.add(key); direct_calls.append(call)
+            addresses = sorted({call.get("address") for call in direct_calls if call.get("address")}, key=hex_int)
+            contributor_ids = sorted(item.get("id") for item in selected if item.get("id"))
+            contributor_rules = sorted(str(item.get("rule_id")) for item in selected)
+            has_parameter_link = any(
+                bool((item.get("confidence_model") or {}).get("parameter_or_return_link"))
+                for item in selected
+            )
+            confidence_cap = int(
+                rule.get("linked_confidence_cap") if has_parameter_link
+                else rule.get("unlinked_confidence_cap")
+                or (93 if has_parameter_link else 88)
+            )
+            confidence = min(
+                confidence_cap,
+                int(rule.get("confidence") or 88)
+                + min(2, len(selected) - minimum)
+                + (3 if has_parameter_link else 0),
+            )
+            entry = (ctx.get(function, {}).get("function") or {}).get("entry")
+            guidance = build_analyst_guidance(rule["id"], function, entry, contributor_rules, addresses)
+            guidance["confidence_note"] = (
+                "High severity is based on %d independent same-function evasion families "
+                "(%d at confidence >= %d); the composite does not imply runtime reachability."
+                % (len(by_family), len(strong), strong_threshold)
+            )
+            output.append({
+                "id": composite_id, "rule_id": rule["id"], "severity": rule["severity"],
+                "confidence": confidence, "behavior": rule["behavior"], "function": function,
+                "function_entry": entry, "evidence": contributor_rules,
+                "evidence_calls": direct_calls, "evidence_mentions": mentions[:24],
+                "addresses": addresses, "navigation_addresses": [entry] if entry else [],
+                "summary": rule["summary"], "analyst_guidance": guidance,
+                "evidence_scope": "composite_same_function", "parameter_evidence": [],
+                "return_evidence": [], "contributing_findings": contributor_ids,
+                "contributor_families": {
+                    family: finding.get("id") for family, finding in sorted(by_family.items())
+                },
+                "contributes_to": [], "finding_scope": "behavior_composite",
+                "exclude_from_rollups": False,
+                "confidence_model": {
+                    "base_rule_confidence": int(rule.get("confidence") or 90),
+                    "final_confidence": confidence,
+                    "independent_contributor_count": len(selected),
+                    "independent_family_count": len(by_family),
+                    "strong_contributor_count": len(strong),
+                    "strong_confidence_threshold": strong_threshold,
+                    "parameter_or_return_link": has_parameter_link,
+                    "composite_confidence_cap": confidence_cap,
+                    "attack_mapping_present": bool((rule.get("attack") or {}).get("techniques")),
+                    "attack_mapping_used_for_confidence": False, "static_only_cap": 95,
+                },
+                "direct_evidence": {"api_calls": direct_calls, "api_mentions": mentions[:24], "strings": [], "instruction_hints": []},
+                "inferred_evidence": {"contributing_findings": contributor_ids},
+                "related_evidence": {"contributing_findings": contributor_ids},
+                "confidence_reason": guidance["confidence_note"],
+                "attack": rule.get("attack") or {"techniques": []},
+            })
     return output
 
 def function_score(severity: str, confidence: int, import_count: int, string_count: int, chain_count: int = 0) -> int:
@@ -2160,6 +2549,44 @@ def _public_suffixes() -> Set[str]:
     }
 
 
+def _shannon_entropy(data: Any) -> float:
+    values = list(data.encode("ascii", errors="ignore") if isinstance(data, str) else bytes(data or b""))
+    if not values:
+        return 0.0
+    counts = Counter(values)
+    total = float(len(values))
+    return -sum((count / total) * math.log(count / total, 2) for count in counts.values())
+
+
+def _is_likely_base64_blob(candidate: str) -> bool:
+    """Validate Base64 content instead of accepting long API identifiers."""
+    if len(candidate) < 20 or len(candidate) % 4:
+        return False
+    # Plain symbol/API names are the dominant false-positive class.  Requiring
+    # non-alpha content still permits padded and ordinary alphanumeric Base64.
+    windows_api_identifier = re.match(
+        r"^(?:Add|Adjust|Check|Close|Create|Crypt|Delete|Enter|Exit|Find|Free|Get|Http|"
+        r"Internet|Is|Leave|Load|Lookup|Nt|Open|Process|Read|Reg|Resume|Rtl|Set|Sizeof|"
+        r"Terminate|Unhandled|Virtual|WinHttp|Write|Zw)[A-Z0-9]",
+        candidate,
+    )
+    if (
+        candidate.isalpha()
+        or get_api_knowledge(candidate) is not None
+        or windows_api_identifier
+        or _shannon_entropy(candidate) < 3.5
+    ):
+        return False
+    try:
+        decoded = base64.b64decode(candidate, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    if len(decoded) < 12:
+        return False
+    printable_ratio = sum(byte in {9, 10, 13} or 32 <= byte <= 126 for byte in decoded) / float(len(decoded))
+    return printable_ratio >= 0.70 or _shannon_entropy(decoded) >= 3.0
+
+
 def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     domain_re = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
     ip_re = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
@@ -2249,7 +2676,7 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             add("wallet", match.group(0), s, 90, "ioc")
         for match in base64_re.finditer(val):
             candidate = match.group(0)
-            if len(candidate) % 4 == 0:
+            if _is_likely_base64_blob(candidate):
                 add("base64_blob", candidate, s, 60, "artifact")
     output.sort(key=lambda row: (-int(row.get("confidence") or 0), row.get("kind") or "", row.get("normalized_value") or ""))
     return output
@@ -2613,6 +3040,291 @@ def rollup_top_behaviors(findings: List[Dict[str, Any]], limit: int = 8) -> List
     return output[:limit]
 
 
+def build_dynamic_api_resolutions(pcode_analysis: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Recover plaintext GetProcAddress telemetry without claiming invocation.
+
+    A resolved name is capability evidence only.  It is intentionally marked
+    ineligible for behavioral rules until a later stage proves that the
+    returned pointer reaches an indirect CALL.
+    """
+    calls = list((pcode_analysis or {}).get("api_calls") or [])
+    by_address = {str(item.get("address")): item for item in calls if item.get("address")}
+
+    def string_origin(argument: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        for origin in argument.get("origins") or []:
+            value = origin.get("string")
+            if value:
+                return {"value": str(value), "origin": origin}
+        return None
+
+    output = []
+    for call in calls:
+        api = normalize_api_name(call.get("api"))
+        if api not in {"GetProcAddress", "LdrGetProcedureAddress"}:
+            continue
+        arguments = call.get("arguments") or []
+        module_name = None
+        module_evidence = None
+        if arguments:
+            direct_module = string_origin(arguments[0])
+            if direct_module:
+                module_name, module_evidence = direct_module["value"], direct_module["origin"]
+            else:
+                for origin in arguments[0].get("origins") or []:
+                    producer = by_address.get(str(origin.get("producer_address") or ""))
+                    if normalize_api_name((producer or {}).get("api")) not in {
+                        "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW",
+                        "GetModuleHandleA", "GetModuleHandleW",
+                    }:
+                        continue
+                    producer_args = (producer or {}).get("arguments") or []
+                    resolved_module = string_origin(producer_args[0]) if producer_args else None
+                    if resolved_module:
+                        module_name, module_evidence = resolved_module["value"], resolved_module["origin"]
+                        break
+        procedure_name = None
+        procedure_evidence = None
+        ordinal = None
+        name_index = 1 if api == "GetProcAddress" else 2
+        if len(arguments) > name_index:
+            resolved_name = string_origin(arguments[name_index])
+            if resolved_name and re.match(r"^[A-Za-z_][A-Za-z0-9_@$?]{1,255}$", resolved_name["value"]):
+                procedure_name, procedure_evidence = resolved_name["value"], resolved_name["origin"]
+            else:
+                for origin in arguments[name_index].get("origins") or []:
+                    if origin.get("origin_kind") == "constant":
+                        try:
+                            value = int(str(origin.get("value") or origin.get("offset") or "0"), 0)
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 < value <= 0xFFFF:
+                            ordinal = value
+                            procedure_evidence = origin
+                            break
+        status = "resolved_name" if procedure_name else "resolved_ordinal" if ordinal else "unresolved_argument"
+        output.append({
+            "id": "dynamic_resolution:%s:%s" % (call.get("function"), call.get("address")),
+            "resolver_api": api,
+            "function": call.get("function"),
+            "address": call.get("address"),
+            "module": module_name,
+            "procedure": procedure_name,
+            "ordinal": ordinal,
+            "status": status,
+            "evidence_class": "dynamically_resolved",
+            "module_evidence": module_evidence,
+            "procedure_evidence": procedure_evidence,
+            "invocation_status": "not_traced",
+            "behavior_evidence_eligible": False,
+            "limitations": "Resolution does not prove that the returned pointer is invoked.",
+        })
+    output.sort(key=lambda item: (hex_int(item.get("address")), str(item.get("function") or "")))
+    return output
+
+
+def attach_group_evidence(findings: List[Dict[str, Any]]) -> None:
+    """Describe each rule stage independently and derive a truthful summary."""
+    rule_map = {str(rule.get("id")): rule for rule in RULES}
+    strength = {"unobserved": 0, "mention": 1, "topology": 2, "direct": 3, "return_linked": 4, "parameter_linked": 5}
+    for finding in findings:
+        rule = rule_map.get(str(finding.get("rule_id") or ""))
+        if not rule or rule.get("kind") == "composite":
+            finding.setdefault("group_evidence", [])
+            finding.setdefault("evidence_scope_summary", finding.get("evidence_scope"))
+            continue
+        groups = list(rule.get("groups") or [])
+        group_ids = list(rule.get("group_ids") or ["operation_%d" % (index + 1) for index in range(len(groups))])
+        rows = []
+        for index, group in enumerate(groups):
+            accepted = {normalize_api_name(api) or str(api) for api in group}
+            observations = []
+            for call in finding.get("evidence_calls") or []:
+                api = normalize_api_name(call.get("api"))
+                if api not in accepted:
+                    continue
+                scope = "direct" if call.get("function") == finding.get("function") else "topology"
+                observations.append({
+                    "scope": scope, "api": api, "address": call.get("address"),
+                    "function": call.get("function"), "source": call.get("source"),
+                })
+            for mention in finding.get("evidence_mentions") or []:
+                api = normalize_api_name(mention.get("api"))
+                if api in accepted and not any(item.get("api") == api for item in observations):
+                    observations.append({
+                        "scope": "mention", "api": api, "address": mention.get("address"),
+                        "function": mention.get("function"), "source": mention.get("source"),
+                    })
+            for parameter in finding.get("parameter_evidence") or []:
+                for use in parameter.get("linked_parameter_uses") or []:
+                    api = normalize_api_name(use.get("consumer_api") or use.get("api"))
+                    if api not in accepted:
+                        continue
+                    link_scope = "direct" if use.get("evidence_strength") == "direct_api_return_origin" else "parameter_linked"
+                    observations.append({
+                        "scope": link_scope, "api": api,
+                        "address": use.get("consumer_address") or use.get("address"),
+                        "function": use.get("function"),
+                        "argument_index": use.get("argument_index"),
+                        "resource_identity": parameter.get("linked_origin_id"),
+                        "source": use.get("evidence_strength"),
+                    })
+            for returned in finding.get("return_evidence") or []:
+                api = normalize_api_name(returned.get("consumer_api"))
+                if api in accepted:
+                    observations.append({
+                        "scope": "return_linked", "api": api,
+                        "address": returned.get("consumer_address"),
+                        "function": returned.get("consumer_function"),
+                        "source": returned.get("evidence_strength"),
+                    })
+            observed_scopes = [item["scope"] for item in observations]
+            strongest = max(observed_scopes, key=lambda item: strength.get(item, 0), default="unobserved")
+            rows.append({
+                "group_id": group_ids[index], "group_index": index,
+                "accepted_apis": sorted(accepted), "matched": bool(observations),
+                "strongest_scope": strongest,
+                "observations": sorted(
+                    observations,
+                    key=lambda item: (hex_int(item.get("address")), str(item.get("api") or ""), str(item.get("scope") or "")),
+                ),
+            })
+        finding["group_evidence"] = rows
+        finding["legacy_evidence_scope"] = finding.get("evidence_scope")
+        matched = [row for row in rows if row["matched"]]
+        scopes = {row["strongest_scope"] for row in matched}
+        parameter_count = sum(row["strongest_scope"] in {"parameter_linked", "return_linked"} for row in matched)
+        if parameter_count and len(scopes) > 1 and str(finding.get("evidence_scope") or "").startswith("bounded_interprocedural"):
+            summary = "hybrid_partial_parameter"
+        else:
+            summary = str(finding.get("evidence_scope") or "intraprocedural_summary")
+        finding["evidence_scope"] = summary
+        finding["evidence_scope_summary"] = summary
+        model = finding.setdefault("confidence_model", {})
+        model.update({
+            "required_group_count": len(rows),
+            "matched_group_count": len(matched),
+            "direct_group_count": sum(row["strongest_scope"] == "direct" for row in matched),
+            "topology_group_count": sum(row["strongest_scope"] == "topology" for row in matched),
+            "parameter_linked_group_count": parameter_count,
+            "parameter_link_coverage": round(parameter_count / float(len(rows)), 4) if rows else 0.0,
+        })
+        if summary == "hybrid_partial_parameter":
+            reason = (
+                "%d/%d rule stages have bounded parameter/return evidence; the remaining matched stages use direct or topology evidence. "
+                "This is a hybrid static candidate, not proof that the complete chain executes."
+                % (parameter_count, len(rows))
+            )
+            finding["confidence_reason"] = reason
+            if finding.get("analyst_guidance"):
+                finding["analyst_guidance"]["confidence_note"] = reason
+
+
+def _finding_resource_identities(finding: Dict[str, Any]) -> Set[str]:
+    identities = set()
+    for parameter in finding.get("parameter_evidence") or []:
+        if parameter.get("linked_origin_id"):
+            identities.add(str(parameter["linked_origin_id"]))
+        origin = parameter.get("origin") or {}
+        if origin.get("id"):
+            identities.add(str(origin["id"]))
+    for returned in finding.get("return_evidence") or []:
+        for key in ("origin_id", "producer_origin_id", "linked_origin_id"):
+            if returned.get(key):
+                identities.add(str(returned[key]))
+    return identities
+
+
+def build_behavior_rollups(findings: List[Dict[str, Any]], raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Group instances by resource lineage, then bounded non-runtime topology."""
+    behavior_findings = [
+        item for item in findings
+        if not item.get("exclude_from_rollups") and item.get("finding_scope") != "runtime_context"
+    ]
+    _, callees = build_call_graph(raw)
+    fn_class = {str(item.get("name")): item.get("code_class") for item in raw.get("functions") or []}
+
+    def near(left: str, right: str) -> bool:
+        if not left or not right:
+            return False
+        if left == right:
+            return True
+        queue = [(left, 0)]
+        visited = {left}
+        while queue:
+            node, depth = queue.pop(0)
+            if depth >= 2:
+                continue
+            neighbors = set(callees.get(node, set()))
+            if len(neighbors) > 20:
+                continue
+            for target in neighbors:
+                if target == right:
+                    return True
+                if target in visited or fn_class.get(target) in {"compiler_runtime", "import_thunk", "system_api"}:
+                    continue
+                visited.add(target)
+                queue.append((target, depth + 1))
+        return False
+
+    output = []
+    by_rule: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for finding in behavior_findings:
+        by_rule[str(finding.get("rule_id") or finding.get("behavior") or "unknown")].append(finding)
+    for rule_id, instances in sorted(by_rule.items()):
+        parent = list(range(len(instances)))
+
+        def find(index: int) -> int:
+            while parent[index] != index:
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            return index
+
+        def union(left: int, right: int) -> None:
+            a, b = find(left), find(right)
+            if a != b:
+                parent[b] = a
+
+        resources = [_finding_resource_identities(item) for item in instances]
+        for left in range(len(instances)):
+            for right in range(left + 1, len(instances)):
+                if resources[left] & resources[right] or near(
+                    str(instances[left].get("function") or ""), str(instances[right].get("function") or ""),
+                ):
+                    union(left, right)
+        components: Dict[int, List[int]] = defaultdict(list)
+        for index in range(len(instances)):
+            components[find(index)].append(index)
+        for component_index, indexes in enumerate(components.values(), 1):
+            members = [instances[index] for index in indexes]
+            anchor = max(members, key=lambda item: (
+                int((item.get("confidence_model") or {}).get("parameter_linked_group_count") or 0),
+                SEVERITY_ORDER.get(str(item.get("severity") or "info"), 0),
+                int(item.get("confidence") or 0),
+                -hex_int(item.get("function_entry")),
+            ))
+            resource_ids = sorted(set().union(*[resources[index] for index in indexes]))
+            output.append({
+                "id": "rollup:%s:%d" % (rule_id, component_index),
+                "rule_id": rule_id, "behavior": anchor.get("behavior"),
+                "anchor_finding_id": anchor.get("id"),
+                "severity": max((item.get("severity") or "info" for item in members), key=lambda item: SEVERITY_ORDER.get(item, 0)),
+                "confidence": max(int(item.get("confidence") or 0) for item in members),
+                "finding_count": len(members),
+                "finding_ids": sorted(str(item.get("id")) for item in members if item.get("id")),
+                "resource_identities": resource_ids,
+                "grouping_basis": "resource_identity" if resource_ids else "bounded_user_code_topology" if len(members) > 1 else "single_instance",
+                "additional_sites": [
+                    {"finding_id": item.get("id"), "function": item.get("function"), "addresses": item.get("addresses") or []}
+                    for item in members if item is not anchor
+                ],
+            })
+    output.sort(key=lambda item: (
+        -SEVERITY_ORDER.get(str(item.get("severity") or "info"), 0),
+        -int(item.get("confidence") or 0), str(item.get("rule_id") or ""), str(item.get("id") or ""),
+    ))
+    return output
+
+
 def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     raw = merge_pe_context(raw)
     enriched_functions, fn_class_map = enrich_code_classes(raw)
@@ -2623,9 +3335,22 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         # Optional High P-code must never suppress established static results.
         preliminary_pcode = None
+    dynamic_api_resolutions = build_dynamic_api_resolutions(preliminary_pcode)
+    dynamic_api_invocations: List[Dict[str, Any]] = []
+    scope_assessment = build_scope_assessment(
+        raw, enriched_functions, preliminary_pcode or {}, RULES, dynamic_api_resolutions,
+    )
+    rule_assessability = assess_rules(RULES, scope_assessment["channel_visibility"])
+    assessability_by_rule = {str(item.get("rule_id")): item for item in rule_assessability}
     findings = build_findings(raw, ctx)
     findings.extend(build_interprocedural_findings(raw, ctx, findings, preliminary_pcode))
+    attach_intraprocedural_value_evidence(findings, preliminary_pcode)
+    findings.extend(build_composite_findings(findings, ctx))
+    attach_group_evidence(findings)
+    for finding in findings:
+        finding["assessability"] = assessability_by_rule.get(str(finding.get("rule_id") or ""), {})
     findings.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry")), f.get("function") or ""))
+    behavior_rollups = build_behavior_rollups(findings, raw)
     behavior_chains = build_behavior_chains(raw, ctx, findings)
     function_summaries = build_function_summaries(raw, ctx, findings, behavior_chains)
     function_details = build_function_details(raw, ctx, findings, behavior_chains)
@@ -2657,7 +3382,12 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     analyst_workflow = build_analyst_workflow(
         findings, behavior_chains, breakpoint_candidates, iocs, interprocedural_graph,
     )
-    static_pipeline = run_static_pipeline(raw, instructions, findings, instruction_api)
+    if scope_assessment["coverage_verdict"]["overall"] == "low":
+        analyst_workflow["mode"] = "coverage_limited"
+        analyst_workflow["coverage_verdict"] = scope_assessment["coverage_verdict"]
+        analyst_workflow["primary_verdict"] = "Static behavior coverage is low; do not interpret missing findings as clean behavior."
+        analyst_workflow["recommended_action"] = "Unpack or provide a related analyst dump, then re-run semantic analysis."
+    static_pipeline = run_static_pipeline(raw, instructions, findings, instruction_api, preliminary_pcode)
     # High P-code is an internal, bounded normalization input. Keep compact
     # origin/API facts and coverage metadata in the analyst result, but do not
     # copy large operation arrays into the main semantic JSON.
@@ -2670,13 +3400,25 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         public_functions.append(item)
     return {
         "schema_version": SCHEMA_VERSION,
-        "engine": {"base": "ghidra-headless", "enrichment": "semantic-rules-v11-deterministic-origins"},
+        "engine": {
+            "base": "ghidra-headless",
+            "enrichment": "semantic-rules-v12-channel-aware-evidence",
+            "rule_pack_version": RULE_PACK["version"],
+            "rule_pack_content_sha256": RULE_PACK["content_sha256"],
+            "minimum_consumer_schema": "fridascope.semantic_disasm.v12",
+            "compatibility": {"findings_alias": "finding_instances", "evidence_scope_is_summary": True},
+        },
         "rule_pack": {
             "schema_version": RULE_PACK["schema_version"],
             "version": RULE_PACK["version"],
             "content_sha256": RULE_PACK["content_sha256"],
         },
         "sample": raw.get("sample", {}),
+        "sample_class": scope_assessment["sample_class"],
+        "channel_visibility": scope_assessment["channel_visibility"],
+        "analysis_limitations": scope_assessment["analysis_limitations"],
+        "coverage_verdict": scope_assessment["coverage_verdict"],
+        "rule_assessability": rule_assessability,
         "export_mode": raw.get("export_mode", "legacy"),
         "export_limits": raw.get("export_limits", {}),
         "export_budget": raw.get("export_budget", {}),
@@ -2686,6 +3428,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "analyst_workflow": analyst_workflow,
         "executive_summary": {
             "finding_count": len(findings),
+            "behavior_rollup_count": len(behavior_rollups),
             "high_count": sum(1 for f in findings if f.get("severity") == "high"),
             "medium_count": sum(1 for f in findings if f.get("severity") == "medium"),
             "low_count": sum(1 for f in findings if f.get("severity") == "low"),
@@ -2712,6 +3455,10 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "ioc_function_map": ioc_function_map,
         "xrefs": raw.get("xrefs", []),
         "findings": findings,
+        "finding_instances": findings,
+        "behavior_rollups": behavior_rollups,
+        "dynamic_api_resolutions": dynamic_api_resolutions,
+        "dynamic_api_invocations": dynamic_api_invocations,
         "behavior_chains": behavior_chains,
         "interprocedural_graph": interprocedural_graph,
         "analysis_itinerary": interprocedural_graph.get("analysis_itinerary", {}),

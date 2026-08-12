@@ -26,6 +26,14 @@ class Finding(BaseModel):
     navigation_addresses: List[str] = Field(default_factory=list)
     finding_scope: str = "behavior_candidate"
     exclude_from_rollups: bool = False
+    evidence_scope: Optional[str] = None
+    legacy_evidence_scope: Optional[str] = None
+    evidence_scope_summary: Optional[str] = None
+    group_evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    assessability: Dict[str, Any] = Field(default_factory=dict)
+    parameter_evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    return_evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    contributes_to: List[str] = Field(default_factory=list)
     summary: Optional[str] = None
 
 class PipelineStage(BaseModel):
@@ -62,6 +70,7 @@ class PcodeStats(BaseModel):
     traced_argument_count: int = 0
     internal_call_count: int = 0
     parameter_binding_count: int = 0
+    function_parameter_use_count: int = 0
     internal_return_use_count: int = 0
     origin_count: int = 0
     origin_kind_counts: Dict[str, int] = Field(default_factory=dict)
@@ -74,6 +83,7 @@ class PcodeAnalysis(BaseModel):
     api_calls: List[Dict[str, Any]] = Field(default_factory=list)
     internal_calls: List[Dict[str, Any]] = Field(default_factory=list)
     interprocedural_parameter_bindings: List[Dict[str, Any]] = Field(default_factory=list)
+    function_parameter_uses: List[Dict[str, Any]] = Field(default_factory=list)
     internal_return_uses: List[Dict[str, Any]] = Field(default_factory=list)
     shared_value_evidence: List[Dict[str, Any]] = Field(default_factory=list)
     identity_collisions: List[Dict[str, Any]] = Field(default_factory=list)
@@ -98,6 +108,11 @@ class SemanticDisasmResult(BaseModel):
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any] = Field(default_factory=dict)
     sample: SampleInfo
+    sample_class: Dict[str, Any] = Field(default_factory=dict)
+    channel_visibility: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    analysis_limitations: List[Dict[str, Any]] = Field(default_factory=list)
+    coverage_verdict: Dict[str, Any] = Field(default_factory=dict)
+    rule_assessability: List[Dict[str, Any]] = Field(default_factory=list)
     export_mode: str = "standard"
     export_limits: Dict[str, Any] = Field(default_factory=dict)
     export_budget: Dict[str, Any] = Field(default_factory=dict)
@@ -125,6 +140,10 @@ class SemanticDisasmResult(BaseModel):
     iocs: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
     ioc_function_map: List[Dict[str, Any]] = Field(default_factory=list)
     findings: List[Finding] = Field(default_factory=list)
+    finding_instances: List[Finding] = Field(default_factory=list)
+    behavior_rollups: List[Dict[str, Any]] = Field(default_factory=list)
+    dynamic_api_resolutions: List[Dict[str, Any]] = Field(default_factory=list)
+    dynamic_api_invocations: List[Dict[str, Any]] = Field(default_factory=list)
     behavior_chains: List[Dict[str, Any]] = Field(default_factory=list)
     interprocedural_graph: Dict[str, Any] = Field(default_factory=dict)
     analysis_itinerary: Dict[str, Any] = Field(default_factory=dict)

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Set
 
 
-AI_CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v2"
+AI_CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v4"
 SUPPORTED_MODES = {"compact", "full"}
 RUNTIME_CLASSES = {"compiler_runtime", "import_thunk", "system_api"}
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
@@ -191,6 +191,7 @@ def _function_record(
         "size": function.get("size"),
         "section": function.get("section") or summary.get("section"),
         "code_class": function.get("code_class") or summary.get("code_class") or "unknown",
+        "code_classification": function.get("code_classification") or {},
         "signature": function.get("signature"),
         "parameters": function.get("parameters") or [],
         "pseudocode": pseudocode,
@@ -211,12 +212,12 @@ def _function_record(
         "confidence": summary.get("confidence") or 0,
         "score": summary.get("score") or 0,
         "behavior_tags": summary.get("behavior_tags") or [],
-        "callers": function.get("callers") or detail.get("callers") or [],
-        "callees": function.get("callees") or detail.get("callees") or [],
-        "imports": summary.get("imports") or [],
-        "strings": strings,
-        "findings": findings,
-        "call_transitions": transitions,
+        "callers": sorted(set(function.get("callers") or detail.get("callers") or [])),
+        "callees": sorted(set(function.get("callees") or detail.get("callees") or [])),
+        "imports": sorted(set(summary.get("imports") or [])),
+        "strings": _sorted_rows(strings, "address"),
+        "findings": sorted(findings, key=lambda item: str(item.get("id") or "")),
+        "call_transitions": _sorted_rows(transitions, "call_site", "address"),
         "pcode_facts": pcode,
         "control_flow": {
             "entry": graph.get("entry"),
@@ -275,6 +276,7 @@ def _filter_evidence(analysis: Mapping[str, Any], selected: Set[str]) -> Dict[st
             "api_calls": [row for row in pcode.get("api_calls", []) or [] if row.get("function") in selected],
             "internal_calls": [row for row in pcode.get("internal_calls", []) or [] if row.get("caller") in selected and row.get("callee") in selected],
             "interprocedural_parameter_bindings": [row for row in pcode.get("interprocedural_parameter_bindings", []) or [] if row.get("caller") in selected and row.get("callee") in selected],
+            "function_parameter_uses": [row for row in pcode.get("function_parameter_uses", []) or [] if row.get("function") in selected],
             "internal_return_uses": [row for row in pcode.get("internal_return_uses", []) or [] if row.get("producer_function") in selected and row.get("consumer_function") in selected],
             "shared_value_evidence": [row for row in pcode.get("shared_value_evidence", []) or [] if row.get("function") in selected],
             "identity_collisions": [row for row in pcode.get("identity_collisions", []) or [] if row.get("function") in selected],
@@ -343,6 +345,19 @@ def _sorted_rows(rows: Iterable[Mapping[str, Any]], *address_fields: str) -> Lis
         key=lambda row: tuple(_hex_int(row.get(field)) for field in fields) +
         (str(row.get("function") or row.get("name") or ""),),
     )
+
+
+def _canonical_import_rows(rows: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """Normalize unordered Ghidra XREF arrays before hashing the corpus."""
+    output = []
+    for row in rows:
+        item = dict(row)
+        for field in ("call_sites", "references", "xrefs"):
+            values = item.get(field)
+            if isinstance(values, list):
+                item[field] = _sorted_rows(values, "address", "from", "to")
+        output.append(item)
+    return _sorted_rows(output, "address")
 
 
 def _corpus_context_rows(
@@ -484,7 +499,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         if item.get("section") in section_ids:
             item["section_id"] = section_ids[str(item.get("section"))]
         assembly.append(item)
-    imports = _sorted_rows(analysis.get("imports") or [], "address")
+    imports = _canonical_import_rows(analysis.get("imports") or [])
     exports = _sorted_rows(analysis.get("exports") or [], "address")
     resources = list(analysis.get("resources") or pe_metadata.get("resources") or [])
     tls_callbacks = list(analysis.get("tls_callbacks") or pe_metadata.get("tls_callbacks") or [])
@@ -510,12 +525,29 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
             "callbacks": tls_callbacks,
         }),
         "xrefs.jsonl": _jsonl_bytes(context["xrefs"]),
-        "findings.json": _json_bytes(_table(analysis.get("findings") or [])),
+        "findings.json": _json_bytes(_table(analysis.get("finding_instances") or analysis.get("findings") or [])),
+        "behavior-rollups.json": _json_bytes(_table(analysis.get("behavior_rollups") or [])),
         "behavior-chains.json": _json_bytes(_table(analysis.get("behavior_chains") or [])),
-        "iocs.json": _json_bytes(analysis.get("iocs") or {}),
+        "iocs.json": _json_bytes(_table([
+            row for row in analysis.get("observables") or [] if row.get("role") == "ioc"
+        ])),
         "observables.json": _json_bytes(_table(analysis.get("observables") or [])),
         "analyst-workflow.json": _json_bytes(analysis.get("analyst_workflow") or {}),
         "pipeline.json": _json_bytes(analysis.get("pipeline") or {}),
+        "analysis-scope.json": _json_bytes({
+            "schema_version": AI_CORPUS_SCHEMA_VERSION,
+            "sample_class": analysis.get("sample_class") or {},
+            "channel_visibility": analysis.get("channel_visibility") or {},
+            "analysis_limitations": analysis.get("analysis_limitations") or [],
+            "coverage_verdict": analysis.get("coverage_verdict") or {},
+            "rule_assessability": analysis.get("rule_assessability") or [],
+        }),
+        "dynamic-api.json": _json_bytes({
+            "schema_version": AI_CORPUS_SCHEMA_VERSION,
+            "resolutions": analysis.get("dynamic_api_resolutions") or [],
+            "invocations": analysis.get("dynamic_api_invocations") or [],
+            "resolved_does_not_imply_invoked": True,
+        }),
         "executive-summary.json": _json_bytes(analysis.get("executive_summary") or {}),
         "attack.json": _json_bytes({
             "schema_version": AI_CORPUS_SCHEMA_VERSION,
@@ -540,6 +572,8 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
             "includes_high_pcode": False,
             "includes_normalized_pcode_facts": True,
             "includes_dynamic_evidence": False,
+            "includes_dynamic_resolution_telemetry": bool(analysis.get("dynamic_api_resolutions")),
+            "includes_dynamic_invocation_evidence": bool(analysis.get("dynamic_api_invocations")),
             "includes_pe_metadata": bool(pe_metadata),
             "includes_raw_embedded_payloads": False,
             "included_string_count": len(context["strings"]),
@@ -565,7 +599,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
             "Pseudocode marked truncated must not be treated as a complete function body.",
             "Resource and overlay payloads are represented only by bounded previews, hashes, entropy, and sizes.",
             "The PE compile timestamp may be forged and must be treated as a header claim.",
-        ],
+        ] + [str(item.get("effect") or item.get("id")) for item in analysis.get("analysis_limitations") or []],
     }
     files["manifest.json"] = _json_bytes(manifest)
     return files

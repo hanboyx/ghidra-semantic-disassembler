@@ -1,5 +1,5 @@
 {
-  "schema_version": "fridascope.semantic_disasm.v11",
+  "schema_version": "fridascope.semantic_disasm.v12",
   "engine": {
     "base": "ghidra-headless",
     "enrichment": "semantic-rules-v11-deterministic-origins"
