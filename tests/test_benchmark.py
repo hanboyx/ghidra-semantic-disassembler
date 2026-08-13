@@ -2,13 +2,19 @@
 from __future__ import annotations
 
 import sys
+import json
+import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.benchmark import evaluate_result, evaluate_suite
+from backend.benchmark import (
+    GOLDEN_FINDING_FIELDS, compare_golden_findings, evaluate_result, evaluate_suite,
+    load_result_artifact, validate_complete_result,
+)
+from backend.exporters.ai_corpus import build_ai_corpus_zip
 
 
 clean_result = {
@@ -17,10 +23,11 @@ clean_result = {
         "id": "dynamic_api_resolution:__crtMessageBoxW",
         "rule_id": "dynamic_api_resolution",
         "finding_scope": "runtime_context",
+        "chain_depth": 0,
         "exclude_from_rollups": True,
         "evidence_calls": [],
     }],
-    "pcode_analysis": {"shared_value_evidence": []},
+    "pcode_analysis": {"shared_value_evidence": [], "identity_collisions": [], "stats": {}},
     "instructions": [],
 }
 clean_case = {
@@ -32,16 +39,36 @@ clean_report = evaluate_result(clean_result, clean_case)
 assert clean_report["passed"] and clean_report["precision"] == 1.0
 
 malware_result = {
+    "schema_version": "fridascope.semantic_disasm.v12",
+    "capture_provenance": "native_v12_export",
     "sample": {"sha256": "sample"},
     "findings": [{
         "id": "uac_policy_tamper:main", "rule_id": "uac_policy_tamper",
-        "finding_scope": "behavior_candidate", "evidence_calls": [{
+        "finding_scope": "behavior_candidate", "chain_depth": 0, "function": "main", "evidence_calls": [{
             "address": "0x401020", "source": "instruction_call", "api": "RegSetValueExA",
         }],
     }],
-    "pcode_analysis": {"shared_value_evidence": []},
+    "pcode_analysis": {"shared_value_evidence": [], "identity_collisions": [], "stats": {}},
     "instructions": [{"address": "0x401020", "function": "main", "mnemonic": "CALL", "flow_type": "CALL", "resolved_api": "RegSetValueExA"}],
+    "rule_pack": {"version": "test", "content_sha256": "a" * 64},
+    "sample_class": {
+        "packing": {"status": "not_detected"},
+        "code_visibility_class": "high", "api_visibility_class": "high",
+    },
+    "channel_visibility": {
+        key: {"behavioral_coverage": "high", "parse_integrity": "reliable"} for key in (
+            "code_visibility", "direct_api_calls", "direct_cfg", "plaintext_strings",
+            "dynamic_api_resolution", "dynamic_api_invocations", "high_pcode",
+        )
+    },
+    "analysis_limitations": [],
+    "coverage_verdict": {"overall": "high"},
+    "rule_assessability": [{"rule_id": "uac_policy_tamper", "status": "assessable"}],
+    "finding_instances": [],
+    "behavior_rollups": [],
+    "breakpoint_candidates": [],
 }
+malware_result["finding_instances"] = list(malware_result["findings"])
 malware_case = {
     "id": "malware", "expected_behaviors": ["security_policy_tamper"], "allowed_behaviors": [],
     "max_findings_per_behavior": 1,
@@ -87,10 +114,45 @@ bad_candidate_result = {
     **malware_result,
     "breakpoint_candidates": [{
         "address": "0x401000", "function": "main", "api": "RegSetValueExA",
-        "semantic_fallback": False,
+        "breakpoint_kind": "semantic_api", "anchor_finding_id": "uac_policy_tamper:main",
+        "anchor_function": "main", "semantic_fallback": False,
     }],
 }
 assert "non_call_site_breakpoint_evidence" in evaluate_result(bad_candidate_result, malware_case)["failures"]
+
+semantic_candidate = {
+    "address": "0x401020", "function": "main", "api": "RegSetValueExA",
+    "breakpoint_kind": "semantic_api", "anchor_finding_id": "uac_policy_tamper:main",
+    "anchor_function": "main", "semantic_fallback": False,
+}
+assert evaluate_result({**malware_result, "breakpoint_candidates": [semantic_candidate]}, malware_case)["invalid_breakpoint_count"] == 0
+entry_result = {
+    **malware_result,
+    "sample": {**malware_result["sample"], "entry_point": "0x401000"},
+    "instructions": [
+        {"address": "0x401000", "function": "entry", "mnemonic": "PUSH", "is_function_entry": True},
+        *malware_result["instructions"],
+    ],
+    "breakpoint_candidates": [{
+        "address": "0x401000", "function": "entry", "breakpoint_kind": "entry_point", "semantic_fallback": True,
+    }],
+}
+assert evaluate_result(entry_result, malware_case)["invalid_breakpoint_count"] == 0
+route_result = {**malware_result, "breakpoint_candidates": [{
+    "address": "0x401020", "function": "main", "breakpoint_kind": "itinerary_call", "semantic_fallback": True,
+}]}
+assert evaluate_result(route_result, malware_case)["invalid_breakpoint_count"] == 0
+unresolved_result = {
+    **malware_result,
+    "instructions": [
+        *malware_result["instructions"],
+        {"address": "0x401030", "function": "main", "mnemonic": "CALL", "flow_type": "COMPUTED_CALL"},
+    ],
+    "breakpoint_candidates": [{
+        "address": "0x401030", "function": "main", "breakpoint_kind": "unresolved_control_transfer", "semantic_fallback": True,
+    }],
+}
+assert evaluate_result(unresolved_result, malware_case)["invalid_breakpoint_count"] == 0
 
 leaked_parameter_result = {
     **malware_result,
@@ -112,6 +174,12 @@ deep_parameter_result = {
 }
 deep_parameter_report = evaluate_result(deep_parameter_result, malware_case)
 assert "parameter_evidence_depth_invalid" in deep_parameter_report["failures"]
+
+bad_finding_depth = {
+    **malware_result,
+    "findings": [{**malware_result["findings"][0], "chain_depth": None}],
+}
+assert "finding_chain_depth_invalid" in evaluate_result(bad_finding_depth, malware_case)["failures"]
 
 collision_result = {
     **malware_result,
@@ -138,6 +206,15 @@ assert "trivial_shared_origin_evidence" in evaluate_result(stack_pointer_result,
 
 suite = evaluate_suite({"result.json": malware_result}, [{**malware_case, "result_file": "result.json"}])
 assert suite["passed_count"] == 1 and suite["failed_count"] == 0 and not suite["missing_results"]
+assert not suite["incomplete_results"]
+assert suite["wave_closure"]["eligible"]
+
+migrated_suite = evaluate_suite(
+    {"result.json": {**malware_result, "capture_provenance": "trusted_full_v4_plus_session_capture"}},
+    [{**malware_case, "result_file": "result.json"}],
+)
+assert not migrated_suite["wave_closure"]["eligible"]
+assert migrated_suite["wave_closure"]["blockers"][0]["observed_capture_provenance"] == "trusted_full_v4_plus_session_capture"
 
 stale_suite = evaluate_suite(
     {"result.json": {**malware_result, "schema_version": "fridascope.semantic_disasm.v11"}},
@@ -146,6 +223,24 @@ stale_suite = evaluate_suite(
 )
 assert stale_suite["case_count"] == 0
 assert stale_suite["stale_results"][0]["observed_schema"] == "fridascope.semantic_disasm.v11"
+
+incomplete = {**malware_result, "behavior_rollups": None}
+incomplete_suite = evaluate_suite(
+    {"result.json": incomplete}, [{**malware_case, "result_file": "result.json"}],
+    required_result_schema="fridascope.semantic_disasm.v12",
+)
+assert incomplete_suite["case_count"] == 0
+assert "wrong_type:behavior_rollups:list" in incomplete_suite["incomplete_results"][0]["reasons"]
+
+# An empty projection cannot pass by merely claiming schema v12.
+empty_projection = {"schema_version": "fridascope.semantic_disasm.v12"}
+assert "missing_field:instructions" in validate_complete_result(empty_projection)
+empty_list_projection = {
+    **malware_result, "rule_assessability": [], "coverage_verdict": {},
+}
+empty_list_reasons = validate_complete_result(empty_list_projection)
+assert "empty_rule_assessability" in empty_list_reasons
+assert "empty_coverage_verdict" in empty_list_reasons
 
 # Ground truth, assessability, and detection are independent.  A known-present
 # behavior remains present even when static channels cannot assess it.
@@ -209,5 +304,76 @@ wrong_partial_status = evaluate_result(partial_result, {
     "expected_assessability": {"process_injection": "assessable"},
 })
 assert "assessability_mismatch" in wrong_partial_status["failures"]
+
+# The detection freeze is intentionally narrow and mechanical.
+assert GOLDEN_FINDING_FIELDS == (
+    "id", "rule_id", "severity", "confidence", "function", "addresses", "evidence_scope",
+)
+frozen_manifest = json.loads((ROOT / "benchmarks" / "golden" / "v12-finding-tuples.json").read_text(encoding="utf-8"))
+assert frozen_manifest["frozen_fields"] == list(GOLDEN_FINDING_FIELDS)
+assert set(frozen_manifest["samples"]) == {
+    "malware-9-dropper", "malware-brbbot", "malware-great-rat",
+    "malware-packed-brbbot-scope-control", "malware-dynamic-process-injection",
+}
+golden_rows = [dict(malware_result["findings"][0])]
+metadata_only = {
+    **malware_result,
+    "findings": [{
+        **malware_result["findings"][0], "finding_scope": "behavior_candidate",
+        "anchor_function": "root", "chain_depth": 0,
+    }],
+}
+assert compare_golden_findings(metadata_only, golden_rows)["matches"]
+changed_detection = {
+    **metadata_only,
+    "findings": [{**metadata_only["findings"][0], "confidence": 99}],
+}
+assert not compare_golden_findings(changed_detection, golden_rows)["matches"]
+
+# Full corpus v5 and complete semantic JSON hydrate to the same benchmark result.
+example = json.loads((ROOT / "examples" / "sample_semantic_disasm.json").read_text(encoding="utf-8"))
+example["capture_provenance"] = "native_v12_export"
+example.setdefault("rule_pack", {"version": "test", "content_sha256": "a" * 64})
+example.setdefault("sample_class", {
+    "packing": {"status": "not_detected"},
+    "code_visibility_class": "high", "api_visibility_class": "high",
+})
+example.setdefault("analysis_limitations", [])
+example.setdefault("coverage_verdict", {"overall": "high"})
+example.setdefault("finding_instances", example.get("findings") or [])
+example.setdefault("behavior_rollups", [])
+example.setdefault("rule_assessability", [{"rule_id": "dynamic_api_resolution", "status": "assessable"}])
+example.setdefault("channel_visibility", {
+    key: {"behavioral_coverage": "high", "parse_integrity": "reliable"} for key in (
+        "code_visibility", "direct_api_calls", "direct_cfg", "plaintext_strings",
+        "dynamic_api_resolution", "dynamic_api_invocations", "high_pcode",
+    )
+})
+with tempfile.TemporaryDirectory() as temp_dir:
+    temp_path = Path(temp_dir)
+    json_path = temp_path / "result.json"
+    zip_path = temp_path / "result.zip"
+    json_path.write_text(json.dumps(example), encoding="utf-8")
+    zip_path.write_bytes(build_ai_corpus_zip(example, "full"))
+    from_json = load_result_artifact(json_path)
+    from_zip = load_result_artifact(zip_path)
+    assert validate_complete_result(from_json) == []
+    assert validate_complete_result(from_zip) == []
+    parity_case = {
+        "id": "parity", "expected_behaviors": [], "allowed_behaviors": [],
+        "thresholds": {"min_recall": 0.0, "min_precision": 0.0, "max_runtime_findings": 999, "max_duplicate_excess": 999},
+    }
+    json_report = evaluate_result(from_json, parity_case)
+    zip_report = evaluate_result(from_zip, parity_case)
+    assert json_report == zip_report
+
+    compact_path = temp_path / "compact.zip"
+    compact_path.write_bytes(build_ai_corpus_zip(example, "compact"))
+    try:
+        load_result_artifact(compact_path)
+    except ValueError as exc:
+        assert str(exc) == "benchmark_requires_full_corpus"
+    else:
+        raise AssertionError("compact corpus must not be accepted by the benchmark")
 
 print("ok")

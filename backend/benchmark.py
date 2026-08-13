@@ -8,13 +8,42 @@ rewriting the analyst labels for every sample.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 
-BENCHMARK_SCHEMA_VERSION = "fridascope.semantic_benchmark.v2"
+BENCHMARK_SCHEMA_VERSION = "fridascope.semantic_benchmark.v3"
+CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v5"
+SESSION_SCHEMA_VERSION = "fridascope.session.v2"
+NATIVE_CAPTURE_PROVENANCE = "native_v12_export"
+
+# Benchmarking needs the complete evidence surface.  A projected session is a
+# UI hand-off document, and compact corpora intentionally omit instructions.
+REQUIRED_RESULT_FIELDS: Dict[str, type] = {
+    "sample": dict,
+    "rule_pack": dict,
+    "sample_class": dict,
+    "channel_visibility": dict,
+    "analysis_limitations": list,
+    "coverage_verdict": dict,
+    "rule_assessability": list,
+    "findings": list,
+    "finding_instances": list,
+    "behavior_rollups": list,
+    "instructions": list,
+    "pcode_analysis": dict,
+    "breakpoint_candidates": list,
+}
+
+# This list is the explicit, reviewable detection freeze for PR-A.  Fields not
+# listed here are measurement/navigation metadata and may evolve in PR-A.
+GOLDEN_FINDING_FIELDS: Tuple[str, ...] = (
+    "id", "rule_id", "severity", "confidence", "function", "addresses", "evidence_scope",
+)
 
 RULE_TO_BEHAVIORS: Dict[str, Set[str]] = {
     "dynamic_api_resolution": {"dynamic_api_resolution"},
@@ -105,11 +134,228 @@ def _instruction_call_sites(result: Mapping[str, Any]) -> Dict[str, Mapping[str,
     return sites
 
 
+def _instruction_sites(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+    return {
+        str(instruction["address"]): instruction
+        for instruction in result.get("instructions") or [] if instruction.get("address")
+    }
+
+
+def _breakpoint_problem(
+    candidate: Mapping[str, Any], result: Mapping[str, Any],
+    all_sites: Mapping[str, Mapping[str, Any]], call_sites: Mapping[str, Mapping[str, Any]],
+    findings_by_id: Mapping[str, Mapping[str, Any]],
+) -> Optional[str]:
+    kind = str(candidate.get("breakpoint_kind") or "")
+    address = str(candidate.get("address") or "")
+    instruction = all_sites.get(address)
+    if not address or instruction is None:
+        return "instruction_not_found"
+    if str(candidate.get("function") or "") != str(instruction.get("function") or ""):
+        return "authoritative_function_mismatch"
+    if kind == "semantic_api":
+        if address not in call_sites:
+            return "semantic_api_not_call_or_jump"
+        instruction_api = instruction.get("resolved_api") or instruction.get("resolved_target")
+        if candidate.get("api") and instruction_api and _api_name(candidate.get("api")) != _api_name(instruction_api):
+            return "semantic_api_target_mismatch"
+        finding_id = str(candidate.get("anchor_finding_id") or "")
+        finding = findings_by_id.get(finding_id)
+        if not finding:
+            return "semantic_api_missing_anchor_finding"
+        if candidate.get("anchor_function") != finding.get("function"):
+            return "semantic_api_anchor_function_mismatch"
+        return None
+    if kind == "entry_point":
+        sample_entry = str((result.get("sample") or {}).get("entry_point") or "")
+        if not instruction.get("is_function_entry") and address != sample_entry:
+            return "entry_point_not_function_entry"
+        return None
+    if kind in {"main_transition", "itinerary_call"}:
+        return None if address in call_sites else "%s_not_call_or_jump" % kind
+    if kind == "unresolved_control_transfer":
+        if address not in call_sites:
+            return "unresolved_transfer_not_call_or_jump"
+        if instruction.get("resolved_api") or instruction.get("resolved_target") or instruction.get("call_transition"):
+            return "unresolved_transfer_has_static_target"
+        return None
+    if kind == "tls_callback":
+        return None if instruction.get("is_function_entry") else "tls_callback_not_function_entry"
+    return "unknown_breakpoint_kind"
+
+
 def _api_name(value: Any) -> str:
     text = str(value or "").replace("::", "!").split("!")[-1].lower()
     for prefix in ("__imp_", "_imp__"):
         text = text.replace(prefix, "")
     return text.lstrip("_").split("@")[0]
+
+
+def _jsonl(data: bytes) -> List[Dict[str, Any]]:
+    return [json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip()]
+
+
+def load_result_artifact(path: Path) -> Dict[str, Any]:
+    """Load a complete semantic JSON or a full corpus v5 archive.
+
+    FridaScope sessions are intentionally rejected: they are bounded UI
+    projections and do not carry assembly/P-code required by invariants.
+    """
+    if path.suffix.lower() == ".json":
+        result = json.loads(path.read_text(encoding="utf-8"))
+        if result.get("schema_version") == SESSION_SCHEMA_VERSION:
+            raise ValueError("fridascope_session_is_not_a_benchmark_artifact")
+        result["_benchmark_artifact"] = {"kind": "semantic_json", "path": path.name}
+        return result
+    if path.suffix.lower() != ".zip":
+        raise ValueError("unsupported_benchmark_artifact")
+    with zipfile.ZipFile(path) as archive:
+        archive_names = archive.namelist()
+        names = set(archive_names)
+        if len(names) != len(archive_names):
+            raise ValueError("corpus_has_duplicate_paths")
+        required_files = {
+            "manifest.json", "analysis-scope.json", "assembly.jsonl", "findings.json",
+            "behavior-rollups.json", "evidence-graph.json", "breakpoint-candidates.json",
+            "dynamic-api.json", "observables.json", "attack.json",
+        }
+        missing_files = sorted(required_files - names)
+        if missing_files:
+            raise ValueError("corpus_missing_files:" + ",".join(missing_files))
+        manifest = json.loads(archive.read("manifest.json"))
+        if manifest.get("schema_version") != CORPUS_SCHEMA_VERSION:
+            raise ValueError("unsupported_corpus_schema:%s" % (manifest.get("schema_version") or "missing"))
+        if manifest.get("mode") != "full":
+            raise ValueError("benchmark_requires_full_corpus")
+        manifest_files = manifest.get("files") or []
+        hashed_paths = {str(row.get("path") or "") for row in manifest_files if isinstance(row, Mapping)}
+        unhashed_required = sorted((required_files - {"manifest.json"}) - hashed_paths)
+        if unhashed_required:
+            raise ValueError("manifest_missing_hashes:" + ",".join(unhashed_required))
+        for row in manifest_files:
+            if not isinstance(row, Mapping):
+                raise ValueError("manifest_invalid_file_record")
+            name = str(row.get("path") or "")
+            if not name or name not in names:
+                raise ValueError("manifest_file_missing:%s" % name)
+            content = archive.read(name)
+            expected_size = row.get("size")
+            if expected_size is None or len(content) != int(expected_size):
+                raise ValueError("manifest_size_mismatch:%s" % name)
+            if hashlib.sha256(content).hexdigest() != str(row.get("sha256") or ""):
+                raise ValueError("manifest_sha256_mismatch:%s" % name)
+        scope = json.loads(archive.read("analysis-scope.json"))
+        evidence = json.loads(archive.read("evidence-graph.json"))
+        findings = json.loads(archive.read("findings.json")).get("records") or []
+        rollups = json.loads(archive.read("behavior-rollups.json")).get("records") or []
+        breakpoints = json.loads(archive.read("breakpoint-candidates.json")).get("records") or []
+        dynamic_api = json.loads(archive.read("dynamic-api.json"))
+        observables = json.loads(archive.read("observables.json")).get("records") or []
+        attack = json.loads(archive.read("attack.json"))
+        return {
+            "schema_version": manifest.get("source_schema_version"),
+            "capture_provenance": manifest.get("capture_provenance") or "unknown",
+            "sample": manifest.get("sample") or {},
+            "rule_pack": manifest.get("rule_pack") or attack.get("rule_pack") or {},
+            "sample_class": scope.get("sample_class") or {},
+            "channel_visibility": scope.get("channel_visibility") or {},
+            "analysis_limitations": scope.get("analysis_limitations") or [],
+            "coverage_verdict": scope.get("coverage_verdict") or {},
+            "rule_assessability": scope.get("rule_assessability") or [],
+            "findings": findings,
+            "finding_instances": findings,
+            "behavior_rollups": rollups,
+            "instructions": _jsonl(archive.read("assembly.jsonl")),
+            "pcode_analysis": evidence.get("pcode_analysis") or {},
+            "evidence_graph": evidence.get("evidence_graph") or {},
+            "breakpoint_candidates": breakpoints,
+            "dynamic_api_resolutions": dynamic_api.get("resolutions") or [],
+            "dynamic_api_invocations": dynamic_api.get("invocations") or [],
+            "observables": observables,
+            "_benchmark_artifact": {
+                "kind": "full_corpus", "path": path.name,
+                "corpus_schema_version": manifest.get("schema_version"),
+                "capture_provenance": manifest.get("capture_provenance") or "unknown",
+            },
+        }
+
+
+def validate_complete_result(result: Mapping[str, Any]) -> List[str]:
+    reasons: List[str] = []
+    for field, expected_type in REQUIRED_RESULT_FIELDS.items():
+        if field not in result:
+            reasons.append("missing_field:%s" % field)
+        elif not isinstance(result.get(field), expected_type):
+            reasons.append("wrong_type:%s:%s" % (field, expected_type.__name__))
+    if isinstance(result.get("channel_visibility"), Mapping):
+        required_channels = {
+            "code_visibility", "direct_api_calls", "direct_cfg", "plaintext_strings",
+            "dynamic_api_resolution", "dynamic_api_invocations", "high_pcode",
+        }
+        for channel in sorted(required_channels - set(result.get("channel_visibility") or {})):
+            reasons.append("missing_channel:%s" % channel)
+        for channel, row in (result.get("channel_visibility") or {}).items():
+            if not isinstance(row, Mapping) or not row.get("behavioral_coverage") or not row.get("parse_integrity"):
+                reasons.append("invalid_channel:%s" % channel)
+    findings = result.get("findings")
+    instances = result.get("finding_instances")
+    if isinstance(findings, list) and isinstance(instances, list):
+        if [row.get("id") for row in findings] != [row.get("id") for row in instances]:
+            reasons.append("finding_instances_mismatch")
+    if isinstance(result.get("rule_assessability"), list) and not result.get("rule_assessability"):
+        reasons.append("empty_rule_assessability")
+    elif isinstance(result.get("rule_assessability"), list):
+        for index, row in enumerate(result.get("rule_assessability") or []):
+            if not isinstance(row, Mapping) or not row.get("rule_id") or row.get("status") not in ASSESSABILITY_RANK:
+                reasons.append("invalid_rule_assessability:%d" % index)
+    if isinstance(result.get("coverage_verdict"), Mapping) and not result.get("coverage_verdict"):
+        reasons.append("empty_coverage_verdict")
+    elif isinstance(result.get("coverage_verdict"), Mapping) and not result.get("coverage_verdict", {}).get("overall"):
+        reasons.append("coverage_verdict_missing_overall")
+    sample = result.get("sample") or {}
+    if isinstance(sample, Mapping) and not sample.get("sha256"):
+        reasons.append("sample_missing_sha256")
+    rule_pack = result.get("rule_pack") or {}
+    if isinstance(rule_pack, Mapping):
+        if not rule_pack.get("version"):
+            reasons.append("rule_pack_missing_version")
+        if not rule_pack.get("content_sha256"):
+            reasons.append("rule_pack_missing_content_sha256")
+    sample_class = result.get("sample_class") or {}
+    if isinstance(sample_class, Mapping):
+        if not (sample_class.get("packing") or {}).get("status"):
+            reasons.append("sample_class_missing_packing_status")
+        for field in ("code_visibility_class", "api_visibility_class"):
+            if not sample_class.get(field):
+                reasons.append("sample_class_missing:%s" % field)
+    pcode = result.get("pcode_analysis") or {}
+    if isinstance(pcode, Mapping):
+        for field in ("shared_value_evidence", "identity_collisions", "stats"):
+            if field not in pcode:
+                reasons.append("pcode_analysis_missing:%s" % field)
+    return reasons
+
+
+def finding_golden_tuple(finding: Mapping[str, Any]) -> Tuple[Any, ...]:
+    return (
+        finding.get("id"), finding.get("rule_id"), finding.get("severity"),
+        finding.get("confidence"), finding.get("function"),
+        tuple(sorted(str(address) for address in (finding.get("addresses") or []))),
+        finding.get("evidence_scope"),
+    )
+
+
+def compare_golden_findings(result: Mapping[str, Any], expected_rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    observed = sorted((finding_golden_tuple(row) for row in result.get("findings") or []), key=repr)
+    expected = sorted((finding_golden_tuple(row) for row in expected_rows), key=repr)
+    return {
+        "frozen_fields": list(GOLDEN_FINDING_FIELDS),
+        "matches": observed == expected,
+        "expected_count": len(expected),
+        "observed_count": len(observed),
+        "missing": [list(row) for row in sorted(set(expected) - set(observed), key=repr)],
+        "unexpected": [list(row) for row in sorted(set(observed) - set(expected), key=repr)],
+    }
 
 
 def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[str, Any]:
@@ -188,6 +434,18 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         for key, expected_value in sorted(expected_scope.items())
         if observed_scope.get(key) != expected_value
     ]
+    expected_channels = dict(case.get("expected_channel_visibility") or {})
+    observed_channels = result.get("channel_visibility") or {}
+    channel_visibility_mismatches = []
+    for channel, expected_status in sorted(expected_channels.items()):
+        observed = observed_channels.get(channel)
+        observed_status = (
+            observed.get("behavioral_coverage") if isinstance(observed, Mapping) else observed
+        )
+        if observed_status != expected_status:
+            channel_visibility_mismatches.append({
+                "channel": channel, "expected": expected_status, "observed": observed_status,
+            })
 
     by_rule = Counter(str(item.get("rule_id") or "unknown") for item in behavior_findings)
     duplicate_excess = sum(max(0, count - int(case.get("max_findings_per_behavior", 1))) for count in by_rule.values())
@@ -195,6 +453,7 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
     total_finding_count = len(findings)
 
     invalid_breakpoints: List[Dict[str, Any]] = []
+    all_sites = _instruction_sites(result)
     call_sites = _instruction_call_sites(result)
     for finding in findings:
         for evidence in finding.get("evidence_calls") or []:
@@ -212,23 +471,31 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
             ):
                 invalid_breakpoints.append({"finding": finding.get("id"), "evidence": evidence})
 
+    findings_by_id = {str(finding.get("id")): finding for finding in findings if finding.get("id")}
     for candidate in result.get("breakpoint_candidates") or []:
-        if candidate.get("semantic_fallback"):
-            continue
-        address = str(candidate.get("address") or "")
-        instruction = call_sites.get(address)
-        instruction_api = instruction.get("resolved_api") or instruction.get("resolved_target") if instruction else None
-        if (
-            instruction is None
-            or (candidate.get("function") and instruction.get("function") and candidate.get("function") != instruction.get("function"))
-            or (candidate.get("api") and instruction_api and _api_name(candidate.get("api")) != _api_name(instruction_api))
-        ):
-            invalid_breakpoints.append({"breakpoint_candidate": candidate})
+        problem = _breakpoint_problem(candidate, result, all_sites, call_sites, findings_by_id)
+        if problem:
+            invalid_breakpoints.append({"breakpoint_candidate": candidate, "reason": problem})
 
     parameter_attribution_leaks = []
     invalid_parameter_depths = []
+    invalid_finding_depths = []
     for finding in findings:
         finding_function = finding.get("function")
+        legacy_scope = str(finding.get("legacy_evidence_scope") or finding.get("evidence_scope") or "")
+        expected_linked = (
+            legacy_scope.startswith("bounded_interprocedural")
+            or ":interprocedural:" in str(finding.get("id") or "")
+        )
+        try:
+            finding_depth = int(finding.get("chain_depth"))
+        except (TypeError, ValueError):
+            finding_depth = -1
+        if (expected_linked and finding_depth < 1) or (not expected_linked and finding_depth != 0):
+            invalid_finding_depths.append({
+                "finding": finding.get("id"), "chain_depth": finding.get("chain_depth"),
+                "expected": ">=1" if expected_linked else "0",
+            })
         for binding in finding.get("parameter_evidence") or []:
             if not finding_function or binding.get("caller") != finding_function:
                 parameter_attribution_leaks.append({"finding": finding.get("id"), "binding": binding})
@@ -272,6 +539,8 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         failures.append("parameter_evidence_attribution_leak")
     if invalid_parameter_depths:
         failures.append("parameter_evidence_depth_invalid")
+    if invalid_finding_depths:
+        failures.append("finding_chain_depth_invalid")
     if trivial_shared:
         failures.append("trivial_shared_origin_evidence")
     if identity_collisions:
@@ -284,6 +553,8 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         failures.append("assessability_mismatch")
     if scope_mismatches:
         failures.append("scope_detection_mismatch")
+    if channel_visibility_mismatches:
+        failures.append("channel_visibility_mismatch")
 
     return {
         "case_id": case.get("id"),
@@ -309,12 +580,15 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         "expected_scope": expected_scope,
         "observed_scope": observed_scope,
         "scope_mismatches": scope_mismatches,
+        "expected_channel_visibility": expected_channels,
+        "channel_visibility_mismatches": channel_visibility_mismatches,
         "runtime_finding_count": runtime_count,
         "total_finding_count": total_finding_count,
         "duplicate_excess": duplicate_excess,
         "invalid_breakpoint_count": len(invalid_breakpoints),
         "parameter_attribution_leak_count": len(parameter_attribution_leaks),
         "invalid_parameter_depth_count": len(invalid_parameter_depths),
+        "invalid_finding_depth_count": len(invalid_finding_depths),
         "trivial_shared_origin_count": len(trivial_shared),
         "identity_collision_count": len(identity_collisions),
         "passed": not failures,
@@ -326,15 +600,27 @@ def evaluate_suite(
     results: Mapping[str, Mapping[str, Any]],
     cases: Iterable[Mapping[str, Any]],
     required_result_schema: Optional[str] = None,
+    load_errors: Optional[Mapping[str, str]] = None,
+    golden: Optional[Mapping[str, Any]] = None,
+    closure_required_provenance: str = NATIVE_CAPTURE_PROVENANCE,
 ) -> Dict[str, Any]:
     reports = []
     missing_results = []
     stale_results = []
+    incomplete_results = []
+    golden_mismatches = []
+    closure_blockers = []
     for case in cases:
         result_name = str(case.get("result_file") or "")
         result = results.get(result_name)
         if result is None:
-            missing_results.append({"case_id": case.get("id"), "result_file": result_name})
+            if load_errors and result_name in load_errors:
+                incomplete_results.append({
+                    "case_id": case.get("id"), "result_file": result_name,
+                    "reasons": [load_errors[result_name]],
+                })
+            else:
+                missing_results.append({"case_id": case.get("id"), "result_file": result_name})
             continue
         observed_schema = str(result.get("schema_version") or "")
         if required_result_schema and observed_schema != required_result_schema:
@@ -345,6 +631,36 @@ def evaluate_suite(
                 "observed_schema": observed_schema or None,
             })
             continue
+        incomplete_reasons = validate_complete_result(result)
+        if incomplete_reasons:
+            incomplete_results.append({
+                "case_id": case.get("id"), "result_file": result_name,
+                "reasons": incomplete_reasons,
+            })
+            continue
+        observed_provenance = str(result.get("capture_provenance") or "unknown")
+        if observed_provenance != closure_required_provenance:
+            closure_blockers.append({
+                "case_id": case.get("id"), "result_file": result_name,
+                "required_capture_provenance": closure_required_provenance,
+                "observed_capture_provenance": observed_provenance,
+            })
+        if golden:
+            golden_rows = (golden.get("samples") or {}).get(str(case.get("id")))
+            if golden_rows is not None:
+                comparison = compare_golden_findings(result, golden_rows)
+                source = (golden.get("source_artifacts") or {}).get(str(case.get("id"))) or {}
+                expected_sha = str(source.get("sample_sha256") or "")
+                observed_sha = str((result.get("sample") or {}).get("sha256") or "")
+                if expected_sha and observed_sha != expected_sha:
+                    comparison["matches"] = False
+                    comparison["sample_sha256_mismatch"] = {
+                        "expected": expected_sha, "observed": observed_sha or None,
+                    }
+                if not comparison["matches"]:
+                    golden_mismatches.append({
+                        "case_id": case.get("id"), "result_file": result_name, **comparison,
+                    })
         reports.append(evaluate_result(result, case))
     return {
         "schema_version": BENCHMARK_SCHEMA_VERSION,
@@ -353,6 +669,16 @@ def evaluate_suite(
         "failed_count": sum(1 for item in reports if not item["passed"]),
         "missing_results": missing_results,
         "stale_results": stale_results,
+        "incomplete_results": incomplete_results,
+        "golden_mismatches": golden_mismatches,
+        "wave_closure": {
+            "required_capture_provenance": closure_required_provenance,
+            "eligible": not any((
+                missing_results, stale_results, incomplete_results, closure_blockers,
+                golden_mismatches, [item for item in reports if not item["passed"]],
+            )),
+            "blockers": closure_blockers,
+        },
         "cases": reports,
     }
 
@@ -361,25 +687,40 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate semantic results against behavior-level ground truth")
     parser.add_argument("--ground-truth", required=True)
     parser.add_argument("--results-dir", required=True)
+    parser.add_argument("--golden")
+    parser.add_argument("--closure-check", action="store_true", help="Fail unless every case is a native v12 capture")
     parser.add_argument("--out")
     args = parser.parse_args()
     truth = json.loads(Path(args.ground_truth).read_text(encoding="utf-8"))
     results_dir = Path(args.results_dir)
-    results = {
-        path.name: json.loads(path.read_text(encoding="utf-8"))
-        for path in results_dir.glob("*.json")
-    }
+    results: Dict[str, Dict[str, Any]] = {}
+    load_errors: Dict[str, str] = {}
+    for path in sorted([*results_dir.glob("*.json"), *results_dir.glob("*.zip")]):
+        try:
+            results[path.name] = load_result_artifact(path)
+        except (OSError, ValueError, KeyError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
+            load_errors[path.name] = str(exc)
+    golden = json.loads(Path(args.golden).read_text(encoding="utf-8")) if args.golden else None
     report = evaluate_suite(
         results,
         truth.get("cases") or [],
         required_result_schema=truth.get("required_result_schema"),
+        load_errors=load_errors,
+        golden=golden,
+        closure_required_provenance=truth.get("closure_required_capture_provenance") or NATIVE_CAPTURE_PROVENANCE,
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.out:
         Path(args.out).write_text(rendered, encoding="utf-8")
     else:
         print(rendered, end="")
-    return 1 if report["failed_count"] or report["missing_results"] or report["stale_results"] else 0
+    failed = any((
+        report["failed_count"], report["missing_results"], report["stale_results"],
+        report["incomplete_results"], report["golden_mismatches"],
+    ))
+    if args.closure_check and not report["wave_closure"]["eligible"]:
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

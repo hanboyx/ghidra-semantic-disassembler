@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES, rule_matches, _bounded_parameter_links
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB, get_api_knowledge
 from rule_loader import rule_apis
-from schemas import SemanticDisasmResult
+from schemas import FridaScopeSessionV2, SemanticDisasmResult
 
 raw = json.loads((ROOT / "examples" / "sample_raw_ghidra.json").read_text())
 out = enrich(raw)
@@ -727,6 +727,8 @@ assert linked_injection["pcode_analysis"]["function_parameter_uses"]
 assert all(binding["caller"] == "main" for binding in linked_injection_finding["parameter_evidence"])
 assert all(binding.get("linked_parameter_uses") for binding in linked_injection_finding["parameter_evidence"])
 assert all(binding["chain_depth"] == 1 and binding["max_chain_depth"] == 3 for binding in linked_injection_finding["parameter_evidence"])
+assert linked_injection_finding["finding_scope"] == "behavior_candidate"
+assert linked_injection_finding["chain_depth"] >= 1
 assert linked_injection_finding["confidence_model"]["parameter_chain_depth"] == 1
 assert all(
     binding.get("caller") == finding.get("function")
@@ -908,13 +910,53 @@ assert "adaptive_deep_function_limit" in exporter_source
 assert "coverage_of_all_functions_percent" in exporter_source
 assert "coverage_of_prioritized_candidates_percent" in exporter_source
 assert "skipped_priority_functions" in exporter_source
+runner_source = (ROOT / "runner" / "run_ghidra_export.py").read_text(encoding="utf-8")
+assert '"--pe-metadata-out"' in runner_source
+assert '"pe_metadata_output": str(pe_metadata_out)' in runner_source
 
 # -- v12 channel-aware coverage and evidence contracts ----------------------
 assert out["finding_instances"] == out["findings"]
+session_payload = {
+    "schema_version": "fridascope.session.v2",
+    "source_schema_version": out["schema_version"],
+    "capture_provenance": out["capture_provenance"],
+    "engine": out["engine"], "rule_pack": out["rule_pack"], "sample": out["sample"],
+    "sample_class": out["sample_class"], "channel_visibility": out["channel_visibility"],
+    "analysis_limitations": out["analysis_limitations"], "coverage_verdict": out["coverage_verdict"],
+    "rule_assessability": out["rule_assessability"], "behavior_rollups": out["behavior_rollups"],
+    "finding_instances": out["finding_instances"], "findings": out["findings"],
+    "observables": out["observables"], "breakpoint_candidates": out["breakpoint_candidates"],
+}
+FridaScopeSessionV2.model_validate(session_payload)
+try:
+    FridaScopeSessionV2.model_validate({**session_payload, "instructions": out["instructions"]})
+except Exception:
+    pass
+else:
+    raise AssertionError("session v2 must reject instructions")
+frontend_source = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+session_start = frontend_source.index("function exportFridaScope()")
+session_export_source = frontend_source[session_start : frontend_source.index("document.addEventListener('keydown'", session_start)]
+assert "fridascope.session.v2" in session_export_source and "source_schema_version" in session_export_source
+assert "capture_provenance" in session_export_source
+assert "rule_pack_content_sha256" in session_export_source and "rule_pack_version" in session_export_source
+assert "instructions:" not in session_export_source
 assert out["behavior_rollups"] and out["behavior_rollups"][0]["anchor_finding_id"]
 assert out["channel_visibility"]["direct_api_calls"]["parse_integrity"] == "reliable"
 assert out["coverage_verdict"]["not_assessable_is_not_ground_truth"] is True
 assert all(item.get("group_evidence") for item in out["findings"])
+assert all(
+    item.get("chain_depth") >= 1 if ":interprocedural:" in item.get("id", "") else item.get("chain_depth") == 0
+    for item in out["findings"]
+)
+instruction_by_address = {item["address"]: item for item in out["instructions"]}
+finding_by_id = {item["id"]: item for item in out["findings"]}
+for candidate in out["breakpoint_candidates"]:
+    instruction = instruction_by_address[candidate["address"]]
+    assert candidate.get("function") == instruction.get("function")
+    if candidate.get("breakpoint_kind") == "semantic_api":
+        anchor = finding_by_id[candidate["anchor_finding_id"]]
+        assert candidate["anchor_function"] == anchor["function"]
 assert return_finding["evidence_scope"] == "hybrid_partial_parameter"
 assert {item["strongest_scope"] for item in return_finding["group_evidence"]} >= {"topology", "return_linked"}
 

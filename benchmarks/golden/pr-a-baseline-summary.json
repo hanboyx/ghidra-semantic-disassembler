@@ -1,0 +1,35 @@
+{
+  "schema_version": "fridascope.pr_a_baseline_summary.v1",
+  "benchmark_schema_version": "fridascope.semantic_benchmark.v3",
+  "result_schema_version": "fridascope.semantic_disasm.v12",
+  "corpus_schema_version": "ghidra.semantic_ai_corpus.v5",
+  "capture_provenance": "trusted_full_v4_plus_session_capture",
+  "wave_closure_eligible": false,
+  "available_case_count": 5,
+  "passed_case_count": 4,
+  "failed_case_count": 1,
+  "incomplete_result_count": 0,
+  "stale_result_count": 0,
+  "golden_mismatch_count": 0,
+  "invalid_breakpoint_count": 0,
+  "cases": [
+    {"id": "malware-9-dropper", "passed": true, "failures": []},
+    {"id": "malware-brbbot", "passed": false, "failures": ["silent_false_assessable_miss"], "missing_behaviors": ["download_execute"]},
+    {"id": "malware-packed-brbbot-scope-control", "passed": true, "failures": []},
+    {"id": "malware-dynamic-process-injection", "passed": true, "failures": []},
+    {"id": "malware-great-rat", "passed": true, "failures": []}
+  ],
+  "unavailable_cases": [
+    "malware-raas",
+    "malware-getdown",
+    "clean-msvc-console",
+    "clean-msvc-messagebox",
+    "clean-msvc-exception"
+  ],
+  "notes": [
+    "The five available artifacts have zero golden tuple mismatches and zero breakpoint invariant failures.",
+    "Migrated captures are valid only for delta measurement; wave closure requires capture_provenance=native_v12_export.",
+    "The brbbot failure is an existing assessable detection miss and was not hidden by changing the fixture.",
+    "The unavailable cases require original binaries plus Ghidra; the current environment contains neither GHIDRA_HEADLESS nor MSVC Build Tools."
+  ]
+}

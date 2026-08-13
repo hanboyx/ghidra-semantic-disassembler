@@ -5,3 +5,4 @@ __pycache__/
 *.log
 benchmarks/clean_msvc/artifacts/
 benchmarks/results-v12/
+benchmarks/raw_capture/artifacts/

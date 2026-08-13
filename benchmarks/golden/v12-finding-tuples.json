@@ -1,0 +1,789 @@
+{
+  "frozen_fields": [
+    "id",
+    "rule_id",
+    "severity",
+    "confidence",
+    "function",
+    "addresses",
+    "evidence_scope"
+  ],
+  "notes": [
+    "Only the listed fields are frozen for PR-A. finding_scope, anchor_function, chain_depth, and coverage metadata are intentionally outside the detection freeze."
+  ],
+  "source_artifacts": {
+    "malware-9-dropper": {"filename": "9.exe-859082e7f389-semantic-ai-full.zip", "sample_sha256": "859082e7f389991bfabb050b37f3c398a67f6d92b950026fa7e65e6d7d05c9d6"},
+    "malware-brbbot": {"filename": "brbbot.exe-f47060d0f7de-semantic-ai-full.zip", "sample_sha256": "f47060d0f7de5ee651878eb18dd2d24b5003bdb03ef4f49879f448f05034a21e"},
+    "malware-great-rat": {"filename": "great.exe-d4f9ed4b8931-semantic-ai-full.zip", "sample_sha256": "d4f9ed4b89319068fba23adaf8d4242d2848b12bbb9aa4a907c13a0f1342868e"},
+    "malware-packed-brbbot-scope-control": {"filename": "packed_brbbot.exe-f9227a44ea25-semantic-ai-full.zip", "sample_sha256": "f9227a44ea25a7ee8148e2d0532b14bb640f6dc52cb5b22a9f4fa7fa037417fa"},
+    "malware-dynamic-process-injection": {"filename": "processinjection.exe-1c79d02819ea-semantic-ai-full.zip", "sample_sha256": "1c79d02819eade0c7cbc746a9667a5fdbf7bc773f264bb05a7832417ce67408c"}
+  },
+  "samples": {
+    "malware-9-dropper": [
+      {
+        "addresses": [
+          "0x00401286",
+          "0x004012a2"
+        ],
+        "confidence": 92,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00401262",
+        "id": "uac_policy_tamper:FUN_00401262",
+        "rule_id": "uac_policy_tamper",
+        "severity": "high"
+      },
+      {
+        "addresses": [
+          "0x00401113",
+          "0x00401127",
+          "0x00401156"
+        ],
+        "confidence": 90,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00401103",
+        "id": "debug_privilege:FUN_00401103",
+        "rule_id": "debug_privilege",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00401182",
+          "0x00401194",
+          "0x004011a1",
+          "0x004011bf",
+          "0x004011d6"
+        ],
+        "confidence": 86,
+        "evidence_scope": "intraprocedural_direct_parameter",
+        "function": "FUN_00401171",
+        "id": "embedded_resource_drop:FUN_00401171",
+        "rule_id": "embedded_resource_drop",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00401231",
+          "0x00401238"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00401222",
+        "id": "dynamic_api_resolution:FUN_00401222",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x004010d7",
+          "0x004010ea"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00401000",
+        "id": "timestamp_manipulation:FUN_00401000",
+        "rule_id": "timestamp_manipulation",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x004016eb"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00401626",
+        "id": "process_launch:FUN_00401626",
+        "rule_id": "process_launch",
+        "severity": "low"
+      }
+    ],
+    "malware-brbbot": [
+      {
+        "addresses": [
+          "0x14000247a"
+        ],
+        "confidence": 88,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140002230",
+        "id": "registry_persistence:FUN_140002230",
+        "rule_id": "registry_persistence",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x1400011a3",
+          "0x1400011b7",
+          "0x1400011c3",
+          "0x140001252",
+          "0x14000127e",
+          "0x140001297"
+        ],
+        "confidence": 86,
+        "evidence_scope": "intraprocedural_direct_parameter",
+        "function": "FUN_140001150",
+        "id": "embedded_resource_drop:FUN_140001150",
+        "rule_id": "embedded_resource_drop",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x140003359",
+          "0x140003369"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140003300",
+        "id": "dynamic_api_resolution:FUN_140003300",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x140002f76",
+          "0x140002ff5",
+          "0x14000308e"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_140001c10",
+        "id": "http_c2:interprocedural:FUN_140001c10",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x140002f76",
+          "0x140002ff5",
+          "0x14000308e"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_1400027c0",
+        "id": "http_c2:interprocedural:FUN_1400027c0",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x140002201"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140001fb0",
+        "id": "process_launch:FUN_140001fb0",
+        "rule_id": "process_launch",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x1400032ae"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140003100",
+        "id": "process_launch:FUN_140003100",
+        "rule_id": "process_launch",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x140002b62"
+        ],
+        "confidence": 72,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140002940",
+        "id": "crypto_config:FUN_140002940",
+        "rule_id": "crypto_config",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x140002e7a"
+        ],
+        "confidence": 72,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140002c50",
+        "id": "crypto_config:FUN_140002c50",
+        "rule_id": "crypto_config",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x140007707",
+          "0x14000771c"
+        ],
+        "confidence": 45,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "__crtCorExitProcess",
+        "id": "dynamic_api_resolution:__crtCorExitProcess",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "info"
+      },
+      {
+        "addresses": [
+          "0x14000b7c9",
+          "0x14000b7e5",
+          "0x14000b80e",
+          "0x14000b82e",
+          "0x14000b84e",
+          "0x14000b876"
+        ],
+        "confidence": 45,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "__crtMessageBoxW",
+        "id": "dynamic_api_resolution:__crtMessageBoxW",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "info"
+      }
+    ],
+    "malware-dynamic-process-injection": [
+      {
+        "addresses": [
+          "0x140001a0a",
+          "0x140001a1a",
+          "0x140001a2e",
+          "0x140001a3e",
+          "0x140001a52",
+          "0x140001a62",
+          "0x140001a76",
+          "0x140001a86",
+          "0x140001a9a",
+          "0x140001aaa",
+          "0x140001abe",
+          "0x140001ace",
+          "0x140001ae2",
+          "0x140001af2",
+          "0x140001b06",
+          "0x140001b16"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140001000",
+        "id": "dynamic_api_resolution:FUN_140001000",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x1400029c6",
+          "0x1400029d6",
+          "0x1400029ea",
+          "0x1400029fa",
+          "0x140002a0e",
+          "0x140002a1e",
+          "0x140002a32",
+          "0x140002a42",
+          "0x140002a56",
+          "0x140002a66",
+          "0x140002a7a",
+          "0x140002a8a",
+          "0x140002a9e",
+          "0x140002aae",
+          "0x140002ac2",
+          "0x140002ad2"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140001db0",
+        "id": "dynamic_api_resolution:FUN_140001db0",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x14000322a",
+          "0x14000323a",
+          "0x14000324e",
+          "0x14000325e",
+          "0x140003272",
+          "0x140003282",
+          "0x140003296",
+          "0x1400032a6"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140002be0",
+        "id": "dynamic_api_resolution:FUN_140002be0",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x140003c53",
+          "0x140003c60",
+          "0x140003c74",
+          "0x140003c81",
+          "0x140003c95",
+          "0x140003ca2",
+          "0x140003cb6",
+          "0x140003cc3",
+          "0x140003cd7",
+          "0x140003ce4"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_140003350",
+        "id": "dynamic_api_resolution:FUN_140003350",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x140004edf",
+          "0x140004f2f",
+          "0x140004f94",
+          "0x140009fbb",
+          "0x14000a00b",
+          "0x14000a070"
+        ],
+        "confidence": 45,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "try_get_function",
+        "id": "dynamic_api_resolution:try_get_function",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "info"
+      }
+    ],
+    "malware-great-rat": [
+      {
+        "addresses": [
+          "0x00412c28",
+          "0x00412c57",
+          "0x0041de37",
+          "0x0041e7a4",
+          "0x0041e7c4",
+          "0x00432700",
+          "0x00432792"
+        ],
+        "confidence": 86,
+        "evidence_scope": "hybrid_partial_parameter",
+        "function": "FUN_00412c14",
+        "id": "process_injection:interprocedural:FUN_00412c14",
+        "rule_id": "process_injection",
+        "severity": "high"
+      },
+      {
+        "addresses": [
+          "0x0040c02b",
+          "0x0040c057",
+          "0x0040c06e",
+          "0x0040c086"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0040c014",
+        "id": "dynamic_api_resolution:FUN_0040c014",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0040ce36",
+          "0x0040ce57"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0040ce15",
+        "id": "dynamic_api_resolution:FUN_0040ce15",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0041e223",
+          "0x0041e2f9",
+          "0x0041e318",
+          "0x0041e32a",
+          "0x0041e33c",
+          "0x0041e34e",
+          "0x0041e360",
+          "0x0041e372"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0041e1e2",
+        "id": "dynamic_api_resolution:FUN_0041e1e2",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00422105",
+          "0x00422127"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_004220bf",
+        "id": "dynamic_api_resolution:FUN_004220bf",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042492c",
+          "0x0042493d",
+          "0x0042494a",
+          "0x00424957",
+          "0x00424964",
+          "0x00424971",
+          "0x0042497e",
+          "0x0042498b",
+          "0x004249d3",
+          "0x004249de",
+          "0x004249f0",
+          "0x004249fb",
+          "0x00424a07",
+          "0x00424a14",
+          "0x00424a21",
+          "0x00424a2e",
+          "0x00424a3b",
+          "0x00424a48",
+          "0x00424a55"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_004248fa",
+        "id": "dynamic_api_resolution:FUN_004248fa",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00425068",
+          "0x00425074"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0042505a",
+        "id": "dynamic_api_resolution:FUN_0042505a",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042e95e",
+          "0x0042e965"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0042e93f",
+        "id": "dynamic_api_resolution:FUN_0042e93f",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042ed6d",
+          "0x0042ed7d"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0042ed60",
+        "id": "dynamic_api_resolution:FUN_0042ed60",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042ee8c",
+          "0x0042eeab",
+          "0x0042eeb7"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0042ee7b",
+        "id": "dynamic_api_resolution:FUN_0042ee7b",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f638",
+          "0x0042f64b"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0042f627",
+        "id": "dynamic_api_resolution:FUN_0042f627",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00431507",
+          "0x00431527",
+          "0x00431539",
+          "0x0043154b",
+          "0x0043155d"
+        ],
+        "confidence": 84,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_004314f3",
+        "id": "dynamic_api_resolution:FUN_004314f3",
+        "rule_id": "dynamic_api_resolution",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00412cb9",
+          "0x00412dc9"
+        ],
+        "confidence": 80,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00412c9e",
+        "id": "process_discovery:FUN_00412c9e",
+        "rule_id": "process_discovery",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00431fb2",
+          "0x00432116"
+        ],
+        "confidence": 80,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00431f9e",
+        "id": "process_discovery:FUN_00431f9e",
+        "rule_id": "process_discovery",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0041b9e4"
+        ],
+        "confidence": 78,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0041b9db",
+        "id": "keylogging_stealer:FUN_0041b9db",
+        "rule_id": "keylogging_stealer",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0041afe0"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0041ac60",
+        "id": "screenshot_capture:FUN_0041ac60",
+        "rule_id": "screenshot_capture",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00434eab",
+          "0x00434ec1"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00434e73",
+        "id": "screenshot_capture:FUN_00434e73",
+        "rule_id": "screenshot_capture",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00432356",
+          "0x0043243b",
+          "0x00432513"
+        ],
+        "confidence": 72,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00432307",
+        "id": "memory_exec_transition:FUN_00432307",
+        "rule_id": "memory_exec_transition",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00432570",
+          "0x00432599",
+          "0x004325c6"
+        ],
+        "confidence": 72,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00432522",
+        "id": "memory_exec_transition:FUN_00432522",
+        "rule_id": "memory_exec_transition",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x004348f2",
+          "0x00434925"
+        ],
+        "confidence": 72,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_004348dd",
+        "id": "memory_exec_transition:FUN_004348dd",
+        "rule_id": "memory_exec_transition",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_00410dc2",
+        "id": "http_c2:interprocedural:FUN_00410dc2",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_004128cd",
+        "id": "http_c2:interprocedural:FUN_004128cd",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_004134d8",
+        "id": "http_c2:interprocedural:FUN_004134d8",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_00414ef5",
+        "id": "http_c2:interprocedural:FUN_00414ef5",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_00415143",
+        "id": "http_c2:interprocedural:FUN_00415143",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_00417bc8",
+        "id": "http_c2:interprocedural:FUN_00417bc8",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_0041a5ef",
+        "id": "http_c2:interprocedural:FUN_0041a5ef",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_0042f4b8",
+        "id": "http_c2:interprocedural:FUN_0042f4b8",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x0042f144",
+          "0x0042f180",
+          "0x0042f2f0"
+        ],
+        "confidence": 62,
+        "evidence_scope": "bounded_interprocedural_topology",
+        "function": "FUN_0042f6a8",
+        "id": "http_c2:interprocedural:FUN_0042f6a8",
+        "rule_id": "http_c2",
+        "severity": "medium"
+      },
+      {
+        "addresses": [
+          "0x00412fed"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_00412e79",
+        "id": "process_launch:FUN_00412e79",
+        "rule_id": "process_launch",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x0042ede5"
+        ],
+        "confidence": 76,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0042eda0",
+        "id": "process_launch:FUN_0042eda0",
+        "rule_id": "process_launch",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x004337a0",
+          "0x004337fb"
+        ],
+        "confidence": 74,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0043376f",
+        "id": "file_enumeration:FUN_0043376f",
+        "rule_id": "file_enumeration",
+        "severity": "low"
+      },
+      {
+        "addresses": [
+          "0x00433869",
+          "0x00433965"
+        ],
+        "confidence": 74,
+        "evidence_scope": "intraprocedural_direct",
+        "function": "FUN_0043382a",
+        "id": "file_enumeration:FUN_0043382a",
+        "rule_id": "file_enumeration",
+        "severity": "low"
+      }
+    ],
+    "malware-packed-brbbot-scope-control": []
+  },
+  "schema_version": "fridascope.finding_golden.v1",
+  "source_schema_version": "fridascope.semantic_disasm.v12"
+}

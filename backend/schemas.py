@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 class SampleInfo(BaseModel):
     filename: Optional[str] = None
@@ -29,6 +29,7 @@ class Finding(BaseModel):
     evidence_scope: Optional[str] = None
     legacy_evidence_scope: Optional[str] = None
     evidence_scope_summary: Optional[str] = None
+    chain_depth: int = 0
     group_evidence: List[Dict[str, Any]] = Field(default_factory=list)
     assessability: Dict[str, Any] = Field(default_factory=dict)
     parameter_evidence: List[Dict[str, Any]] = Field(default_factory=list)
@@ -105,6 +106,7 @@ class EvidenceGraph(BaseModel):
 
 class SemanticDisasmResult(BaseModel):
     schema_version: str
+    capture_provenance: str = "unknown"
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any] = Field(default_factory=dict)
     sample: SampleInfo
@@ -152,3 +154,40 @@ class SemanticDisasmResult(BaseModel):
     evidence_graph: EvidenceGraph
     breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     raw_stats: Dict[str, Any] = Field(default_factory=dict)
+
+
+class FridaScopeSessionV2(BaseModel):
+    """Bounded UI/navigation projection; deliberately excludes instructions."""
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal["fridascope.session.v2"]
+    source_schema_version: str
+    capture_provenance: str
+    engine: Dict[str, Any]
+    rule_pack: Dict[str, Any]
+    sample: SampleInfo
+    sample_class: Dict[str, Any]
+    channel_visibility: Dict[str, Dict[str, Any]]
+    analysis_limitations: List[Dict[str, Any]]
+    coverage_verdict: Dict[str, Any]
+    rule_assessability: List[Dict[str, Any]]
+    behavior_rollups: List[Dict[str, Any]]
+    finding_instances: List[Finding]
+    observables: List[Dict[str, Any]]
+    findings: List[Finding] = Field(default_factory=list)
+    breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
+    export_mode: Optional[str] = None
+    pipeline: Optional[StaticPipeline] = None
+    deep_analysis: Dict[str, Any] = Field(default_factory=dict)
+    export_warnings: List[Dict[str, Any]] = Field(default_factory=list)
+    raw_stats: Dict[str, Any] = Field(default_factory=dict)
+    pe_metadata: Dict[str, Any] = Field(default_factory=dict)
+    sections: List[Dict[str, Any]] = Field(default_factory=list)
+    analysis_itinerary: Dict[str, Any] = Field(default_factory=dict)
+    call_transitions: List[Dict[str, Any]] = Field(default_factory=list)
+    function_summaries: List[Dict[str, Any]] = Field(default_factory=list)
+    analyst_workflow: Dict[str, Any] = Field(default_factory=dict)
+    executive_summary: Dict[str, Any] = Field(default_factory=dict)
+    behavior_chains: List[Dict[str, Any]] = Field(default_factory=list)
+    iocs: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
+    ioc_function_map: List[Dict[str, Any]] = Field(default_factory=list)
+    api_index: List[Dict[str, Any]] = Field(default_factory=list)
