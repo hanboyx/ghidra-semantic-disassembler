@@ -22,6 +22,8 @@
       "observable_distribution": {
         "registry_path:artifact": 1
       },
+      "resolved_ioc_count": 0,
+      "dual_use_service_count": 0,
       "api_index_count": 31,
       "confidence_distribution": {
         "76": 1,
@@ -59,6 +61,8 @@
         "registry_path:artifact": 1,
         "user_agent:artifact": 1
       },
+      "resolved_ioc_count": 0,
+      "dual_use_service_count": 0,
       "api_index_count": 191,
       "confidence_distribution": {
         "45": 2,
@@ -104,6 +108,8 @@
         "url:ioc": 2,
         "user_agent:artifact": 1
       },
+      "resolved_ioc_count": 6,
+      "dual_use_service_count": 0,
       "api_index_count": 370,
       "confidence_distribution": {
         "62": 9,
@@ -134,6 +140,8 @@
       "instances_by_rule": {},
       "runtime_finding_count": 0,
       "observable_distribution": {},
+      "resolved_ioc_count": 0,
+      "dual_use_service_count": 0,
       "api_index_count": 0,
       "confidence_distribution": {},
       "precision": 1.0,
@@ -157,6 +165,8 @@
       },
       "runtime_finding_count": 1,
       "observable_distribution": {},
+      "resolved_ioc_count": 0,
+      "dual_use_service_count": 0,
       "api_index_count": 122,
       "confidence_distribution": {
         "45": 1,

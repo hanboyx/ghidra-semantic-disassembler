@@ -336,8 +336,10 @@ dynamic-resolution telemetry, and behavior rollup artifacts. v5 adds
 ## PR-B output-quality policy
 
 - Observable templates use distinct `url_template`, `dga_template_candidate`,
-  and `mutex_template` kinds with `role: template`; common third-party
-  infrastructure uses `role: known_service` and confidence no higher than 35.
+  and `mutex_template` kinds with `role: template`. Explicit connectivity-test
+  endpoints use `role: connectivity_probe`; dual-use services stay
+  `role: ioc` with `dual_use_service: true`. An empty `iocs.json` explains that
+  no resolved indicator was observed and points consumers to `observables.json`.
 - The behavior-facing `api_index` excludes CRT helper names even when a noisy
   function classifier labels their owner as user code.
 - Native deep analysis allocates a base High-P-code operation quota to every

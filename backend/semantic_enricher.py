@@ -2580,10 +2580,17 @@ def build_structural_breakpoint_candidates(
 
 PUBLIC_SUFFIX_SNAPSHOT_VERSION = "2026-08-12"
 FORMAT_TOKEN_RE = re.compile(r"%(?:[-+0 #]*\d*(?:\.\d+)?)?[A-Za-z]|\{[A-Za-z0-9_.-]+\}|\$\{[^{}]+\}")
-KNOWN_SERVICE_SUFFIXES = {
+CONNECTIVITY_PROBE_URLS = {
+    "http://www.google.com/webhp", "https://www.google.com/webhp",
+    "http://www.msftconnecttest.com/connecttest.txt", "https://www.msftconnecttest.com/connecttest.txt",
+    "http://www.msftncsi.com/ncsi.txt", "https://www.msftncsi.com/ncsi.txt",
+}
+CONNECTIVITY_PROBE_HOSTS = {"www.msftconnecttest.com", "ipv6.msftncsi.com", "www.msftncsi.com"}
+DUAL_USE_SERVICE_SUFFIXES = {
     "github.com", "githubusercontent.com", "google.com", "microsoft.com", "windows.com",
     "windowsupdate.com", "amazonaws.com", "cloudfront.net", "azureedge.net", "discord.com",
-    "dropbox.com", "telegram.org", "facebook.com", "twitter.com", "x.com",
+    "discordapp.com", "dropbox.com", "telegram.org", "t.me", "pastebin.com", "facebook.com",
+    "twitter.com", "x.com",
 }
 
 
@@ -2633,13 +2640,30 @@ def _is_likely_base64_blob(candidate: str) -> bool:
     return printable_ratio >= 0.70 or _shannon_entropy(decoded) >= 3.0
 
 
-def _is_known_service(value: str) -> bool:
+def _observable_host(value: str) -> str:
     host = value.lower().split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].strip(".")
-    return any(host == suffix or host.endswith("." + suffix) for suffix in KNOWN_SERVICE_SUFFIXES)
+    return host
 
 
-def _observable_policy(kind: str, value: str, confidence: int, role: str) -> Tuple[str, int, str, List[str]]:
-    """Classify templates and common infrastructure without promoting them to IOC."""
+def _is_connectivity_probe(value: str, source_value: Optional[str] = None) -> bool:
+    candidate = value.lower().rstrip("/")
+    source = str(source_value or value).lower().rstrip("/")
+    return (
+        candidate in CONNECTIVITY_PROBE_URLS
+        or source in CONNECTIVITY_PROBE_URLS
+        or _observable_host(candidate) in CONNECTIVITY_PROBE_HOSTS
+    )
+
+
+def _is_dual_use_service(value: str) -> bool:
+    host = _observable_host(value)
+    return any(host == suffix or host.endswith("." + suffix) for suffix in DUAL_USE_SERVICE_SUFFIXES)
+
+
+def _observable_policy(
+    kind: str, value: str, confidence: int, role: str, source_value: Optional[str] = None,
+) -> Tuple[str, int, str, List[str]]:
+    """Separate unresolved templates and probes without suppressing dual-use IOCs."""
     tags: List[str] = []
     has_template = bool(FORMAT_TOKEN_RE.search(value))
     if kind == "url" and has_template:
@@ -2648,8 +2672,10 @@ def _observable_policy(kind: str, value: str, confidence: int, role: str) -> Tup
         return "mutex_template", min(confidence, 45), "template", ["runtime_substitution_required"]
     if kind == "dga_template_candidate":
         return kind, min(confidence, 40), "template", ["runtime_generation_candidate"]
-    if kind in {"url", "domain"} and _is_known_service(value):
-        return kind, min(confidence, 35), "known_service", ["common_infrastructure"]
+    if kind in {"url", "domain"} and _is_connectivity_probe(value, source_value):
+        return kind, min(confidence, 35), "connectivity_probe", ["connectivity_probe"]
+    if kind in {"url", "domain"} and _is_dual_use_service(value):
+        return kind, confidence, role, ["dual_use_service"]
     return kind, confidence, role, tags
 
 
@@ -2684,7 +2710,9 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     def add(kind: str, value: str, item: Dict[str, Any], confidence: int, role: str) -> None:
         normalized = value.strip('.,;:()[]').strip()
-        kind, confidence, role, policy_tags = _observable_policy(kind, normalized, confidence, role)
+        kind, confidence, role, policy_tags = _observable_policy(
+            kind, normalized, confidence, role, str(item.get("value") or normalized),
+        )
         key = (kind, normalized.lower())
         if not normalized:
             return
@@ -2710,6 +2738,7 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             "evidence_addresses": sorted({ref.get("address") for ref in refs if ref.get("address")}, key=hex_int),
             "public_suffix_snapshot": PUBLIC_SUFFIX_SNAPSHOT_VERSION if kind in {"domain", "email", "url"} else None,
             "classification_tags": policy_tags,
+            "dual_use_service": "dual_use_service" in policy_tags,
         }
         by_key[key] = observable
         output.append(observable)
@@ -2761,6 +2790,8 @@ def observables_to_legacy_iocs(observables: List[Dict[str, Any]]) -> Dict[str, L
     out = {"domains": [], "ips": [], "urls": []}
     mapping = {"domain": "domains", "ip": "ips", "url": "urls"}
     for observable in observables:
+        if observable.get("role") != "ioc":
+            continue
         bucket = mapping.get(observable.get("kind"))
         if not bucket:
             continue

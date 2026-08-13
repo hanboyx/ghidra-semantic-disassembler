@@ -27,6 +27,8 @@
         "observable_distribution": {
           "registry_path:artifact": 1
         },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 31,
         "confidence_distribution": {
           "76": 1,
@@ -54,6 +56,8 @@
         "observable_distribution": {
           "registry_path:artifact": 1
         },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 31,
         "confidence_distribution": {
           "76": 1,
@@ -83,6 +87,8 @@
         "rollup_count": 0,
         "runtime_finding_count": 0,
         "api_index_count": 0,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "precision": 0.0,
         "recall": 0.0,
         "unexpected_new_fp_behaviors": []
@@ -110,6 +116,8 @@
           "registry_path:artifact": 1,
           "user_agent:artifact": 1
         },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 191,
         "confidence_distribution": {
           "45": 2,
@@ -140,6 +148,8 @@
           "registry_path:artifact": 1,
           "user_agent:artifact": 1
         },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 143,
         "confidence_distribution": {
           "45": 2,
@@ -220,6 +230,8 @@
         "rollup_count": 0,
         "runtime_finding_count": 0,
         "api_index_count": -48,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "precision": 0.0,
         "recall": 0.0,
         "unexpected_new_fp_behaviors": []
@@ -253,6 +265,8 @@
           "url:ioc": 2,
           "user_agent:artifact": 1
         },
+        "resolved_ioc_count": 6,
+        "dual_use_service_count": 0,
         "api_index_count": 370,
         "confidence_distribution": {
           "62": 9,
@@ -285,13 +299,16 @@
         "runtime_finding_count": 0,
         "observable_distribution": {
           "dga_template_candidate:template": 1,
-          "domain:known_service": 2,
+          "domain:connectivity_probe": 1,
+          "domain:ioc": 1,
           "mutex_template:template": 1,
           "registry_path:artifact": 2,
-          "url:known_service": 1,
+          "url:connectivity_probe": 1,
           "url_template:template": 1,
           "user_agent:artifact": 1
         },
+        "resolved_ioc_count": 1,
+        "dual_use_service_count": 1,
         "api_index_count": 370,
         "confidence_distribution": {
           "62": 9,
@@ -359,6 +376,8 @@
         "rollup_count": 0,
         "runtime_finding_count": 0,
         "api_index_count": 0,
+        "resolved_ioc_count": -5,
+        "dual_use_service_count": 1,
         "precision": 0.0,
         "recall": 0.0,
         "unexpected_new_fp_behaviors": []
@@ -376,6 +395,8 @@
         "instances_by_rule": {},
         "runtime_finding_count": 0,
         "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 0,
         "confidence_distribution": {},
         "precision": 1.0,
@@ -388,6 +409,8 @@
         "instances_by_rule": {},
         "runtime_finding_count": 0,
         "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 0,
         "confidence_distribution": {},
         "precision": 1.0,
@@ -411,6 +434,8 @@
         "rollup_count": 0,
         "runtime_finding_count": 0,
         "api_index_count": 0,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "precision": 0.0,
         "recall": 0.0,
         "unexpected_new_fp_behaviors": []
@@ -430,6 +455,8 @@
         },
         "runtime_finding_count": 1,
         "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 122,
         "confidence_distribution": {
           "45": 1,
@@ -447,6 +474,8 @@
         },
         "runtime_finding_count": 1,
         "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "api_index_count": 58,
         "confidence_distribution": {
           "45": 1,
@@ -538,6 +567,8 @@
         "rollup_count": 0,
         "runtime_finding_count": 0,
         "api_index_count": -64,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
         "precision": 0.0,
         "recall": 0.0,
         "unexpected_new_fp_behaviors": []

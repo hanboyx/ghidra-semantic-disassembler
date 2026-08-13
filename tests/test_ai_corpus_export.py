@@ -112,6 +112,21 @@ assert len(full_files["xrefs.jsonl"].decode("utf-8").splitlines()) == len(analys
 assert json.loads(full_files["resources.json"])["count"] == 1
 assert json.loads(full_files["tls.json"])["callback_count"] == 1
 
+no_ioc = copy.deepcopy(analysis)
+no_ioc["observables"] = [
+    {"kind": "url_template", "role": "template", "value": "https://%s.example.com"},
+    {"kind": "mutex_template", "role": "template", "value": "Global\\agent-%08x"},
+    {"kind": "url", "role": "connectivity_probe", "value": "http://www.google.com/webhp"},
+]
+empty_iocs = json.loads(build_ai_corpus_files(no_ioc, "full")["iocs.json"])
+assert empty_iocs["count"] == 0 and empty_iocs["records"] == []
+assert empty_iocs["reason"] == "no_resolved_indicator"
+assert empty_iocs["see"] == ["observables.json"]
+assert empty_iocs["observed_candidates"] == {
+    "connectivity_probe_count": 1,
+    "templates_by_kind": {"mutex_template": 1, "url_template": 1},
+}
+
 # Compact keeps priority/user functions and one-hop context, not unrelated runtime noise.
 with_runtime = copy.deepcopy(analysis)
 with_runtime["functions"].append({

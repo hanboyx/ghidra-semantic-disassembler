@@ -384,6 +384,38 @@ def _table(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     return {"schema_version": AI_CORPUS_SCHEMA_VERSION, "count": len(records), "records": list(records)}
 
 
+def _ioc_table(observables: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Export resolved indicators, or explain why the resolved set is empty."""
+    rows = [row for row in observables if row.get("role") == "ioc"]
+    table = _table(rows)
+    if rows:
+        return table
+    templates: Dict[str, int] = defaultdict(int)
+    probe_count = 0
+    for row in observables:
+        if row.get("role") == "template":
+            templates[str(row.get("kind") or "unknown_template")] += 1
+        elif row.get("role") == "connectivity_probe":
+            probe_count += 1
+    candidate_parts = ["%d %s" % (count, kind) for kind, count in sorted(templates.items())]
+    if probe_count:
+        candidate_parts.append("%d connectivity probe%s" % (probe_count, "" if probe_count == 1 else "s"))
+    observed = ", ".join(candidate_parts) if candidate_parts else "no unresolved template or probe candidates"
+    table.update({
+        "reason": "no_resolved_indicator",
+        "detail": (
+            "Static IOC extraction completed with no resolved indicator; %s were observed. "
+            "Concrete indicators may require runtime resolution."
+        ) % observed,
+        "see": ["observables.json"],
+        "observed_candidates": {
+            "templates_by_kind": dict(sorted(templates.items())),
+            "connectivity_probe_count": probe_count,
+        },
+    })
+    return table
+
+
 def _summary_markdown(analysis: Mapping[str, Any], records: Sequence[Mapping[str, Any]], mode: str) -> str:
     sample = analysis.get("sample") or {}
     quality = _quality_metrics(analysis, records)
@@ -529,9 +561,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         "behavior-rollups.json": _json_bytes(_table(analysis.get("behavior_rollups") or [])),
         "breakpoint-candidates.json": _json_bytes(_table(analysis.get("breakpoint_candidates") or [])),
         "behavior-chains.json": _json_bytes(_table(analysis.get("behavior_chains") or [])),
-        "iocs.json": _json_bytes(_table([
-            row for row in analysis.get("observables") or [] if row.get("role") == "ioc"
-        ])),
+        "iocs.json": _json_bytes(_ioc_table(analysis.get("observables") or [])),
         "observables.json": _json_bytes(_table(analysis.get("observables") or [])),
         "analyst-workflow.json": _json_bytes(analysis.get("analyst_workflow") or {}),
         "pipeline.json": _json_bytes(analysis.get("pipeline") or {}),

@@ -89,8 +89,11 @@ evidence by themselves. `findings.json` contains site-level instances and
 table containing only observables whose `role` is `ioc`; artifacts such as user
 agents, registry paths, file paths, and candidate encoded blobs remain solely
 in `observables.json`. Observable roles also distinguish `template` and
-`known_service`; consumers should not promote those rows to IOC without runtime
-resolution/context.
+`connectivity_probe`; consumers should not promote those rows to IOC without
+runtime resolution/context. Dual-use services remain `role: ioc` and carry
+`dual_use_service: true` so common hosting, social, and messaging infrastructure
+is not silently suppressed. When the resolved IOC subset is empty, `iocs.json`
+uses `reason: no_resolved_indicator` and summarizes unresolved candidates.
 
 ## UI
 

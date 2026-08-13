@@ -59,6 +59,10 @@ def _calibrated_findings(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, An
 
 def _observable_projection(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     rows = list(rows)
+    source_values = {
+        str(row.get("source_address") or ""): str(row.get("value") or "")
+        for row in rows if row.get("kind") == "url"
+    }
     template_sources = {
         str(row.get("source_address") or "")
         for row in rows
@@ -76,8 +80,12 @@ def _observable_projection(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, 
         # reclassify only when the stored observable itself contains a token.
         projected_kind, confidence, role, tags = _observable_policy(
             kind, value, int(row.get("confidence") or 0), str(row.get("role") or "artifact"),
+            source_values.get(str(row.get("source_address") or ""), value),
         )
-        row.update({"kind": projected_kind, "confidence": confidence, "role": role, "classification_tags": tags})
+        row.update({
+            "kind": projected_kind, "confidence": confidence, "role": role,
+            "classification_tags": tags, "dual_use_service": "dual_use_service" in tags,
+        })
         output.append(row)
     return output
 
@@ -132,6 +140,8 @@ def measure(corpus: Path, case: Mapping[str, Any]) -> Dict[str, Any]:
             "instances_by_rule": dict(sorted(Counter(row.get("rule_id") for row in findings_before).items())),
             "runtime_finding_count": sum(row.get("finding_scope") == "runtime_context" for row in findings_before),
             "observable_distribution": dict(sorted(Counter("%s:%s" % (row.get("kind"), row.get("role")) for row in observables_before).items())),
+            "resolved_ioc_count": sum(row.get("role") == "ioc" for row in observables_before),
+            "dual_use_service_count": sum(bool(row.get("dual_use_service")) for row in observables_before),
             "api_index_count": len(api_before),
             "confidence_distribution": dict(sorted(Counter(row.get("confidence") for row in findings_before).items())),
             **_behavior_metrics(findings_before, case),
@@ -141,6 +151,8 @@ def measure(corpus: Path, case: Mapping[str, Any]) -> Dict[str, Any]:
             "instances_by_rule": dict(sorted(Counter(row.get("rule_id") for row in findings_after).items())),
             "runtime_finding_count": sum(row.get("finding_scope") == "runtime_context" for row in findings_after),
             "observable_distribution": dict(sorted(Counter("%s:%s" % (row.get("kind"), row.get("role")) for row in observables_after).items())),
+            "resolved_ioc_count": sum(row.get("role") == "ioc" for row in observables_after),
+            "dual_use_service_count": sum(bool(row.get("dual_use_service")) for row in observables_after),
             "api_index_count": len(api_after),
             "confidence_distribution": dict(sorted(Counter(row.get("confidence") for row in findings_after).items())),
             **_behavior_metrics(findings_after, case),
@@ -165,6 +177,8 @@ def measure(corpus: Path, case: Mapping[str, Any]) -> Dict[str, Any]:
         "rollup_count": report["after"]["rollup_count"] - report["before"]["rollup_count"],
         "runtime_finding_count": report["after"]["runtime_finding_count"] - report["before"]["runtime_finding_count"],
         "api_index_count": report["after"]["api_index_count"] - report["before"]["api_index_count"],
+        "resolved_ioc_count": report["after"]["resolved_ioc_count"] - report["before"]["resolved_ioc_count"],
+        "dual_use_service_count": report["after"]["dual_use_service_count"] - report["before"]["dual_use_service_count"],
         "precision": round(report["after"]["precision"] - report["before"]["precision"], 4),
         "recall": round(report["after"]["recall"] - report["before"]["recall"], 4),
         "unexpected_new_fp_behaviors": sorted(

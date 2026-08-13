@@ -47,4 +47,12 @@ assert [(row["kind"], row["role"]) for row in projected] == [
     ("url_template", "template"), ("dga_template_candidate", "template"),
 ]
 
+service_projection = _observable_projection([
+    {"kind": "domain", "value": "facebook.com", "role": "ioc", "confidence": 80, "source_address": "0x2"},
+    {"kind": "url", "value": "http://www.google.com/webhp", "role": "ioc", "confidence": 90, "source_address": "0x3"},
+    {"kind": "domain", "value": "www.google.com", "role": "ioc", "confidence": 80, "source_address": "0x3"},
+])
+assert service_projection[0]["role"] == "ioc" and service_projection[0]["dual_use_service"] is True
+assert [row["role"] for row in service_projection[1:]] == ["connectivity_probe", "connectivity_probe"]
+
 print("ok")

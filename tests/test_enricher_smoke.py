@@ -508,6 +508,7 @@ observable_result = enrich(regression_raw(
         {"address": "0x500750", "value": "https://%s.example.com/%08x", "xrefs": [{"from": "0x4000d0", "function": "main", "type": "DATA"}]},
         {"address": "0x500760", "value": "Global\\agent-%08x", "xrefs": [{"from": "0x4000e0", "function": "main", "type": "DATA"}]},
         {"address": "0x500770", "value": "https://api.github.com/repos/example", "xrefs": [{"from": "0x4000f0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500780", "value": "http://www.google.com/webhp", "xrefs": [{"from": "0x400100", "function": "main", "type": "DATA"}]},
     ],
 ))
 observables = observable_result["observables"]
@@ -531,7 +532,13 @@ assert observable_result["raw_stats"]["observable_count"] == len(observables)
 assert any(row["kind"] == "url_template" and row["role"] == "template" for row in observables)
 assert any(row["kind"] == "dga_template_candidate" and row["role"] == "template" for row in observables)
 assert any(row["kind"] == "mutex_template" and row["role"] == "template" for row in observables)
-assert any(row["role"] == "known_service" and row["confidence"] <= 35 for row in observables)
+assert any(row["role"] == "connectivity_probe" and row["confidence"] <= 35 for row in observables)
+dual_use = next(row for row in observables if row["value"] == "https://api.github.com/repos/example")
+assert dual_use["role"] == "ioc" and dual_use["dual_use_service"] is True
+assert not any(
+    "google.com/webhp" in str(row.get("value") or "")
+    for values in observable_result["iocs"].values() for row in values
+)
 
 
 def direct_calls(function_name, base, apis):
