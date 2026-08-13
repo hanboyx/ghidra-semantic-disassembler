@@ -40,6 +40,7 @@ assert clean_report["passed"] and clean_report["precision"] == 1.0
 
 malware_result = {
     "schema_version": "fridascope.semantic_disasm.v12",
+    "capture_provenance": "native_v12_export",
     "sample": {"sha256": "sample"},
     "findings": [{
         "id": "uac_policy_tamper:main", "rule_id": "uac_policy_tamper",
@@ -206,6 +207,14 @@ assert "trivial_shared_origin_evidence" in evaluate_result(stack_pointer_result,
 suite = evaluate_suite({"result.json": malware_result}, [{**malware_case, "result_file": "result.json"}])
 assert suite["passed_count"] == 1 and suite["failed_count"] == 0 and not suite["missing_results"]
 assert not suite["incomplete_results"]
+assert suite["wave_closure"]["eligible"]
+
+migrated_suite = evaluate_suite(
+    {"result.json": {**malware_result, "capture_provenance": "trusted_full_v4_plus_session_capture"}},
+    [{**malware_case, "result_file": "result.json"}],
+)
+assert not migrated_suite["wave_closure"]["eligible"]
+assert migrated_suite["wave_closure"]["blockers"][0]["observed_capture_provenance"] == "trusted_full_v4_plus_session_capture"
 
 stale_suite = evaluate_suite(
     {"result.json": {**malware_result, "schema_version": "fridascope.semantic_disasm.v11"}},
@@ -323,6 +332,7 @@ assert not compare_golden_findings(changed_detection, golden_rows)["matches"]
 
 # Full corpus v5 and complete semantic JSON hydrate to the same benchmark result.
 example = json.loads((ROOT / "examples" / "sample_semantic_disasm.json").read_text(encoding="utf-8"))
+example["capture_provenance"] = "native_v12_export"
 example.setdefault("rule_pack", {"version": "test", "content_sha256": "a" * 64})
 example.setdefault("sample_class", {
     "packing": {"status": "not_detected"},

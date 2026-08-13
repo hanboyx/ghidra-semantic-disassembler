@@ -2513,6 +2513,7 @@ function exportFridaScope(){
   const session = {
     schema_version: 'fridascope.session.v2',
     source_schema_version: current.schema_version,
+    capture_provenance: current.capture_provenance ?? 'unknown',
     engine: {
       ...(current.engine ?? {}),
       rule_pack_version: current.engine?.rule_pack_version ?? current.rule_pack?.version ?? null,

@@ -49,3 +49,14 @@ exports, so the repository does not claim those files were archived. Existing
 trusted corpus v4 + session pairs can be upgraded once for PR-A baseline
 measurement with `benchmarks/tools/upgrade_corpus_v4_capture.py`; that tool is
 not a benchmark loader.
+
+## Wave-closure provenance gate
+
+Native enrichment emits `capture_provenance: native_v12_export`. The one-time
+migration tool emits `trusted_full_v4_plus_session_capture`. Migrated captures
+are valid for stable before/after delta measurement, but never for wave
+closure. Run the mechanical gate with `python -m backend.benchmark ...
+--closure-check`.
+
+`wave_closure.eligible` is true only when every configured case is present,
+complete, native, golden-clean, and passes its benchmark thresholds.

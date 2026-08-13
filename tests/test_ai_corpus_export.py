@@ -21,6 +21,7 @@ from backend.exporters.ai_corpus import (
 
 
 analysis = json.loads((ROOT / "examples" / "sample_semantic_disasm.json").read_text(encoding="utf-8"))
+analysis["capture_provenance"] = "native_v12_export"
 analysis["sample"]["executable_path"] = "/tmp/private/sample.exe"
 analysis["sample"]["subsystem"] = "windows_console"
 analysis["pe_metadata"] = {
@@ -66,6 +67,7 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     ]
     manifest = json.loads(archive.read("manifest.json"))
     assert manifest["schema_version"] == AI_CORPUS_SCHEMA_VERSION
+    assert manifest["capture_provenance"] == "native_v12_export"
     assert manifest["mode"] == "compact"
     assert manifest["scope"]["includes_high_pcode"] is False
     assert manifest["scope"]["includes_dynamic_evidence"] is False

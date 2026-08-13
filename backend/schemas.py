@@ -106,6 +106,7 @@ class EvidenceGraph(BaseModel):
 
 class SemanticDisasmResult(BaseModel):
     schema_version: str
+    capture_provenance: str = "unknown"
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any] = Field(default_factory=dict)
     sample: SampleInfo
@@ -160,6 +161,7 @@ class FridaScopeSessionV2(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: Literal["fridascope.session.v2"]
     source_schema_version: str
+    capture_provenance: str
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any]
     sample: SampleInfo

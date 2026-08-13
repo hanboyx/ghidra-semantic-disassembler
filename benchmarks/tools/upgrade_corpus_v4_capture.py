@@ -91,6 +91,7 @@ def upgrade(corpus_path: Path, session_path: Path) -> bytes:
             document["schema_version"] = V5
             files[name] = _json_bytes(document)
     manifest["schema_version"] = V5
+    manifest["capture_provenance"] = "trusted_full_v4_plus_session_capture"
     manifest["migration_provenance"] = {
         "kind": "trusted_full_v4_plus_session_capture",
         "source_corpus": corpus_path.name,

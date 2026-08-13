@@ -3419,6 +3419,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         public_functions.append(item)
     return {
         "schema_version": SCHEMA_VERSION,
+        "capture_provenance": "native_v12_export",
         "engine": {
             "base": "ghidra-headless",
             "enrichment": "semantic-rules-v12-channel-aware-evidence",

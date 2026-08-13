@@ -1,6 +1,7 @@
 {
   "schema_version": "fridascope.semantic_benchmark_ground_truth.v3",
   "required_result_schema": "fridascope.semantic_disasm.v12",
+  "closure_required_capture_provenance": "native_v12_export",
   "notes": [
     "Behavior labels are analyst ground truth and are intentionally separate from rule IDs.",
     "Benchmark inputs are complete semantic JSON documents or full ghidra.semantic_ai_corpus.v5 archives; FridaScope sessions and compact corpora are not benchmark inputs.",

@@ -563,6 +563,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
     manifest = {
         "schema_version": AI_CORPUS_SCHEMA_VERSION,
         "source_schema_version": analysis.get("schema_version"),
+        "capture_provenance": analysis.get("capture_provenance") or "unknown",
         "rule_pack": analysis.get("rule_pack") or {},
         "mode": mode,
         "sample": _corpus_sample(analysis),

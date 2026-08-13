@@ -919,6 +919,7 @@ assert out["finding_instances"] == out["findings"]
 session_payload = {
     "schema_version": "fridascope.session.v2",
     "source_schema_version": out["schema_version"],
+    "capture_provenance": out["capture_provenance"],
     "engine": out["engine"], "rule_pack": out["rule_pack"], "sample": out["sample"],
     "sample_class": out["sample_class"], "channel_visibility": out["channel_visibility"],
     "analysis_limitations": out["analysis_limitations"], "coverage_verdict": out["coverage_verdict"],
@@ -937,6 +938,7 @@ frontend_source = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 session_start = frontend_source.index("function exportFridaScope()")
 session_export_source = frontend_source[session_start : frontend_source.index("document.addEventListener('keydown'", session_start)]
 assert "fridascope.session.v2" in session_export_source and "source_schema_version" in session_export_source
+assert "capture_provenance" in session_export_source
 assert "rule_pack_content_sha256" in session_export_source and "rule_pack_version" in session_export_source
 assert "instructions:" not in session_export_source
 assert out["behavior_rollups"] and out["behavior_rollups"][0]["anchor_finding_id"]

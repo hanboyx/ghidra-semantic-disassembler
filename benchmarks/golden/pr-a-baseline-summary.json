@@ -4,6 +4,7 @@
   "result_schema_version": "fridascope.semantic_disasm.v12",
   "corpus_schema_version": "ghidra.semantic_ai_corpus.v5",
   "capture_provenance": "trusted_full_v4_plus_session_capture",
+  "wave_closure_eligible": false,
   "available_case_count": 5,
   "passed_case_count": 4,
   "failed_case_count": 1,
@@ -27,6 +28,7 @@
   ],
   "notes": [
     "The five available artifacts have zero golden tuple mismatches and zero breakpoint invariant failures.",
+    "Migrated captures are valid only for delta measurement; wave closure requires capture_provenance=native_v12_export.",
     "The brbbot failure is an existing assessable detection miss and was not hidden by changing the fixture.",
     "The unavailable cases require original binaries plus Ghidra; the current environment contains neither GHIDRA_HEADLESS nor MSVC Build Tools."
   ]

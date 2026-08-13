@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 BENCHMARK_SCHEMA_VERSION = "fridascope.semantic_benchmark.v3"
 CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v5"
 SESSION_SCHEMA_VERSION = "fridascope.session.v2"
+NATIVE_CAPTURE_PROVENANCE = "native_v12_export"
 
 # Benchmarking needs the complete evidence surface.  A projected session is a
 # UI hand-off document, and compact corpora intentionally omit instructions.
@@ -253,6 +254,7 @@ def load_result_artifact(path: Path) -> Dict[str, Any]:
         attack = json.loads(archive.read("attack.json"))
         return {
             "schema_version": manifest.get("source_schema_version"),
+            "capture_provenance": manifest.get("capture_provenance") or "unknown",
             "sample": manifest.get("sample") or {},
             "rule_pack": manifest.get("rule_pack") or attack.get("rule_pack") or {},
             "sample_class": scope.get("sample_class") or {},
@@ -273,6 +275,7 @@ def load_result_artifact(path: Path) -> Dict[str, Any]:
             "_benchmark_artifact": {
                 "kind": "full_corpus", "path": path.name,
                 "corpus_schema_version": manifest.get("schema_version"),
+                "capture_provenance": manifest.get("capture_provenance") or "unknown",
             },
         }
 
@@ -599,12 +602,14 @@ def evaluate_suite(
     required_result_schema: Optional[str] = None,
     load_errors: Optional[Mapping[str, str]] = None,
     golden: Optional[Mapping[str, Any]] = None,
+    closure_required_provenance: str = NATIVE_CAPTURE_PROVENANCE,
 ) -> Dict[str, Any]:
     reports = []
     missing_results = []
     stale_results = []
     incomplete_results = []
     golden_mismatches = []
+    closure_blockers = []
     for case in cases:
         result_name = str(case.get("result_file") or "")
         result = results.get(result_name)
@@ -633,6 +638,13 @@ def evaluate_suite(
                 "reasons": incomplete_reasons,
             })
             continue
+        observed_provenance = str(result.get("capture_provenance") or "unknown")
+        if observed_provenance != closure_required_provenance:
+            closure_blockers.append({
+                "case_id": case.get("id"), "result_file": result_name,
+                "required_capture_provenance": closure_required_provenance,
+                "observed_capture_provenance": observed_provenance,
+            })
         if golden:
             golden_rows = (golden.get("samples") or {}).get(str(case.get("id")))
             if golden_rows is not None:
@@ -659,6 +671,14 @@ def evaluate_suite(
         "stale_results": stale_results,
         "incomplete_results": incomplete_results,
         "golden_mismatches": golden_mismatches,
+        "wave_closure": {
+            "required_capture_provenance": closure_required_provenance,
+            "eligible": not any((
+                missing_results, stale_results, incomplete_results, closure_blockers,
+                golden_mismatches, [item for item in reports if not item["passed"]],
+            )),
+            "blockers": closure_blockers,
+        },
         "cases": reports,
     }
 
@@ -668,6 +688,7 @@ def main() -> int:
     parser.add_argument("--ground-truth", required=True)
     parser.add_argument("--results-dir", required=True)
     parser.add_argument("--golden")
+    parser.add_argument("--closure-check", action="store_true", help="Fail unless every case is a native v12 capture")
     parser.add_argument("--out")
     args = parser.parse_args()
     truth = json.loads(Path(args.ground_truth).read_text(encoding="utf-8"))
@@ -686,16 +707,20 @@ def main() -> int:
         required_result_schema=truth.get("required_result_schema"),
         load_errors=load_errors,
         golden=golden,
+        closure_required_provenance=truth.get("closure_required_capture_provenance") or NATIVE_CAPTURE_PROVENANCE,
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.out:
         Path(args.out).write_text(rendered, encoding="utf-8")
     else:
         print(rendered, end="")
-    return 1 if any((
+    failed = any((
         report["failed_count"], report["missing_results"], report["stale_results"],
         report["incomplete_results"], report["golden_mismatches"],
-    )) else 0
+    ))
+    if args.closure_check and not report["wave_closure"]["eligible"]:
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
