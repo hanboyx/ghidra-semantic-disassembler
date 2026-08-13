@@ -97,6 +97,21 @@ RUNTIME_EXACT_NAMES = {
     "try_get_function", "capture_current_context", "capture_previous_context",
     "invoke_watson", "getptd", "localeupdate", "doserrno", "fileno", "unlock_fhandle",
 }
+RUNTIME_API_EXACT_NORMALIZED = {
+    "lock", "unlock", "read", "write", "close", "flush", "commit", "onexit",
+    "filbuf", "flsbuf", "freebuf", "callnewh", "invalidparameter", "amsgexit",
+    "nmsgwrite", "cinit", "cexit", "heapinit", "ioinit", "mtinit", "mtinitlocks",
+    "initterm", "initterme", "securityinitcookie", "xcpfilter",
+    "mallocbase", "callocbase", "reallocbase", "recallocbase", "freebase", "msizebase",
+    "invokewatson", "getptd", "getptdnoexit", "localeupdate", "doserrno", "fileno",
+    "unlockfhandle", "raiseexc",
+}
+RUNTIME_API_FAMILY_PREFIXES = (
+    "acrt", "scrt", "vcrt", "dcrt", "crt", "guarddispatch", "guardcheck",
+    "securityinit", "reportsecurity", "raiseexc", "registeronexit",
+    "executeonexit", "configureargv", "updatetlocinfo", "setmbcpnolock",
+    "callreport", "sehprolog", "sehepilog",
+)
 TYPE_FIELD_LABEL_RE = re.compile(
     r"^(?:IMAGE_[A-Z0-9_]+|PEB|TEB|DOS_HEADER|NT_HEADERS)(?:_[0-9a-fA-F]+)?(?:_[A-Za-z][A-Za-z0-9_]*)?$",
     re.I,
@@ -128,6 +143,17 @@ def classify_code_object(obj: Dict[str, Any]) -> str:
     if section_class == "code" or section in {".text", "text", "code"}:
         return "user_code"
     return "unknown"
+
+
+def is_runtime_api_name(value: Any) -> bool:
+    """Reject CRT helper symbols from the behavior-facing API index."""
+    name = str(value or "").split("!")[-1].split("::")[-1]
+    normalized = re.sub(r"[^a-z0-9]", "", name.lower())
+    return bool(
+        normalized in RUNTIME_API_EXACT_NORMALIZED
+        or normalized.startswith(RUNTIME_API_FAMILY_PREFIXES)
+        or normalized.endswith(("nolock", "crt"))
+    )
 
 
 def code_classification_evidence(obj: Dict[str, Any], code_class: str) -> Dict[str, Any]:
@@ -2553,6 +2579,12 @@ def build_structural_breakpoint_candidates(
     return output[:limit]
 
 PUBLIC_SUFFIX_SNAPSHOT_VERSION = "2026-08-12"
+FORMAT_TOKEN_RE = re.compile(r"%(?:[-+0 #]*\d*(?:\.\d+)?)?[A-Za-z]|\{[A-Za-z0-9_.-]+\}|\$\{[^{}]+\}")
+KNOWN_SERVICE_SUFFIXES = {
+    "github.com", "githubusercontent.com", "google.com", "microsoft.com", "windows.com",
+    "windowsupdate.com", "amazonaws.com", "cloudfront.net", "azureedge.net", "discord.com",
+    "dropbox.com", "telegram.org", "facebook.com", "twitter.com", "x.com",
+}
 
 
 def _public_suffixes() -> Set[str]:
@@ -2601,6 +2633,26 @@ def _is_likely_base64_blob(candidate: str) -> bool:
     return printable_ratio >= 0.70 or _shannon_entropy(decoded) >= 3.0
 
 
+def _is_known_service(value: str) -> bool:
+    host = value.lower().split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].strip(".")
+    return any(host == suffix or host.endswith("." + suffix) for suffix in KNOWN_SERVICE_SUFFIXES)
+
+
+def _observable_policy(kind: str, value: str, confidence: int, role: str) -> Tuple[str, int, str, List[str]]:
+    """Classify templates and common infrastructure without promoting them to IOC."""
+    tags: List[str] = []
+    has_template = bool(FORMAT_TOKEN_RE.search(value))
+    if kind == "url" and has_template:
+        return "url_template", min(confidence, 45), "template", ["runtime_substitution_required"]
+    if kind == "mutex" and has_template:
+        return "mutex_template", min(confidence, 45), "template", ["runtime_substitution_required"]
+    if kind == "dga_template_candidate":
+        return kind, min(confidence, 40), "template", ["runtime_generation_candidate"]
+    if kind in {"url", "domain"} and _is_known_service(value):
+        return kind, min(confidence, 35), "known_service", ["common_infrastructure"]
+    return kind, confidence, role, tags
+
+
 def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     domain_re = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
     ip_re = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
@@ -2631,7 +2683,8 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
         return refs
 
     def add(kind: str, value: str, item: Dict[str, Any], confidence: int, role: str) -> None:
-        normalized = value.strip('.,;:()[]{}').strip()
+        normalized = value.strip('.,;:()[]').strip()
+        kind, confidence, role, policy_tags = _observable_policy(kind, normalized, confidence, role)
         key = (kind, normalized.lower())
         if not normalized:
             return
@@ -2656,19 +2709,27 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             "functions": sorted({ref.get("function") for ref in refs if ref.get("function")}),
             "evidence_addresses": sorted({ref.get("address") for ref in refs if ref.get("address")}, key=hex_int),
             "public_suffix_snapshot": PUBLIC_SUFFIX_SNAPSHOT_VERSION if kind in {"domain", "email", "url"} else None,
+            "classification_tags": policy_tags,
         }
         by_key[key] = observable
         output.append(observable)
 
     for s in raw.get("strings", []):
         val = str(s.get("value", ""))
+        has_template = bool(FORMAT_TOKEN_RE.search(val))
         for match in url_re.finditer(val):
             add("url", match.group(0), s, 90, "ioc")
         for match in ip_re.finditer(val):
             add("ip", match.group(0), s, 90, "ioc")
         for match in email_re.finditer(val):
             add("email", match.group(0), s, 85, "ioc")
+        template_domain_added = False
+        if has_template and re.search(r"(?i)(?:%[-+0 #0-9.]*[a-z]|\{[^{}]+\}|\$\{[^{}]+\})[^\s/]*\.[a-z]{2,}", val):
+            add("dga_template_candidate", val, s, 40, "template")
+            template_domain_added = True
         for match in domain_re.finditer(val):
+            if template_domain_added:
+                continue
             candidate = match.group(0).lower().strip(".")
             matched_suffix = next((suffix for suffix in suffixes if candidate == suffix or candidate.endswith("." + suffix)), None)
             if matched_suffix:
@@ -3233,6 +3294,41 @@ def attach_group_evidence(findings: List[Dict[str, Any]]) -> None:
                 finding["analyst_guidance"]["confidence_note"] = reason
 
 
+def calibrate_link_coverage_confidence(findings: List[Dict[str, Any]]) -> None:
+    """Penalize interprocedural claims when only part of the rule is value-linked."""
+    for finding in findings:
+        model = finding.get("confidence_model") or {}
+        if not model.get("parameter_or_return_link") or ":interprocedural:" not in str(finding.get("id") or ""):
+            continue
+        required = int(model.get("required_group_count") or 0)
+        linked = int(model.get("parameter_linked_group_count") or 0)
+        if required <= 0 or linked >= required:
+            continue
+        if any(factor.get("factor") == "partial_parameter_link_coverage" for factor in model.get("factors") or []):
+            continue
+        coverage = linked / float(required)
+        penalty = int(math.ceil((1.0 - coverage) * 8.0))
+        previous = int(finding.get("confidence") or model.get("final_confidence") or 0)
+        calibrated = max(40, previous - penalty)
+        finding["confidence"] = calibrated
+        model["final_confidence"] = calibrated
+        model.setdefault("factors", []).append({
+            "factor": "partial_parameter_link_coverage", "effect": -penalty,
+            "linked_group_count": linked, "required_group_count": required,
+            "coverage": round(coverage, 4),
+        })
+        reason = (
+            "%d/%d rule stages have bounded parameter/return evidence; confidence is reduced from %d to %d. "
+            "Unlinked stages remain direct/topology evidence and require runtime confirmation."
+            % (linked, required, previous, calibrated)
+        )
+        finding["confidence_reason"] = reason
+        if isinstance(finding.get("evidence_model"), dict):
+            finding["evidence_model"]["confidence_reason"] = reason
+        if finding.get("analyst_guidance"):
+            finding["analyst_guidance"]["confidence_note"] = reason
+
+
 def _finding_resource_identities(finding: Dict[str, Any]) -> Set[str]:
     identities = set()
     for parameter in finding.get("parameter_evidence") or []:
@@ -3366,6 +3462,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         if finding.get("chain_depth") is None:
             finding["chain_depth"] = 0
     attach_group_evidence(findings)
+    calibrate_link_coverage_confidence(findings)
     for finding in findings:
         finding["assessability"] = assessability_by_rule.get(str(finding.get("rule_id") or ""), {})
     findings.sort(key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), -int(f.get("confidence", 0)), hex_int(f.get("function_entry")), f.get("function") or ""))
@@ -3387,7 +3484,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     for c in ctx.values():
         if c.get("function", {}).get("code_class") == "compiler_runtime":
             continue
-        api_counter.update(c["apis"])
+        api_counter.update(api for api in c["apis"] if not is_runtime_api_name(api))
     observables = extract_observables(raw)
     iocs = observables_to_legacy_iocs(observables)
     ioc_function_map = build_ioc_function_map(raw, ctx, iocs)

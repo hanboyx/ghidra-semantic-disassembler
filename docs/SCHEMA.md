@@ -332,3 +332,16 @@ adds explicit function-parameter-to-API-use facts and defines `iocs.json` as
 the `role: ioc` subset of `observables.json`. v4 added channel-aware scope,
 dynamic-resolution telemetry, and behavior rollup artifacts. v5 adds
 `breakpoint-candidates.json` so a full corpus is a valid benchmark artifact.
+
+## PR-B output-quality policy
+
+- Observable templates use distinct `url_template`, `dga_template_candidate`,
+  and `mutex_template` kinds with `role: template`; common third-party
+  infrastructure uses `role: known_service` and confidence no higher than 35.
+- The behavior-facing `api_index` excludes CRT helper names even when a noisy
+  function classifier labels their owner as user code.
+- Native deep analysis allocates a base High-P-code operation quota to every
+  selected function and distributes the remainder by candidate score. Unused
+  quota carries forward; the global and per-function caps remain hard.
+- Interprocedural findings with partial value linkage receive a deterministic
+  confidence penalty of `ceil((1 - linked_groups / required_groups) * 8)`.

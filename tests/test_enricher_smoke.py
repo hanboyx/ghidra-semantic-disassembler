@@ -6,7 +6,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES, rule_matches, _bounded_parameter_links
+from semantic_enricher import (
+    enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES,
+    rule_matches, _bounded_parameter_links, calibrate_link_coverage_confidence,
+)
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB, get_api_knowledge
 from rule_loader import rule_apis
 from schemas import FridaScopeSessionV2, SemanticDisasmResult
@@ -502,6 +505,9 @@ observable_result = enrich(regression_raw(
         {"address": "0x500720", "value": "UnhandledExceptionFilter", "xrefs": [{"from": "0x4000a0", "function": "main", "type": "DATA"}]},
         {"address": "0x500730", "value": "CreateToolhelp32Snapshot", "xrefs": [{"from": "0x4000b0", "function": "main", "type": "DATA"}]},
         {"address": "0x500740", "value": "GetSystemWow64DirectoryA", "xrefs": [{"from": "0x4000c0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500750", "value": "https://%s.example.com/%08x", "xrefs": [{"from": "0x4000d0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500760", "value": "Global\\agent-%08x", "xrefs": [{"from": "0x4000e0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500770", "value": "https://api.github.com/repos/example", "xrefs": [{"from": "0x4000f0", "function": "main", "type": "DATA"}]},
     ],
 ))
 observables = observable_result["observables"]
@@ -522,6 +528,10 @@ assert not any(
     for row in observables
 ), "plain API identifiers must never be classified as Base64"
 assert observable_result["raw_stats"]["observable_count"] == len(observables)
+assert any(row["kind"] == "url_template" and row["role"] == "template" for row in observables)
+assert any(row["kind"] == "dga_template_candidate" and row["role"] == "template" for row in observables)
+assert any(row["kind"] == "mutex_template" and row["role"] == "template" for row in observables)
+assert any(row["role"] == "known_service" and row["confidence"] <= 35 for row in observables)
 
 
 def direct_calls(function_name, base, apis):
@@ -571,6 +581,27 @@ assert crt_finding["finding_scope"] == "runtime_context"
 assert crt_finding["severity"] == "info" and crt_finding["exclude_from_rollups"] is True
 assert crt_resolver["executive_summary"]["top_behaviors"] == []
 assert crt_resolver["api_index"] == [], "compiler-runtime APIs must not pollute the user-code API index"
+
+crt_api_pollution = enrich(regression_raw([
+    fn("main", "0x401200", ["doserrno", "LocaleUpdate", "fileno", "acrt_call_reportfault", "CreateFileW"])
+]))
+assert crt_api_pollution["api_index"] == [{"api": "CreateFileW", "function_count": 1}]
+
+partial_confidence = [{
+    "id": "process_injection:interprocedural:root", "confidence": 86,
+    "confidence_model": {
+        "parameter_or_return_link": True, "required_group_count": 4,
+        "parameter_linked_group_count": 1, "final_confidence": 86,
+    },
+    "evidence_model": {},
+    "analyst_guidance": {},
+}]
+calibrate_link_coverage_confidence(partial_confidence)
+assert partial_confidence[0]["confidence"] == 80
+assert partial_confidence[0]["confidence_model"]["factors"][0]["factor"] == "partial_parameter_link_coverage"
+assert partial_confidence[0]["evidence_model"]["confidence_reason"] == partial_confidence[0]["confidence_reason"]
+calibrate_link_coverage_confidence(partial_confidence)
+assert partial_confidence[0]["confidence"] == 80, "confidence calibration must be idempotent"
 
 dropper = enrich(regression_raw([
     fn("drop_resource", "0x402000", ["FindResourceA", "LoadResource", "SizeofResource", "CreateFileA", "WriteFile"])

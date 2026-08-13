@@ -88,7 +88,9 @@ evidence by themselves. `findings.json` contains site-level instances and
 `observables.json` contains all extracted static observables. `iocs.json` is a
 table containing only observables whose `role` is `ioc`; artifacts such as user
 agents, registry paths, file paths, and candidate encoded blobs remain solely
-in `observables.json`.
+in `observables.json`. Observable roles also distinguish `template` and
+`known_service`; consumers should not promote those rows to IOC without runtime
+resolution/context.
 
 ## UI
 

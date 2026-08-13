@@ -12,6 +12,7 @@ import os
 import hashlib
 import re
 import time
+from deep_budget import allocate_operation_quotas
 
 RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
 
@@ -877,15 +878,32 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
         if not function.isExternal():
             ghidra_functions.setdefault(safe(function.getName()), function)
     started = time.time()
-    for name in selected_names:
+    quota_plan = allocate_operation_quotas(
+        [(name, ((items.get(name) or {}).get("deep_analysis") or {}).get("score") or 0) for name in selected_names],
+        EXPORT_LIMITS["deep_total_ops"], EXPORT_LIMITS["deep_per_function_ops"], 128,
+    )
+    carry_ops = 0
+    for selected_index, name in enumerate(selected_names):
+        planned_quota = int(quota_plan.get(name, 0))
         item = items.get(name)
         function = ghidra_functions.get(name)
         if item is None or function is None:
+            carry_ops += planned_quota
             continue
         deep = item.get("deep_analysis") or {}
+        remaining_planned = sum(int(quota_plan.get(later, 0)) for later in selected_names[selected_index + 1:])
+        remaining_global = max(0, EXPORT_LIMITS["deep_total_ops"] - EXPORT_BUDGET["high_pcode_ops"])
+        function_quota = min(
+            EXPORT_LIMITS["deep_per_function_ops"], planned_quota + carry_ops,
+            max(0, remaining_global - remaining_planned),
+        )
+        deep["planned_operation_quota"] = planned_quota
+        deep["operation_quota"] = function_quota
+        carry_ops = max(0, planned_quota + carry_ops - function_quota)
         if time.time() - started >= EXPORT_LIMITS["deep_wall_seconds"]:
             deep["status"] = "skipped_time_budget"
             EXPORT_BUDGET["deep_skipped_budget"] += 1
+            carry_ops += function_quota
             continue
         size = body_size(function.getBody())
         instruction_count, within_limit = function_instruction_preflight(function, EXPORT_LIMITS["deep_max_instructions"])
@@ -894,11 +912,13 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             deep["body_size"] = size
             deep["instruction_count"] = instruction_count
             EXPORT_BUDGET["deep_skipped_complexity"] += 1
+            carry_ops += function_quota
             continue
-        if EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
+        if function_quota <= 0:
             deep["status"] = "skipped_operation_budget"
             EXPORT_BUDGET["deep_skipped_budget"] += 1
             continue
+        operations = []
         try:
             decompiler.toggleSyntaxTree(True)
             result = decompiler.decompileFunction(function, EXPORT_LIMITS["deep_function_timeout"], monitor)
@@ -906,11 +926,11 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             if high is None:
                 deep["status"] = "decompiler_unavailable"
                 EXPORT_BUDGET["deep_failed"] += 1
+                carry_ops += function_quota
                 continue
-            operations = []
             iterator = high.getPcodeOps()
             while iterator.hasNext() and not monitor.isCancelled():
-                if len(operations) >= EXPORT_LIMITS["deep_per_function_ops"] or EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
+                if len(operations) >= function_quota or EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
                     break
                 function_scope = "%s@%s" % (name, safe(item.get("entry") or "unknown"))
                 operations.append(export_pcode_op(iterator.next(), function_scope))
@@ -919,6 +939,7 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             item["high_pcode_complete"] = not iterator.hasNext()
             deep["status"] = "analyzed" if item["high_pcode_complete"] else "analyzed_truncated"
             deep["high_pcode_op_count"] = len(operations)
+            carry_ops += max(0, function_quota - len(operations))
             EXPORT_BUDGET["deep_analyzed"] += 1
             if not item["high_pcode_complete"]:
                 EXPORT_BUDGET["high_pcode_truncated_functions"] += 1
@@ -926,6 +947,7 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             deep["status"] = "failed"
             deep["error"] = safe(exc)
             EXPORT_BUDGET["deep_failed"] += 1
+            carry_ops += max(0, function_quota - len(operations))
         finally:
             try:
                 decompiler.flushCache()
@@ -952,6 +974,7 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
                 "reasons": deep.get("reasons") or [],
             })
     skipped_priority.sort(key=lambda row: (-row["score"], row["entry"], row["function"]))
+    high_signal_threshold = 900
     prioritized_coverage = round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0
     return {
         "status": status,
@@ -967,6 +990,9 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
         "coverage_percent": prioritized_coverage,
         "coverage_percent_deprecated": True,
         "skipped_priority_functions": skipped_priority[:32],
+        "skipped_high_signal_function_count": sum(1 for row in skipped_priority if row["score"] >= high_signal_threshold),
+        "operation_quota_strategy": "base_plus_rank_weight_with_carry",
+        "operation_quota_minimum": 128,
     }
 
 

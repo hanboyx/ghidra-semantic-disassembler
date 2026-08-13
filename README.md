@@ -397,3 +397,9 @@ instruction/P-code evidence required by invariants. See
 [`docs/PR-A-MEASUREMENT-CONTRACT.md`](docs/PR-A-MEASUREMENT-CONTRACT.md) for the
 frozen finding tuple, breakpoint rules, raw-capture workflow, and
 `incomplete_results` contract.
+
+PR-B output-quality deltas are generated with `benchmarks/pr_b_delta.py`.
+Intentional finding-tuple changes require a reason in
+[`benchmarks/golden/pr-b-delta.md`](benchmarks/golden/pr-b-delta.md); the tool
+fails on unapproved changes. Migrated captures remain delta-only, while native
+Ghidra export is required to measure the post-change High-P-code quota outcome.
