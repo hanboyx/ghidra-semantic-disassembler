@@ -148,6 +148,27 @@ def _parameter_ordinal(function: Dict[str, Any], origin: Dict[str, Any]) -> Opti
     return None
 
 
+def _storage_identity(origin: Dict[str, Any]) -> Optional[str]:
+    """Return a conservative identity for a concrete stack/global carrier.
+
+    This deliberately excludes generic registers and SSA temporaries.  A
+    memory carrier is usable only when Ghidra exposes an exact stack offset or
+    RAM address; anything alias-like remains visible in the raw trace but does
+    not support interprocedural evidence.
+    """
+    kind = str(origin.get("origin_kind") or "")
+    if kind not in {"stack_local", "global_data"} or origin.get("identity_collision"):
+        return None
+    space = str(origin.get("space") or ("stack" if kind == "stack_local" else "ram")).lower()
+    value = origin.get("offset") or origin.get("address")
+    if value is None or value == "":
+        return None
+    normalized = _norm_addr(value)
+    if not normalized or normalized == "0x0":
+        return None
+    return "%s:%s:%s" % (space, normalized, str(origin.get("size") or 0))
+
+
 def _identity_signature(varnode: Dict[str, Any]) -> Tuple[str, str]:
     """Describe the recovered semantic identity independently from its public ID."""
     parts = [
@@ -292,6 +313,7 @@ def analyze_pcode(
     producer_index.update(internal_call_index)
     all_api_calls: List[Dict[str, Any]] = []
     internal_calls: List[Dict[str, Any]] = []
+    internal_return_argument_uses: List[Dict[str, Any]] = []
     function_parameter_uses: List[Dict[str, Any]] = []
     function_rows: List[Dict[str, Any]] = []
     origin_uses: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -316,6 +338,41 @@ def analyze_pcode(
             for op in operations
             if _varnode_id(op.get("output")) and _varnode_id(op.get("output")) not in function_collisions
         }
+        operation_order = {str(op.get("id") or ""): index for index, op in enumerate(operations)}
+        memory_writes: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for op_index, op in enumerate(operations):
+            if _op_name(op) != "STORE":
+                continue
+            inputs = op.get("inputs") or []
+            if len(inputs) < 3:
+                continue
+            pointer_origins, _ = _trace_origins(
+                inputs[1], definitions, strings_by_address, producer_index
+            )
+            value_origins, value_trace = _trace_origins(
+                inputs[2], definitions, strings_by_address, producer_index
+            )
+            storage_ids = {
+                storage_id for storage_id in (_storage_identity(origin) for origin in pointer_origins)
+                if storage_id
+            }
+            call_results = [
+                origin for origin in value_origins
+                if origin.get("origin_kind") == "call_result"
+                and origin.get("producer_function") and _is_nontrivial_origin(origin)
+            ]
+            if len(storage_ids) != 1:
+                continue
+            storage_id = next(iter(storage_ids))
+            memory_writes[storage_id].append({
+                "storage_id": storage_id,
+                "carrier_kind": "stack_local" if storage_id.startswith("stack:") else "global_data",
+                "store_address": op.get("address"),
+                "store_pcode_op": op.get("id"),
+                "operation_index": op_index,
+                "value_origin": call_results[0] if len(call_results) == 1 else None,
+                "definition_trace": value_trace,
+            })
         fn_calls = []
         for op in operations:
             if _op_name(op) not in CALL_OPS:
@@ -339,6 +396,25 @@ def analyze_pcode(
                     "origins": origins,
                     "definition_trace": trace,
                 }
+                current_index = operation_order.get(str(op.get("id") or ""), len(operations))
+                carrier_candidates = []
+                for origin in origins:
+                    storage_id = _storage_identity(origin)
+                    if not storage_id:
+                        continue
+                    writes = memory_writes.get(storage_id, [])
+                    # Exactly one write in the whole function is required, it
+                    # must precede the read and carry one proven call result.
+                    # Any other write implies unresolved control-flow/alias
+                    # state and invalidates this carrier as evidence.
+                    if (
+                        len(writes) == 1
+                        and int(writes[0].get("operation_index", -1)) < current_index
+                        and writes[0].get("value_origin")
+                    ):
+                        carrier_candidates.append(writes[0])
+                if len(carrier_candidates) == 1:
+                    argument["carried_call_result"] = carrier_candidates[0]
                 arguments.append(argument)
                 traced_argument_count += 1
                 for origin in origins:
@@ -425,6 +501,43 @@ def analyze_pcode(
                 "evidence_strength": "bounded_caller_argument_binding",
                 "limitations": "Maps a caller argument to a callee parameter ordinal; it does not prove how the callee uses or mutates the value.",
             })
+            binding = parameter_bindings[-1]
+            carried = argument.get("carried_call_result") or {}
+            direct_results = [
+                origin for origin in binding.get("nontrivial_origins", [])
+                if origin.get("origin_kind") == "call_result" and origin.get("producer_function")
+            ]
+            carried_result = carried.get("value_origin") if carried else None
+            candidates = [
+                (origin, "direct_ssa", None) for origin in direct_results
+            ]
+            if carried_result:
+                candidates.append((carried_result, carried.get("carrier_kind"), carried))
+            unique_candidates = {
+                (
+                    str(origin.get("producer_function")), _norm_addr(origin.get("producer_address")),
+                    str(carrier_kind), str((carrier or {}).get("storage_id") or ""),
+                ): (origin, carrier_kind, carrier)
+                for origin, carrier_kind, carrier in candidates
+            }
+            if len(unique_candidates) == 1:
+                origin, carrier_kind, carrier = next(iter(unique_candidates.values()))
+                internal_return_argument_uses.append({
+                    "producer_function": origin.get("producer_function"),
+                    "producer_address": origin.get("producer_address"),
+                    "carrier_function": call.get("caller"),
+                    "carrier_kind": carrier_kind,
+                    "carrier_id": (carrier or {}).get("storage_id") or origin.get("id"),
+                    "store_address": (carrier or {}).get("store_address"),
+                    "consumer_function": call.get("callee"),
+                    "consumer_call_site": call.get("address"),
+                    "consumer_parameter_ordinal": parameter.get("ordinal", index),
+                    "argument_index": index,
+                    "origin": origin,
+                    "evidence_strength": "bounded_internal_return_to_argument",
+                    "chain_depth": 2,
+                    "limitations": "One exact helper return reaches one later helper argument through SSA or a single exact stack/global carrier; runtime reachability and mutation are not proven.",
+                })
 
     internal_return_uses = []
     for call in all_api_calls:
@@ -469,7 +582,7 @@ def analyze_pcode(
         limitations.append("No High P-code was available. Re-run analysis with the v4 Ghidra exporter.")
     limitations.extend([
         "Origin tracing inside a function follows only transparent SSA operations.",
-        "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal and internal return -> caller API use; it is not whole-program symbolic execution.",
+        "Interprocedural evidence is bounded to caller argument -> callee parameter ordinal, internal return -> caller API use, and one exact helper return -> stack/global/SSA carrier -> later helper argument; it is not whole-program symbolic execution.",
         "External API side effects and mutated buffers are not inferred until explicit API effect models are added.",
         "Shared origin evidence does not by itself prove execution order, reachability, or buffer mutation.",
         "Pure numeric constants, stack/frame pointers, anonymous input registers, and unversioned register storage are excluded from shared-value and parameter-link evidence.",
@@ -482,6 +595,7 @@ def analyze_pcode(
         "interprocedural_parameter_bindings": parameter_bindings,
         "function_parameter_uses": function_parameter_uses,
         "internal_return_uses": internal_return_uses,
+        "internal_return_argument_uses": internal_return_argument_uses,
         "shared_value_evidence": shared,
         "identity_collisions": identity_collisions,
         "stats": {
@@ -494,6 +608,7 @@ def analyze_pcode(
             "parameter_binding_count": len(parameter_bindings),
             "function_parameter_use_count": len(function_parameter_uses),
             "internal_return_use_count": len(internal_return_uses),
+            "internal_return_argument_use_count": len(internal_return_argument_uses),
             "traced_argument_count": traced_argument_count,
             "origin_count": total_origins,
             "origin_kind_counts": dict(sorted(origin_kind_counts.items())),
@@ -642,6 +757,48 @@ def build_evidence_graph(
                 provenance={"source": "ghidra_high_pcode", "confidence": "direct"},
             )
 
+    for use in pcode_analysis.get("internal_return_argument_uses", []) or []:
+        producer_call_id = internal_by_site.get((
+            str(use.get("carrier_function") or "unknown"), _norm_addr(use.get("producer_address")),
+        ))
+        consumer_call_id = internal_by_site.get((
+            str(use.get("carrier_function") or "unknown"), _norm_addr(use.get("consumer_call_site")),
+        ))
+        carrier_id = "carrier:%s:%s" % (
+            str(use.get("carrier_function") or "unknown"), str(use.get("carrier_id") or "unknown"),
+        )
+        add_node({
+            "id": carrier_id, "kind": "value_carrier",
+            "label": str(use.get("carrier_id") or use.get("carrier_kind") or "value carrier"),
+            "function": use.get("carrier_function"), "carrier_kind": use.get("carrier_kind"),
+            "store_address": use.get("store_address"),
+            "provenance": {"source": "ghidra_high_pcode", "confidence": "bounded"},
+        })
+        if producer_call_id:
+            add_edge(
+                producer_call_id, carrier_id, "return_stored_in_carrier",
+                provenance={"source": "bounded_return_to_argument", "confidence": "bounded"},
+            )
+        if consumer_call_id:
+            add_edge(
+                carrier_id, consumer_call_id, "carrier_passed_to_internal_call",
+                argument_index=use.get("argument_index"),
+                provenance={"source": "bounded_return_to_argument", "confidence": "bounded"},
+            )
+        ordinal = use.get("consumer_parameter_ordinal", use.get("argument_index"))
+        parameter_id = "parameter:%s:%s" % (str(use.get("consumer_function") or "unknown"), ordinal)
+        add_node({
+            "id": parameter_id, "kind": "function_parameter",
+            "label": "param_%s" % ordinal, "function": use.get("consumer_function"),
+            "ordinal": ordinal,
+            "provenance": {"source": "ghidra_function_signature", "confidence": "direct"},
+        })
+        add_edge(
+            carrier_id, parameter_id, "carrier_flows_to_parameter",
+            argument_index=use.get("argument_index"),
+            provenance={"source": "bounded_return_to_argument", "confidence": "bounded"},
+        )
+
     for finding in findings:
         finding_id = "finding:%s" % finding.get("id")
         add_node({
@@ -667,5 +824,6 @@ def build_evidence_graph(
             "value_origin_node_count": sum(1 for node in node_list if node["kind"] == "value_origin"),
             "internal_call_node_count": sum(1 for node in node_list if node["kind"] == "internal_call"),
             "function_parameter_node_count": sum(1 for node in node_list if node["kind"] == "function_parameter"),
+            "value_carrier_node_count": sum(1 for node in node_list if node["kind"] == "value_carrier"),
         },
     }

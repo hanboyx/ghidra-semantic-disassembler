@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Sequence, Set
 CHANNEL_IDS = (
     "code_visibility",
     "direct_api_calls",
+    "go_named_library_calls",
     "dynamic_api_resolution",
     "dynamic_api_invocations",
     "plaintext_strings",
@@ -39,7 +40,9 @@ PACKER_SECTION_RE = re.compile(
 FORMAT_API_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,}$")
 RUNTIME_SCOPE_NAME_RE = re.compile(
     r"(?i)^(?:__acrt.*|__vcrt.*|__dcrt.*|__crt.*|__scrt.*|_write_nolock|write_(?:double|text)_.*_nolock|"
-    r"expand_argument_wildcards.*|capture_(?:current|previous)_context|try_get_function)$"
+    r"expand_argument_wildcards.*|capture_(?:current|previous)_context|try_get_function|"
+    r"_?InitMultipleMonitorStubs|_+is_LFH_enabled|_+encode_pointer|_+decode_pointer|"
+    r"_+initptd|_+mtinit|_+ms_p5_mp_test_fdiv|_+crtMessageBoxA|_?lock_fhandle|_?seh_filter_exe|_?EH4_.*)$"
 )
 GENERIC_BEHAVIOR_APIS = {
     "createfilea", "createfilew", "writefile", "readfile", "findfirstfilea", "findfirstfilew",
@@ -113,6 +116,7 @@ def _packing_assessment(raw: Mapping[str, Any]) -> Dict[str, Any]:
     for section in sections:
         name = str(section.get("name") or "").strip()
         entropy = float(section.get("entropy") or 0.0)
+        flags = _section_flags(section)
         raw_size = section.get("raw_size")
         if raw_size is None:
             raw_size = section.get("size_of_raw_data")
@@ -120,7 +124,14 @@ def _packing_assessment(raw: Mapping[str, Any]) -> Dict[str, Any]:
             upx_like = upx_like or name.lower().startswith(("upx", "npx"))
             score += 35
             evidence.append({"kind": "packer_section_name", "section": name, "weight": 35})
-        if entropy >= 7.2:
+        # Read-only discardable sections commonly hold compressed debug/DWARF
+        # data (not executable packed payloads). Go's PE linker emits several
+        # high-entropy /NN COFF sections of exactly this form.
+        read_only_discardable = (
+            "discardable" in flags and "read" in flags
+            and "execute" not in flags and "write" not in flags
+        )
+        if entropy >= 7.2 and not read_only_discardable:
             score += 25
             evidence.append({"kind": "high_section_entropy", "section": name, "entropy": entropy, "weight": 25})
         try:
@@ -171,7 +182,10 @@ def build_scope_assessment(
     pcode_analysis: Mapping[str, Any],
     rules: Sequence[Mapping[str, Any]],
     dynamic_resolutions: Sequence[Mapping[str, Any]] = (),
+    toolchain: Mapping[str, Any] | None = None,
 ) -> Dict[str, Any]:
+    toolchain = dict(toolchain or {})
+    is_go = toolchain.get("name") == "go" and toolchain.get("status") in {"likely", "detected"}
     packing = _packing_assessment({**raw, "functions": list(functions)})
     rule_api_names = {
         _api_leaf(api).lower()
@@ -247,14 +261,29 @@ def build_scope_assessment(
         and unresolved_indirect >= 3
         and len(plaintext_strong_api_names) <= 1
     )
-    direct_api_coverage = "low" if packed or api_obfuscated else "high" if user_behavior_calls else "partial"
+    direct_api_coverage = "low" if packed or api_obfuscated or is_go else "high" if user_behavior_calls else "partial"
     code_coverage = "low" if packed else "partial" if total_functions and high_pcode_percent < 25.0 else "high"
-    plaintext_coverage = "low" if packed or api_obfuscated else "partial" if not string_values else "high"
+    plaintext_coverage = "low" if packed or api_obfuscated or is_go else "partial" if not string_values else "high"
     direct_cfg_coverage = "low" if packed else "high"
     indirect_cfg_coverage = "partial" if unresolved_indirect else "high"
     decomp_coverage = "low" if packed else "high" if decompile_percent >= 95.0 else "partial" if decompile_percent else "unavailable"
     pcode_coverage = "high" if high_pcode_percent >= 80.0 else "partial" if high_pcode_percent > 0.0 else "unavailable"
     resolver_coverage = "high" if dynamic_resolutions else "partial" if resolver_functions else "unavailable"
+    go_language_calls = [
+        instruction.get("language_api") or {}
+        for instruction in raw.get("instructions") or []
+        if instruction.get("language_api")
+    ]
+    go_effect_calls = [item for item in go_language_calls if item.get("behavior_trigger")]
+    recovered_go_names = int((toolchain.get("function_naming") or {}).get("recovered_function_count") or 0)
+    if not is_go:
+        go_language_coverage = "unavailable"
+    elif recovered_go_names <= 0:
+        go_language_coverage = "low"
+    else:
+        # Named stdlib boundaries materially improve visibility, but inlining,
+        # stripped names and unresolved interfaces keep static recall partial.
+        go_language_coverage = "partial"
 
     channels = {
         "code_visibility": _channel(
@@ -267,6 +296,7 @@ def build_scope_assessment(
             reason_codes=[
                 "likely_packed" if packed else "",
                 "dynamic_resolution_dense" if len(resolver_functions) >= 2 else "",
+                "go_static_linking_limits_import_visibility" if is_go else "",
                 "no_user_code_behavioral_api_calls" if not user_behavior_calls else "",
             ],
             metrics={
@@ -275,6 +305,22 @@ def build_scope_assessment(
                 "user_code_behavioral_api_names": user_behavior_api_names,
                 "user_code_strong_behavioral_call_count": len(user_strong_behavior_calls),
                 **instruction_metrics,
+            },
+        ),
+        "go_named_library_calls": _channel(
+            "go_named_library_calls", go_language_coverage,
+            parse_integrity="reliable" if is_go and recovered_go_names else "not_applicable" if not is_go else "limited",
+            reason_codes=[
+                "not_go_toolchain" if not is_go else "",
+                "go_function_names_unavailable" if is_go and not recovered_go_names else "",
+                "go_named_stdlib_boundaries_recovered" if go_language_calls else "",
+                "go_inlining_or_interface_dispatch_can_hide_calls" if is_go else "",
+            ],
+            metrics={
+                "recovered_go_function_name_count": recovered_go_names,
+                "language_api_call_count": len(go_language_calls),
+                "behavior_effect_call_count": len(go_effect_calls),
+                "construction_only_call_count": len(go_language_calls) - len(go_effect_calls),
             },
         ),
         "dynamic_api_resolution": _channel(
@@ -290,7 +336,10 @@ def build_scope_assessment(
         ),
         "plaintext_strings": _channel(
             "plaintext_strings", plaintext_coverage,
-            reason_codes=["no_plaintext_behavioral_api_names" if not plaintext_api_names else ""],
+            reason_codes=[
+                "no_plaintext_behavioral_api_names" if not plaintext_api_names else "",
+                "go_length_prefixed_strings_not_fully_recovered" if is_go else "",
+            ],
             metrics={"string_count": len(string_values), "plaintext_behavioral_api_name_count": len(plaintext_api_names)},
         ),
         "decoded_strings": _channel(
@@ -341,6 +390,18 @@ def build_scope_assessment(
             "effect": "Rules that require identified API invocations can remain silent despite recoverable code and CFG.",
             "recommendation": "Trace GetProcAddress/LdrGetProcedureAddress and resolved-pointer invocations.",
         })
+    if is_go:
+        limitations.append({
+            "id": "go_static_analysis_channels_limited", "severity": "high",
+            "channels": ["direct_api_calls", "go_named_library_calls", "plaintext_strings", "high_pcode"],
+            "reason_codes": [
+                "go_static_linking_limits_import_visibility",
+                "go_length_prefixed_strings_not_fully_recovered",
+                "go_register_abi_parameter_recovery_limited",
+            ],
+            "effect": "Import- and C-string-dependent rules can remain silent; named stdlib boundaries are only partially visible and parameter links may be incomplete.",
+            "recommendation": "Enable Ghidra Golang analyzers, prioritize named main/module functions, and validate syscall/lazy-DLL behavior dynamically.",
+        })
     if 0.0 < high_pcode_percent < 80.0:
         limitations.append({
             "id": "high_pcode_budget_limited", "severity": "medium",
@@ -348,12 +409,13 @@ def build_scope_assessment(
             "effect": "Interprocedural value-flow evidence is available only for a subset of functions.",
             "recommendation": "Review skipped priority functions or increase the bounded deep-analysis budget.",
         })
-    overall = "low" if packed else "partial" if api_obfuscated or high_pcode_percent < 80.0 else "high"
+    overall = "low" if packed else "partial" if is_go or api_obfuscated or high_pcode_percent < 80.0 else "high"
     return {
         "sample_class": {
             "packing": packing,
+            "toolchain": toolchain or {"name": "unknown", "status": "unknown", "confidence": 0, "evidence": []},
             "code_visibility_class": "low" if packed else "partial" if code_coverage == "partial" else "high",
-            "api_visibility_class": "low" if api_obfuscated else direct_api_coverage,
+            "api_visibility_class": "low" if api_obfuscated or is_go else direct_api_coverage,
             "api_obfuscation": {
                 "status": "likely" if api_obfuscated else "not_detected",
                 "mechanism": "unknown_dynamic_resolution" if api_obfuscated else None,
@@ -383,6 +445,8 @@ def build_scope_assessment(
             "user_code_behavioral_call_count": len(user_behavior_calls),
             "user_code_strong_behavioral_call_count": len(user_strong_behavior_calls),
             "unresolved_indirect_call_count": unresolved_indirect,
+            "go_language_api_call_count": len(go_language_calls),
+            "go_language_effect_call_count": len(go_effect_calls),
         },
     }
 

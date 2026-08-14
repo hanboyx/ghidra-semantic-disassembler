@@ -4,5 +4,7 @@ __pycache__/
 .env
 *.log
 benchmarks/clean_msvc/artifacts/
+benchmarks/clean_go/artifacts/
 benchmarks/results-v12/
 benchmarks/raw_capture/artifacts/
+samples/

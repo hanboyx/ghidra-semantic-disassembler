@@ -354,7 +354,7 @@
           "0x00432700",
           "0x00432792"
         ],
-        "confidence": 86,
+        "confidence": 80,
         "evidence_scope": "hybrid_partial_parameter",
         "function": "FUN_00412c14",
         "id": "process_injection:interprocedural:FUN_00412c14",
@@ -715,8 +715,8 @@
           "0x0042f180",
           "0x0042f2f0"
         ],
-        "confidence": 62,
-        "evidence_scope": "bounded_interprocedural_topology",
+        "confidence": 73,
+        "evidence_scope": "hybrid_partial_parameter",
         "function": "FUN_0042f4b8",
         "id": "http_c2:interprocedural:FUN_0042f4b8",
         "rule_id": "http_c2",

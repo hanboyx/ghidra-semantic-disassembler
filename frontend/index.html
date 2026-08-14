@@ -2514,6 +2514,8 @@ function exportFridaScope(){
     schema_version: 'fridascope.session.v2',
     source_schema_version: current.schema_version,
     capture_provenance: current.capture_provenance ?? 'unknown',
+    analysis_environment: current.analysis_environment ?? {},
+    analyzer_observations: current.analyzer_observations ?? {},
     engine: {
       ...(current.engine ?? {}),
       rule_pack_version: current.engine?.rule_pack_version ?? current.rule_pack?.version ?? null,
@@ -2522,6 +2524,7 @@ function exportFridaScope(){
     rule_pack: current.rule_pack ?? {},
     sample: safeSample,
     export_mode: current.export_mode,
+    export_budget: current.export_budget ?? {},
     pipeline: current.pipeline,
     deep_analysis: current.deep_analysis,
     export_warnings: current.export_warnings,
@@ -2547,6 +2550,7 @@ function exportFridaScope(){
     ioc_function_map: current.ioc_function_map,
     observables: current.observables ?? [],
     api_index: current.api_index,
+    language_api_index: current.language_api_index ?? [],
   };
   downloadJson(`${sample}_fridascope_session.json`, session);
 }

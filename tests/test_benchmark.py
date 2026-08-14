@@ -15,6 +15,7 @@ from backend.benchmark import (
     load_result_artifact, validate_complete_result,
 )
 from backend.exporters.ai_corpus import build_ai_corpus_zip
+from benchmarks.closure_gate import evaluate_closure_plan
 
 
 clean_result = {
@@ -76,6 +77,32 @@ malware_case = {
 }
 assert evaluate_result(malware_result, malware_case)["passed"]
 
+go_scope_case = {
+    **malware_case,
+    "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected"},
+}
+go_scope_result = {
+    **malware_result,
+    "sample_class": {**malware_result["sample_class"], "toolchain": {"name": "go", "status": "detected"}},
+}
+assert evaluate_result(go_scope_result, go_scope_case)["passed"]
+assert "scope_detection_mismatch" in evaluate_result(malware_result, go_scope_case)["failures"]
+
+metric_case = {
+    **malware_case,
+    "expected_metrics": {
+        "dynamic_api_resolution_finding_count_max": 0,
+        "pcode_function_count": 300,
+    },
+}
+metric_result = {
+    **malware_result,
+    "pcode_analysis": {**malware_result["pcode_analysis"], "stats": {"function_count": 286}},
+}
+metric_report = evaluate_result(metric_result, metric_case)
+assert "acceptance_metric_mismatch" in metric_report["failures"]
+assert metric_report["metric_mismatches"][0]["field"] == "pcode_function_count"
+
 bad_result = {
     **malware_result,
     "findings": [{
@@ -126,6 +153,64 @@ semantic_candidate = {
     "anchor_function": "main", "semantic_fallback": False,
 }
 assert evaluate_result({**malware_result, "breakpoint_candidates": [semantic_candidate]}, malware_case)["invalid_breakpoint_count"] == 0
+
+# Every invariant needs a case that can make it fail.  These are minimized
+# regressions of native RAAS/msdsrv Jcc instructions that previously inherited
+# an API-bearing successor reference and passed the broad "jump" proxy check.
+for regression in (
+    {"address": "0x00407627", "mnemonic": "JNZ", "flow_type": "CONDITIONAL_JUMP", "resolved_api": "IsDebuggerPresent"},
+    {"address": "0x00402535", "mnemonic": "JZ", "flow_type": "CONDITIONAL_JUMP", "resolved_api": "GetKeyState"},
+    {"address": "0x00402565", "mnemonic": "JNZ", "flow_type": "CONDITIONAL_JUMP", "resolved_api": "GetAsyncKeyState"},
+):
+    invalid_jcc_result = {
+        **malware_result,
+        "findings": [{**malware_result["findings"][0], "evidence_calls": []}],
+        "instructions": [{**regression, "function": "main"}],
+        "breakpoint_candidates": [{
+            "address": regression["address"], "function": "main", "api": regression["resolved_api"],
+            "breakpoint_kind": "semantic_api", "anchor_finding_id": "uac_policy_tamper:main",
+            "anchor_function": "main", "semantic_fallback": False,
+        }],
+    }
+    invalid_jcc_report = evaluate_result(invalid_jcc_result, malware_case)
+    assert invalid_jcc_report["invalid_breakpoint_count"] == 1
+    assert "non_call_site_breakpoint_evidence" in invalid_jcc_report["failures"]
+
+# A data reference remains navigable metadata but is not callable evidence.
+data_reference_result = {
+    **malware_result,
+    "findings": [{**malware_result["findings"][0], "evidence_calls": []}],
+    "instructions": [{
+        "address": "0x401040", "function": "main", "mnemonic": "MOV", "flow_type": "FALL_THROUGH",
+        "data_reference_targets": [{"address": "0x405000", "symbol": "GetKeyState", "reference_type": "DATA"}],
+    }],
+    "breakpoint_candidates": [{
+        "address": "0x401040", "function": "main", "api": "GetKeyState",
+        "breakpoint_kind": "semantic_api", "anchor_finding_id": "uac_policy_tamper:main",
+        "anchor_function": "main", "semantic_fallback": False,
+    }],
+}
+assert evaluate_result(data_reference_result, malware_case)["invalid_breakpoint_count"] == 1
+
+# Independent sites are measured but are not duplicates.  Byte-for-byte
+# repeated semantic instances remain a hard benchmark failure.
+second_site = {
+    **malware_result["findings"][0], "id": "uac_policy_tamper:helper", "function": "helper",
+    "addresses": ["0x401080"], "evidence_calls": [],
+}
+site_report = evaluate_result(
+    {**malware_result, "findings": [*malware_result["findings"], second_site]}, malware_case,
+)
+assert site_report["instances_per_rule"]["uac_policy_tamper"] == 2
+assert site_report["sites_per_rule"]["uac_policy_tamper"] == 2
+assert site_report["exact_duplicate_count"] == 0
+
+duplicate_report = evaluate_result(
+    {**malware_result, "findings": [*malware_result["findings"], dict(malware_result["findings"][0])]},
+    malware_case,
+)
+assert duplicate_report["exact_duplicate_count"] == 1
+assert "exact_duplicate_limit_exceeded" in duplicate_report["failures"]
 entry_result = {
     **malware_result,
     "sample": {**malware_result["sample"], "entry_point": "0x401000"},
@@ -215,6 +300,64 @@ migrated_suite = evaluate_suite(
 )
 assert not migrated_suite["wave_closure"]["eligible"]
 assert migrated_suite["wave_closure"]["blockers"][0]["observed_capture_provenance"] == "trusted_full_v4_plus_session_capture"
+
+# Capability profiles allow samples to be replaced without weakening the
+# measured axis. Full identity and a clean source tree remain mandatory.
+profile_sha = "b" * 64
+profile_result = json.loads(json.dumps(malware_result))
+profile_result["sample"]["sha256"] = profile_sha
+profile_result["analysis_environment"] = {"runner": {"repository": {"git_dirty": False}}}
+profile_case = {
+    **malware_case,
+    "result_file": "profile.json",
+    "sha256": profile_sha,
+    "closure_profiles": ["native_behavior"],
+    "capabilities": ["behavior:dropper_chain"],
+}
+profile_spec = {
+    "native_behavior": {
+        "required_capabilities": {"behavior:dropper_chain": 1},
+        "minimum_case_count": 1,
+        "require_full_sample_sha256": True,
+        "require_clean_repository": True,
+    }
+}
+profile_suite = evaluate_suite(
+    {"profile.json": profile_result}, [profile_case], closure_profiles=profile_spec,
+    suite_id="native_behavior",
+)
+assert profile_suite["closure_profiles"]["native_behavior"]["eligible"]
+
+prefix_case = {**profile_case, "sha256": profile_sha[:12]}
+prefix_suite = evaluate_suite(
+    {"profile.json": profile_result}, [prefix_case], closure_profiles=profile_spec,
+)
+assert not prefix_suite["closure_profiles"]["native_behavior"]["eligible"]
+assert any(
+    blocker.get("type") == "capability_coverage_missing"
+    for blocker in prefix_suite["closure_profiles"]["native_behavior"]["blockers"]
+)
+
+dirty_result = json.loads(json.dumps(profile_result))
+dirty_result["analysis_environment"]["runner"]["repository"]["git_dirty"] = True
+dirty_suite = evaluate_suite(
+    {"profile.json": dirty_result}, [profile_case], closure_profiles=profile_spec,
+)
+assert not dirty_suite["closure_profiles"]["native_behavior"]["eligible"]
+
+suite_reports = {
+    "native_behavior": profile_suite,
+    "clean_go": {
+        "suite_id": "clean_go", "closure_profiles": {"go_controls": {"eligible": True, "eligible_case_count": 6}},
+    },
+    "clean_msvc": {
+        "suite_id": "clean_msvc", "closure_profiles": {"msvc_controls": {"eligible": False, "blockers": [{}]}},
+    },
+}
+closure_plan = json.loads((ROOT / "benchmarks" / "closure-plan.json").read_text(encoding="utf-8"))
+aggregate = evaluate_closure_plan(closure_plan, suite_reports)
+assert aggregate["native_core_eligible"] is True
+assert aggregate["wave_closure_eligible"] is False
 
 stale_suite = evaluate_suite(
     {"result.json": {**malware_result, "schema_version": "fridascope.semantic_disasm.v11"}},

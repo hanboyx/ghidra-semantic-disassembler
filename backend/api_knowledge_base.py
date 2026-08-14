@@ -35,8 +35,10 @@ BEHAVIOR_HINTS = frozenset({
     "defense_evasion",
     "process_discovery",
     "process_termination",
+    "process_execution",
     "environment_evasion",
     "exception_evasion",
+    "timing_evasion",
 })
 
 
@@ -660,6 +662,28 @@ API_KB.update({
     "TerminateProcess": _rule_api_entry("Process Control", "Terminates a process through an open handle.", "Which PID/process name owns the terminated handle and why was it selected?", ["process_termination"], "terminate_process"),
     "FindWindowA": _rule_api_entry("Environment Evasion", "Searches for a window by class or title.", "Which class/title strings identify analysis tools or security products?", ["environment_evasion"], "probe_window"),
     "AddVectoredExceptionHandler": _rule_api_entry("Exception Evasion", "Registers a vectored exception handler.", "Where is the handler and is an exception deliberately triggered afterward?", ["exception_evasion", "anti_debug"], "register_exception_handler"),
+    "GetThreadContext": _rule_api_entry("Anti-Debug", "Reads a thread CONTEXT structure.", "Which CONTEXT flags and register fields are inspected?", ["anti_debug"], "inspect_thread_context"),
+    "NtYieldExecution": _rule_api_entry("Timing Evasion", "Yields the current thread's execution quantum.", "Is the yield repeated and does its result gate later behavior?", ["anti_debug", "timing_evasion"], "timing_probe"),
+    "go:os/exec.(*Cmd).Execute": _rule_api_entry(
+        "Go Process Execution", "Starts a configured os/exec command or captures its output.",
+        "Which executable, arguments, environment and working directory are attached to the Cmd receiver?",
+        ["process_execution"], "go_process_execute",
+    ),
+    "go:net/http.(*Client).Do": _rule_api_entry(
+        "Go HTTP", "Dispatches a prepared HTTP request through a Client.",
+        "Which method, URL, headers, proxy and body are attached to the request?",
+        ["network_http"], "go_http_dispatch",
+    ),
+    "go:net/http.RequestDispatch": _rule_api_entry(
+        "Go HTTP", "Performs HTTP I/O through a package-level Get/Post/Head helper.",
+        "Which URL, method and request body are passed to the helper?",
+        ["network_http"], "go_http_dispatch",
+    ),
+    "go:os.WriteFile": _rule_api_entry(
+        "Go File Activity", "Writes a byte slice to a filesystem path.",
+        "Which path, permission mode and buffer are written?",
+        ["file_activity"], "go_file_write",
+    ),
 })
 
 
@@ -672,6 +696,7 @@ _ALIAS_TO_BASE: Dict[str, str] = {
     "NtUnmapViewOfSection": "NtMapViewOfSection", "ZwUnmapViewOfSection": "NtMapViewOfSection",
     "NtOpenProcess": "OpenProcess",
     "NtWriteVirtualMemory": "WriteProcessMemory",
+    "NtGetContextThread": "GetThreadContext", "ZwGetContextThread": "GetThreadContext",
     "CreateRemoteThreadEx": "CreateRemoteThread", "NtCreateThreadEx": "CreateRemoteThread",
     "RtlCreateUserThread": "CreateRemoteThread", "NtQueueApcThread": "QueueUserAPC",
     "SetThreadContext": "CreateRemoteThread", "ResumeThread": "CreateRemoteThread",

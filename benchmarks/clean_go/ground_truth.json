@@ -1,0 +1,88 @@
+{
+  "schema_version": "fridascope.semantic_benchmark_ground_truth.v3",
+  "suite_id": "clean_go",
+  "required_result_schema": "fridascope.semantic_disasm.v12",
+  "closure_required_capture_provenance": "native_v12_export",
+  "closure_profiles": {
+    "go_controls": {
+      "description": "Reproducible Go negative controls plus gated positive behavior fixtures on Windows and Linux.",
+      "required_capture_provenance": "native_v12_export",
+      "require_full_sample_sha256": true,
+      "require_clean_repository": true,
+      "minimum_case_count": 6,
+      "require_all_candidates": true,
+      "required_capabilities": {
+        "control:go_negative": 4,
+        "behavior:go_process_execution": 2,
+        "behavior:go_http": 2,
+        "behavior:go_file_write": 2
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "clean-go-windows-hello",
+      "closure_profiles": ["go_controls"], "capabilities": ["control:go_negative"],
+      "sha256": "e60595656e8c3bcd3296124cb86d1d9880ad1e0f2e043177cba471bb4ed70bb9",
+      "result_file": "clean-go-windows-hello.json",
+      "expected_behaviors": [], "allowed_behaviors": [],
+      "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected", "api_visibility_class": "low", "coverage_overall": "partial"},
+      "expected_channel_visibility": {"direct_api_calls": "low", "go_named_library_calls": "partial", "plaintext_strings": "low"},
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_total_findings": 2, "max_runtime_findings": 2, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-go-windows-stdlib",
+      "closure_profiles": ["go_controls"], "capabilities": ["control:go_negative"],
+      "sha256": "5d752ab02ec804712c57642dfccc6a0ef1ec08a376752919e4bdf40af5c66c4e",
+      "result_file": "clean-go-windows-stdlib.json",
+      "expected_behaviors": [], "allowed_behaviors": [],
+      "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected", "api_visibility_class": "low", "coverage_overall": "partial"},
+      "expected_channel_visibility": {"direct_api_calls": "low", "go_named_library_calls": "partial", "plaintext_strings": "low"},
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_total_findings": 4, "max_runtime_findings": 2, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-go-linux-hello",
+      "closure_profiles": ["go_controls"], "capabilities": ["control:go_negative"],
+      "sha256": "d412707ce4ad1fb1af84e6b9741dfb7c4bfd907af749cc3b29852703f776c66f",
+      "result_file": "clean-go-linux-hello.json",
+      "expected_behaviors": [], "allowed_behaviors": [],
+      "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected", "api_visibility_class": "low", "coverage_overall": "partial"},
+      "expected_channel_visibility": {"direct_api_calls": "low", "go_named_library_calls": "partial", "plaintext_strings": "low"},
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_total_findings": 2, "max_runtime_findings": 2, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "clean-go-linux-stdlib",
+      "closure_profiles": ["go_controls"], "capabilities": ["control:go_negative"],
+      "sha256": "b7946c5461d7c593f4751c1a9265e1bc48355e30740e377225fdc92669016fb6",
+      "result_file": "clean-go-linux-stdlib.json",
+      "expected_behaviors": [], "allowed_behaviors": [],
+      "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected", "api_visibility_class": "low", "coverage_overall": "partial"},
+      "expected_channel_visibility": {"direct_api_calls": "low", "go_named_library_calls": "partial", "plaintext_strings": "low"},
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_total_findings": 4, "max_runtime_findings": 2, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "capability-go-windows-gated",
+      "closure_profiles": ["go_controls"],
+      "capabilities": ["behavior:go_process_execution", "behavior:go_http", "behavior:go_file_write"],
+      "sha256": "06f8f56f1c7bd3762ca8ec5cb855497d03d61a8d3cb8e9df2fedf3c83e21f350",
+      "result_file": "capability-go-windows-gated.json",
+      "expected_behaviors": ["process_execution", "network_http", "file_write"],
+      "allowed_behaviors": [],
+      "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected", "api_visibility_class": "low", "coverage_overall": "partial"},
+      "expected_channel_visibility": {"direct_api_calls": "low", "go_named_library_calls": "partial", "plaintext_strings": "low"},
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_total_findings": 6, "max_runtime_findings": 2, "max_duplicate_excess": 0}
+    },
+    {
+      "id": "capability-go-linux-gated",
+      "closure_profiles": ["go_controls"],
+      "capabilities": ["behavior:go_process_execution", "behavior:go_http", "behavior:go_file_write"],
+      "sha256": "afa0452066e7681e936a564cef4b242f3ca8f4c1bb4050f77383e54374b638cc",
+      "result_file": "capability-go-linux-gated.json",
+      "expected_behaviors": ["process_execution", "network_http", "file_write"],
+      "allowed_behaviors": [],
+      "expected_scope": {"toolchain_name": "go", "toolchain_status": "detected", "api_visibility_class": "low", "coverage_overall": "partial"},
+      "expected_channel_visibility": {"direct_api_calls": "low", "go_named_library_calls": "partial", "plaintext_strings": "low"},
+      "thresholds": {"min_recall": 1.0, "min_precision": 1.0, "max_total_findings": 6, "max_runtime_findings": 2, "max_duplicate_excess": 0}
+    }
+  ]
+}

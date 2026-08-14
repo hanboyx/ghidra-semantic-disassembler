@@ -8,6 +8,8 @@ export script, then runs the Python semantic enrichment layer.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import hashlib
 import json
 import os
 import signal
@@ -15,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import List, Optional
@@ -29,6 +32,61 @@ SCRIPT_DIR = ROOT / "ghidra_scripts"
 ENRICHER = ROOT / "backend" / "semantic_enricher.py"
 EXPORT_SCRIPT = "ExportSemanticDisasm.py"
 ACTIVE_PROCESS: Optional[subprocess.Popen] = None
+
+
+def sha256_file(path: Path) -> Optional[str]:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def probe(cmd: List[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+    """Run a bounded read-only provenance probe without affecting ACTIVE_PROCESS."""
+    try:
+        return subprocess.run(
+            cmd, cwd=str(cwd) if cwd else None, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+def repository_state() -> dict:
+    commit = probe(["git", "rev-parse", "HEAD"], ROOT)
+    status = probe(["git", "status", "--porcelain=v1", "--untracked-files=normal"], ROOT)
+    status_lines = [line for line in status.stdout.splitlines() if line.strip()]
+    return {
+        "commit": commit.stdout.strip() or None,
+        "git_dirty": bool(status_lines) if status.returncode == 0 else None,
+        "status_probe_ok": status.returncode == 0,
+        "dirty_path_count": len(status_lines),
+        "dirty_paths_sample": status_lines[:64],
+    }
+
+
+def launcher_identity(value: str) -> dict:
+    requested = Path(value)
+    resolved = requested.resolve() if requested.exists() else None
+    return {
+        "requested_path": value,
+        "resolved_path": str(resolved) if resolved else None,
+        "launcher_sha256": sha256_file(resolved) if resolved and resolved.is_file() else None,
+    }
+
+
+def update_json_environment(path: Path, runner_environment: dict) -> None:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    environment = payload.setdefault("analysis_environment", {})
+    environment["runner"] = runner_environment
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
 
 
 def terminate_process_tree(proc: subprocess.Popen, force: bool = False) -> None:
@@ -120,6 +178,8 @@ def mark_checkpoint_degraded(raw_path: Path, warning: str) -> None:
 
 
 def main() -> int:
+    run_started = time.monotonic()
+    run_started_utc = dt.datetime.now(dt.timezone.utc).isoformat()
     signal.signal(signal.SIGTERM, handle_shutdown)
     if hasattr(signal, "SIGINT"):
         signal.signal(signal.SIGINT, handle_shutdown)
@@ -134,6 +194,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=int(os.environ.get("GHIDRA_ANALYSIS_TIMEOUT", "1800")), help="Ghidra timeout seconds")
     ap.add_argument("--keep-project", action="store_true", help="Do not delete temporary Ghidra project")
     args = ap.parse_args()
+    repository_snapshot = repository_state()
 
     sample = Path(args.sample).resolve()
     if not sample.exists():
@@ -179,6 +240,7 @@ def main() -> int:
             cmd.append("-deleteProject")
 
         ghidra_warning = ""
+        ghidra_started = time.monotonic()
         try:
             ghidra_proc = run(cmd, timeout=args.timeout)
         except RuntimeError as exc:
@@ -190,6 +252,7 @@ def main() -> int:
             ghidra_warning = str(exc)
             mark_checkpoint_degraded(raw_out, ghidra_warning)
             ghidra_proc = subprocess.CompletedProcess(cmd, 1, "", ghidra_warning)
+        ghidra_elapsed = round(time.monotonic() - ghidra_started, 3)
 
         if not raw_out.exists():
             raise RuntimeError(
@@ -206,6 +269,23 @@ def main() -> int:
         if raw_out.stat().st_size == 0:
             raise RuntimeError(f"Ghidra export created an empty raw JSON file: {raw_out}")
 
+        runner_environment = {
+            "run_started_utc": run_started_utc,
+            "ghidra_wall_seconds": ghidra_elapsed,
+            "configured_timeout_seconds": args.timeout,
+            "repository": repository_snapshot,
+            "ghidra_launcher": launcher_identity(args.ghidra),
+            "exporter": {
+                "path": str(SCRIPT_DIR / EXPORT_SCRIPT),
+                "sha256": sha256_file(SCRIPT_DIR / EXPORT_SCRIPT),
+            },
+            "rule_pack_source": {
+                "path": str(ROOT / "backend" / "rules" / "default.yaml"),
+                "sha256": sha256_file(ROOT / "backend" / "rules" / "default.yaml"),
+            },
+        }
+        update_json_environment(raw_out, runner_environment)
+
         # PE structure parsing is independent of Ghidra and bounded. It adds
         # headers, entropy, TLS/resource and overlay facts without extending
         # decompiler work or copying raw embedded payloads into the result.
@@ -214,10 +294,15 @@ def main() -> int:
             encoding="utf-8",
         )
         enrichment_timeout = max(120, min(args.timeout, int(os.environ.get("SEMANTIC_ENRICHMENT_TIMEOUT", "900"))))
+        enrichment_started = time.monotonic()
         run([
             sys.executable, str(ENRICHER), "--input", str(raw_out), "--out", str(out),
             "--pe-metadata", str(pe_metadata_out),
         ], timeout=enrichment_timeout)
+        runner_environment["enrichment_wall_seconds"] = round(time.monotonic() - enrichment_started, 3)
+        runner_environment["total_wall_seconds"] = round(time.monotonic() - run_started, 3)
+        update_json_environment(raw_out, runner_environment)
+        update_json_environment(out, runner_environment)
 
         meta = {
             "status": "success_degraded" if ghidra_warning else "success",

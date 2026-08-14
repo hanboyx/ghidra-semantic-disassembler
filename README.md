@@ -167,6 +167,21 @@ separate recall thresholds; partial recall is opt-in with `min_partial_recall`.
 The suite rejects results whose schema differs from `required_result_schema`,
 so stale analyses cannot accidentally close a benchmark run.
 
+Closure is capability-based and aggregated across independent suites. After
+producing the native, Go and MSVC reports, run:
+
+```powershell
+python benchmarks\closure_gate.py --plan benchmarks\closure-plan.json `
+  --report native_behavior=benchmarks\results-v12\benchmark-report.json `
+  --report clean_go=benchmarks\clean_go\artifacts\benchmark-report.json `
+  --report clean_msvc=benchmarks\clean_msvc\artifacts\benchmark-report.json `
+  --profile wave_closure --out benchmarks\closure-report.json
+```
+
+`native_core` requires the replaceable native capability suite plus six Go
+controls. `wave_closure` additionally requires the three clean MSVC controls.
+See `benchmarks/SAMPLE_SELECTION.md` for the replacement and safety policy.
+
 ```powershell
 python -m backend.benchmark --ground-truth benchmarks/ground_truth.json --results-dir path/to/results
 ```

@@ -29,8 +29,10 @@ from api_knowledge_base import (
     dump_targets_for_api, behavior_hints_for_api,
 )
 from analysis_scope import assess_rules, build_scope_assessment
+from go_language_api import GO_BEHAVIOR_API_NAMES, resolve_go_language_api
 from pipeline import SEMANTIC_SCHEMA_VERSION, analyze_pcode, run_static_pipeline
 from rule_loader import load_default_rule_pack
+from toolchain import detect_toolchain, go_symbol_class
 
 # The only place the output schema version is defined. Bump it on any breaking
 # change to the emitted document, and update docs/SCHEMA.md in the same commit —
@@ -78,6 +80,8 @@ API_ALIASES = {
     "process32nexta": "Process32NextA", "process32nextw": "Process32NextW",
     "findwindowa": "FindWindowA", "findwindoww": "FindWindowW",
     "addvectoredexceptionhandler": "AddVectoredExceptionHandler",
+    "getthreadcontext": "GetThreadContext", "ntgetcontextthread": "NtGetContextThread",
+    "zwgetcontextthread": "ZwGetContextThread", "ntyieldexecution": "NtYieldExecution",
 }
 API_SCAN_RE = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(API_ALIASES.keys(), key=len, reverse=True)) + r")\b", re.I)
 
@@ -87,10 +91,12 @@ SYSTEM_LIBRARY_NAMES = {
     "msvcrt", "ucrtbase", "vcruntime", "api-ms-win-core", "sechost", "rpcrt4",
 }
 RUNTIME_NAME_PATTERNS = re.compile(
-    r"(?i)^(?:__security_|__scrt|__crt|__cxx|_+call_report|_+raise_|_+report_gs|"
-    r"_?invoke_watson|_?getptd|_?localeupdate|_?doserrno|_?fileno|_?unlock_fhandle|"
+    r"(?i)^(?:__security_|__scrt|_+crt|__cxx|_+call_report|_+raise_|_+report_gs|"
+    r"_?invoke_watson|_?getptd|_?localeupdate|_?doserrno|_?fileno|_?(?:un)?lock_fhandle|"
+    r"_?initmultiplemonitorstubs|_+is_lfh_enabled|_+encode_pointer|_+decode_pointer|"
+    r"_+initptd|_+mtinit|_+ms_p5_mp_test_fdiv|"
     r"_+write_nolock|write_(?:double|text)_.*_nolock|expand_argument_wildcards|"
-    r"_seh_(?:prolog|epilog)|_initterm|_crt|_guard_|_except_handler|_seh_|"
+    r"_seh_(?:prolog|epilog)|_initterm|_crt|_guard_|_except_handler|_?seh_|_?eh4_|"
     r"__gshandler|__chkstk|__acrt|__vcrt|__dcrt|memcpy|memset|memmove|strcpy|strlen|strcmp|operator new|operator delete)"
 )
 RUNTIME_EXACT_NAMES = {
@@ -104,20 +110,22 @@ RUNTIME_API_EXACT_NORMALIZED = {
     "initterm", "initterme", "securityinitcookie", "xcpfilter",
     "mallocbase", "callocbase", "reallocbase", "recallocbase", "freebase", "msizebase",
     "invokewatson", "getptd", "getptdnoexit", "localeupdate", "doserrno", "fileno",
-    "unlockfhandle", "raiseexc",
+    "unlockfhandle", "raiseexc", "initmultiplemonitorstubs", "islfhenabled",
+    "encodepointer", "decodepointer", "initptd", "msp5mptestfdiv",
+    "lockfhandle", "sehfilterexe",
 }
 RUNTIME_API_FAMILY_PREFIXES = (
     "acrt", "scrt", "vcrt", "dcrt", "crt", "guarddispatch", "guardcheck",
     "securityinit", "reportsecurity", "raiseexc", "registeronexit",
     "executeonexit", "configureargv", "updatetlocinfo", "setmbcpnolock",
-    "callreport", "sehprolog", "sehepilog",
+    "callreport", "sehprolog", "sehepilog", "eh4",
 )
 TYPE_FIELD_LABEL_RE = re.compile(
     r"^(?:IMAGE_[A-Z0-9_]+|PEB|TEB|DOS_HEADER|NT_HEADERS)(?:_[0-9a-fA-F]+)?(?:_[A-Za-z][A-Za-z0-9_]*)?$",
     re.I,
 )
 
-def classify_code_object(obj: Dict[str, Any]) -> str:
+def classify_code_object(obj: Dict[str, Any], toolchain: Optional[Dict[str, Any]] = None) -> str:
     name = str(obj.get("name") or obj.get("function") or "")
     section = str(obj.get("section") or obj.get("section_info", {}).get("name") or "").lower()
     section_class = str(obj.get("section_class") or "").lower()
@@ -130,6 +138,9 @@ def classify_code_object(obj: Dict[str, Any]) -> str:
         return "system_api"
     if is_thunk or section_class == "import" or section in {".idata", "idata"}:
         return "import_thunk"
+    go_class, _ = go_symbol_class(name, toolchain or obj.get("toolchain") or {})
+    if go_class:
+        return go_class
     if (
         RUNTIME_NAME_PATTERNS.search(name) or lname in RUNTIME_EXACT_NAMES
         or bool(obj.get("is_library"))
@@ -156,17 +167,22 @@ def is_runtime_api_name(value: Any) -> bool:
     )
 
 
-def code_classification_evidence(obj: Dict[str, Any], code_class: str) -> Dict[str, Any]:
+def code_classification_evidence(
+    obj: Dict[str, Any], code_class: str, toolchain: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Explain code classification without treating any one classifier as truth."""
     name = str(obj.get("name") or obj.get("function") or "")
     lname = name.lower()
     sources = []
     runtime = obj.get("runtime_classification") or {}
+    go_class, go_reason = go_symbol_class(name, toolchain or obj.get("toolchain") or {})
     if obj.get("is_library"):
         sources.append("ghidra_library_function")
     sources.extend(str(item) for item in runtime.get("reasons") or [])
     if RUNTIME_NAME_PATTERNS.search(name) or lname in RUNTIME_EXACT_NAMES:
         sources.append("runtime_name_pattern")
+    if go_class == code_class and go_reason:
+        sources.append(go_reason)
     if obj.get("is_thunk"):
         sources.append("ghidra_thunk")
     if str(obj.get("section_class") or "").lower() == "import":
@@ -184,7 +200,7 @@ def code_classification_evidence(obj: Dict[str, Any], code_class: str) -> Dict[s
         "class": code_class,
         "confidence": confidence,
         "sources": sources or ["section_and_symbol_context"],
-        "classifier": "multi_signal_runtime_classifier_v1",
+        "classifier": "multi_signal_runtime_classifier_v2",
         "fid_available": bool(obj.get("is_library") or "fid_match" in sources),
     }
 
@@ -203,13 +219,15 @@ def classify_instruction_code(ins: Dict[str, Any], fn_map: Dict[str, Dict[str, A
         return "import_thunk"
     return "unknown"
 
-def enrich_code_classes(raw: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+def enrich_code_classes(
+    raw: Dict[str, Any], toolchain: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     enriched_functions: List[Dict[str, Any]] = []
     fn_map: Dict[str, Dict[str, Any]] = {}
     for fn in raw.get("functions", []):
         item = dict(fn)
-        item["code_class"] = classify_code_object(item)
-        item["code_classification"] = code_classification_evidence(item, item["code_class"])
+        item["code_class"] = classify_code_object(item, toolchain)
+        item["code_classification"] = code_classification_evidence(item, item["code_class"], toolchain)
         item["is_user_code"] = item["code_class"] == "user_code"
         if item.get("name"):
             fn_map[item["name"]] = item
@@ -219,6 +237,9 @@ def enrich_code_classes(raw: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
 # Rules are versioned data, not engine code.
 RULE_PACK = load_default_rule_pack()
 RULES = RULE_PACK["rules"]
+RULE_API_NAMES = frozenset(
+    str(api) for rule in RULES for group in rule.get("groups") or [] for api in group
+)
 
 GUIDANCE = {
     "dynamic_api_resolution": {
@@ -316,6 +337,30 @@ GUIDANCE = {
         "dump": ["context record", "exception path", "return address chain"],
         "expect_iocs": ["exception-based control flow", "anti-analysis bypass point"],
         "next": ["Treat as low priority unless paired with debugger checks or abnormal control flow.", "Inspect callers rather than this helper alone."],
+    },
+    "thread_context_anti_debug": {
+        "look_at": "Thread-context lookup, indirect invocation and the CONTEXT fields consumed afterward.",
+        "why": "Thread-context inspection can expose debugger state, but a resolver-name string alone does not prove the indirect target.",
+        "behavior_hints": ["anti_debug", "environment_evasion"],
+        "dump": ["CONTEXT flags", "debug-register fields", "resolved function pointer"],
+        "expect_iocs": ["thread-context anti-debug branch"],
+        "next": ["Resolve the indirect call target.", "Verify CONTEXT flags and DR0-DR7 consumers before promoting confidence."],
+    },
+    "timing_yield_evasion": {
+        "look_at": "Yield/timing calls inside repeated or backward control flow.",
+        "why": "Repeated scheduler yields can distort timing or expose debugger/sandbox scheduling behavior.",
+        "behavior_hints": ["anti_debug", "environment_evasion"],
+        "dump": ["iteration count", "elapsed time", "branch result"],
+        "expect_iocs": ["timing-evasion gate"],
+        "next": ["Count runtime iterations.", "Compare the branch outcome with and without instrumentation."],
+    },
+    "seh_control_flow_evasion": {
+        "look_at": "Deliberate exception site, filter/handler and resumed control-flow target.",
+        "why": "An intentional exception paired with explicit Try/Except metadata is stronger than ordinary compiler unwind support.",
+        "behavior_hints": ["anti_debug", "exception_evasion"],
+        "dump": ["exception record", "context record", "resume address"],
+        "expect_iocs": ["exception-driven control-flow gate"],
+        "next": ["Break at the real INT3/ICEBP instruction.", "Trace the selected exception handler and continuation."],
     },
     "keylogging_stealer": {
         "look_at": "Keyboard/clipboard collection loops and exfiltration path.",
@@ -418,9 +463,33 @@ GUIDANCE = {
         "expect_iocs": ["analysis-tool names", "exception code", "late-resolved APIs"],
         "next": ["Break at each contributing call site.", "Record which checks gate execution.", "Validate that the common function is reachable."],
     },
+    "go_process_execution": {
+        "look_at": "The user-code call site and the os/exec Cmd receiver fields consumed by Run/Start/Output.",
+        "why": "The call crosses from user Go code into an execution method; unlike Command construction, this method can create a process.",
+        "behavior_hints": ["process_execution"],
+        "dump": ["executable path", "argument vector", "environment", "working directory"],
+        "expect_iocs": ["command line", "dropped executable path"],
+        "next": ["Recover the Cmd.Path and Cmd.Args values.", "Confirm that the call is reachable and inspect its returned error/output."],
+    },
+    "go_http_request": {
+        "look_at": "The request/client values at the user-code call into Client.Do or a package-level request helper.",
+        "why": "This boundary performs HTTP I/O; NewRequest alone is deliberately not treated as a dispatch.",
+        "behavior_hints": ["network_http"],
+        "dump": ["method", "URL", "headers", "body", "proxy"],
+        "expect_iocs": ["URL", "domain", "user-agent", "authorization header"],
+        "next": ["Recover the request URL and method.", "Follow the response body into decode, file-write, or execution consumers."],
+    },
+    "go_file_write": {
+        "look_at": "The path, byte slice and permission mode passed from user code to os.WriteFile.",
+        "why": "A direct file write is useful triage evidence but is common in benign software without suspicious path or data flow.",
+        "behavior_hints": ["file_activity"],
+        "dump": ["destination path", "written bytes", "permission mode"],
+        "expect_iocs": ["dropped path", "payload hash"],
+        "next": ["Recover the destination path.", "Correlate the buffer with network, embedded-resource, or decoded data."],
+    },
 }
 
-SUSPICIOUS_API_BREAKPOINTS = set(API_ALIASES.values())
+SUSPICIOUS_API_BREAKPOINTS = set(API_ALIASES.values()) | set(GO_BEHAVIOR_API_NAMES)
 
 def is_internal_symbol(value: Optional[str]) -> bool:
     if not value:
@@ -488,21 +557,28 @@ def rule_by_id(rule_id: str) -> Dict[str, Any]:
 
 def instruction_api(ins: Dict[str, Any]) -> Optional[str]:
     mnemonic = str(ins.get("mnemonic") or "").strip().lower()
-    flow_type = str(ins.get("flow_type") or "").lower()
-    # A resolved data/string reference is not an API invocation.  Only an
-    # explicit API field or a CALL/JMP control-transfer may become call evidence.
-    if not ins.get("resolved_api") and not (
-        mnemonic.startswith("call") or mnemonic.startswith("jmp") or "call" in flow_type or "jump" in flow_type
-    ):
+    # Instruction mnemonics are authoritative here.  Ghidra reference/flow
+    # labels can associate a conditional branch with an API-bearing successor;
+    # Jcc is never an API invocation or semantic breakpoint site.
+    if not (mnemonic.startswith("call") or mnemonic == "jmp"):
         return None
-    api = normalize_api_name(ins.get("resolved_target") or ins.get("resolved_api"))
+    language_api = ins.get("language_api") or {}
+    if language_api:
+        return language_api.get("canonical_api") if language_api.get("behavior_trigger") else None
+    if ins.get("internal_call_target"):
+        return None
+    api = normalize_api_name(
+        ins.get("control_transfer_target") or ins.get("resolved_api") or ins.get("resolved_target")
+    )
     if api:
         return api
     txt = "%s %s %s" % (ins.get("operands", ""), ins.get("text", ""), ins.get("raw_target", ""))
     found = scan_apis(txt)
     return sorted(found)[0] if found else None
 
-def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+def collect_function_context(
+    raw: Dict[str, Any], toolchain: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Collect per-function semantic context and preserve evidence provenance.
 
     api_calls     = instruction-level resolved CALL/JMP evidence with an address.
@@ -548,7 +624,7 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             "string_evidence": [],
             "instruction_hints": set(),
             "instruction_addresses": [],
-            "api_calls": [],
+            "api_calls": [], "language_api_calls": [],
             "calls": set(api for api in apis),
             "unresolved_import_calls": 0,
         }
@@ -556,25 +632,56 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     for ins in raw.get("instructions", []):
         fname = ins.get("function") or "external"
         if fname not in ctx:
-            ctx[fname] = {"function": {"name": fname, "entry": None}, "apis": set(), "mentioned_apis": set(), "api_evidence": defaultdict(list), "api_mentions": defaultdict(list), "strings": set(), "string_evidence": [], "instruction_hints": set(), "instruction_addresses": [], "api_calls": [], "calls": set(), "unresolved_import_calls": 0}
+            ctx[fname] = {"function": {"name": fname, "entry": None}, "apis": set(), "mentioned_apis": set(), "api_evidence": defaultdict(list), "api_mentions": defaultdict(list), "strings": set(), "string_evidence": [], "instruction_hints": set(), "instruction_addresses": [], "api_calls": [], "language_api_calls": [], "calls": set(), "unresolved_import_calls": 0}
         c = ctx[fname]
         addr = ins.get("address")
         c["instruction_addresses"].append(addr)
-        resolved = instruction_api(ins)
-        raw_resolved_name = str(ins.get("resolved_target") or ins.get("resolved_function") or "").replace("::", "!").split("!")[-1]
-        if raw_resolved_name in known_functions:
+        raw_target_symbol = str(
+            ins.get("control_transfer_target") or ins.get("resolved_target") or ins.get("resolved_function") or ""
+        )
+        raw_resolved_name = raw_target_symbol.replace("::", "!").split("!")[-1]
+        caller_class = str((c.get("function") or {}).get("code_class") or "unknown")
+        language_api = resolve_go_language_api(raw_target_symbol, caller_class, toolchain or {})
+        if language_api:
+            ins["language_api"] = language_api
+            c["language_api_calls"].append({
+                "address": addr, "caller": fname, "mnemonic": ins.get("mnemonic"), **language_api,
+            })
+            resolved = language_api.get("canonical_api") if language_api.get("behavior_trigger") else None
+        else:
+            resolved = instruction_api(ins)
+        known_internal_name = raw_target_symbol if raw_target_symbol in known_functions else raw_resolved_name
+        if known_internal_name in known_functions and not language_api:
+            ins["internal_call_target"] = known_internal_name
             resolved = None
         if resolved:
             c["apis"].add(resolved)
             c["calls"].add(resolved)
             c["api_evidence"][resolved].append(addr)
-            c["api_calls"].append({"address": addr, "api": resolved, "mnemonic": ins.get("mnemonic"), "operands": ins.get("operands"), "raw_target": ins.get("raw_target"), "source": "instruction_call"})
+            c["api_calls"].append({
+                "address": addr, "api": resolved, "mnemonic": ins.get("mnemonic"),
+                "operands": ins.get("operands"), "raw_target": ins.get("raw_target"),
+                "source": "go_language_api_call" if language_api else "instruction_call",
+                "language_api": language_api,
+            })
         if not resolved and str(ins.get("mnemonic", "")).lower() == "call" and str(ins.get("raw_target") or ins.get("operands") or "").upper().find("DAT_") >= 0:
             c["unresolved_import_calls"] += 1
         mnemonic = str(ins.get("mnemonic", "")).lower()
         operands = str(ins.get("operands", "")).lower()
+        flow_type = str(ins.get("flow_type") or "").lower()
+        if mnemonic.startswith("j") and mnemonic != "jmp":
+            target_match = re.search(r"(?:0x)?([0-9a-f]{6,16})", operands)
+            if target_match:
+                try:
+                    branch_target = int(target_match.group(1), 16)
+                except ValueError:
+                    branch_target = 0
+                if branch_target and branch_target < hex_int(addr):
+                    c["instruction_hints"].add("backward_branch")
         if mnemonic in {"call", "jmp"} and re.search(r"\b(eax|ebx|ecx|edx|esi|edi|rax|rbx|rcx|rdx|rsi|rdi|r8|r9|r10|r11|r12|r13|r14|r15)\b", operands):
             c["instruction_hints"].add("call_reg" if mnemonic == "call" else "jmp_reg")
+            c["instruction_hints"].add("indirect_call")
+        elif mnemonic in {"call", "jmp"} and any(token in flow_type for token in ("computed", "indirect")):
             c["instruction_hints"].add("indirect_call")
         if mnemonic in {"int3", "icebp"} or (mnemonic == "int" and operands.strip() in {"3", "0x3"}):
             c["instruction_hints"].add("deliberate_exception")
@@ -591,6 +698,45 @@ def collect_function_context(raw: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 "function": fname,
             })
     return ctx
+
+
+def build_language_api_index(ctx: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Roll up direct language-library boundaries without indexing library internals."""
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for c in ctx.values():
+        for call in c.get("language_api_calls") or []:
+            api = str(call.get("canonical_api") or "")
+            if not api:
+                continue
+            row = grouped.setdefault(api, {
+                "api": api,
+                "language": call.get("language") or "go",
+                "surface": call.get("surface") or "stdlib",
+                "family": call.get("family"),
+                "effect": call.get("effect"),
+                "behavior_trigger": bool(call.get("behavior_trigger")),
+                "call_count": 0,
+                "callers": set(),
+                "symbols": set(),
+                "addresses": [],
+            })
+            row["call_count"] += 1
+            if call.get("caller"):
+                row["callers"].add(str(call["caller"]))
+            if call.get("symbol"):
+                row["symbols"].add(str(call["symbol"]))
+            if call.get("address"):
+                row["addresses"].append(str(call["address"]))
+    output = []
+    for row in grouped.values():
+        output.append({
+            **row,
+            "caller_count": len(row["callers"]),
+            "callers": sorted(row["callers"]),
+            "symbols": sorted(row["symbols"]),
+            "addresses": sorted(set(row["addresses"]), key=hex_int),
+        })
+    return sorted(output, key=lambda row: (not row["behavior_trigger"], row["api"]))
 
 def rule_matches(rule: Dict[str, Any], c: Dict[str, Any]) -> Tuple[bool, List[str], List[str]]:
     apis: Set[str] = c["apis"]
@@ -630,10 +776,15 @@ def evidence_addresses(c: Dict[str, Any], evidence: List[str]) -> List[Dict[str,
     for api in evidence:
         for addr in sorted(set(c.get("api_evidence", {}).get(api, [])), key=hex_int):
             if addr:
+                call = next((
+                    item for item in c.get("api_calls", [])
+                    if item.get("api") == api and item.get("address") == addr
+                ), {})
                 rows.append({
                     "address": addr, "function": c.get("function", {}).get("name"),
                     "api": api, "breakpoint": f"bp {addr}",
-                    "frida_target": api, "source": "instruction_call",
+                    "frida_target": api, "source": call.get("source") or "instruction_call",
+                    "language_api": call.get("language_api"),
                 })
     return rows
 
@@ -645,7 +796,7 @@ def build_analyst_guidance(rule_id: str, function_name: str, function_entry: Opt
         "look_at_address": function_entry,
         "why_important": g.get("why", "This function matched a malware-analysis behavior rule."),
         "what_to_verify": g.get("look_at", "Verify whether the API sequence is actually reachable and data-dependent."),
-        "because_apis": [x for x in evidence if x in API_ALIASES.values()],
+        "because_apis": [x for x in evidence if x in RULE_API_NAMES],
         "breakpoint_addresses": addresses[:20],
         "primary_breakpoint": primary_bp,
         "x64dbg_breakpoints": [f"bp {a}" for a in addresses[:12]],
@@ -674,7 +825,7 @@ def matched_strings_for_rule(rule: Dict[str, Any], c: Dict[str, Any]) -> List[Di
     return rows
 
 def evidence_model_for_rule(rule: Dict[str, Any], fname: str, c: Dict[str, Any], ctx: Dict[str, Dict[str, Any]], evidence: List[str]) -> Dict[str, Any]:
-    evidence_apis = {e for e in evidence if e in API_ALIASES.values()}
+    evidence_apis = {e for e in evidence if e in RULE_API_NAMES}
     direct_api_calls = []
     direct_api_mentions = []
     for api in sorted(evidence_apis):
@@ -688,6 +839,8 @@ def evidence_model_for_rule(rule: Dict[str, Any], fname: str, c: Dict[str, Any],
                     "raw_target": call.get("raw_target"),
                     "breakpoint": f"bp {call.get('address')}" if call.get("address") else None,
                     "evidence_type": "direct_call_site",
+                    "source": call.get("source") or "instruction_call",
+                    "language_api": call.get("language_api"),
                 })
         else:
             for mention in (c.get("api_mentions", {}) or {}).get(api, [])[:4]:
@@ -1079,6 +1232,101 @@ def _bounded_return_links(
         item["linked_rule_group_indexes"] = sorted(group_indexes)
         item["chain_depth"] = 1
         output.append(item)
+    max_chain_depth = max(1, min(3, int(rule.get("max_parameter_chain_depth") or 3)))
+    uses_by_parameter: Dict[Tuple[str, int], List[Dict[str, Any]]] = defaultdict(list)
+    for use in pcode_analysis.get("function_parameter_uses", []) or []:
+        if use.get("function") not in neighborhood_set or not _rule_group_indexes(rule, use.get("consumer_api")):
+            continue
+        try:
+            key = (str(use.get("function")), int(use.get("parameter_ordinal")))
+        except (TypeError, ValueError):
+            continue
+        uses_by_parameter[key].append(use)
+    parameter_edges: Dict[Tuple[str, int], List[Tuple[Tuple[str, int], Dict[str, Any]]]] = defaultdict(list)
+    for binding in pcode_analysis.get("interprocedural_parameter_bindings", []) or []:
+        if binding.get("caller") not in neighborhood_set or binding.get("callee") not in neighborhood_set:
+            continue
+        parameter = binding.get("callee_parameter") or {}
+        try:
+            target = (str(binding.get("callee")), int(parameter.get("ordinal", binding.get("argument_index"))))
+        except (TypeError, ValueError):
+            continue
+        for ordinal in binding.get("caller_parameter_ordinals") or []:
+            try:
+                source = (str(binding.get("caller")), int(ordinal))
+            except (TypeError, ValueError):
+                continue
+            parameter_edges[source].append((target, binding))
+
+    seen = set()
+    for row in pcode_analysis.get("internal_return_argument_uses", []) or []:
+        producer = str(row.get("producer_function") or "")
+        carrier = str(row.get("carrier_function") or "")
+        consumer = str(row.get("consumer_function") or "")
+        if not {producer, carrier, consumer} <= neighborhood_set or carrier != root:
+            continue
+        origin = row.get("origin") or {}
+        if origin.get("origin_kind") != "call_result" or not origin.get("producer_address"):
+            continue
+        producer_apis = sorted(
+            api for api in (ctx.get(producer, {}).get("apis") or set())
+            if _rule_group_indexes(rule, api)
+        )
+        if not producer_apis:
+            continue
+        try:
+            seed = (consumer, int(row.get("consumer_parameter_ordinal", row.get("argument_index"))))
+        except (TypeError, ValueError):
+            continue
+        queue: List[Tuple[Tuple[str, int], int]] = [(seed, 2)]
+        visited: Dict[Tuple[str, int], int] = {}
+        linked_uses: List[Dict[str, Any]] = []
+        downstream: List[Dict[str, Any]] = []
+        while queue and len(visited) < 64:
+            parameter, depth = queue.pop(0)
+            if depth > max_chain_depth or visited.get(parameter, max_chain_depth + 1) <= depth:
+                continue
+            visited[parameter] = depth
+            linked_uses.extend({**use, "chain_depth": depth} for use in uses_by_parameter.get(parameter, []))
+            if depth >= max_chain_depth:
+                continue
+            for target, binding in parameter_edges.get(parameter, []):
+                next_depth = depth + 1
+                downstream.append({**binding, "chain_depth": next_depth})
+                if visited.get(target, max_chain_depth + 1) > next_depth:
+                    queue.append((target, next_depth))
+        group_indexes = {
+            index for api in producer_apis for index in _rule_group_indexes(rule, api)
+        }
+        group_indexes.update(
+            index for use in linked_uses for index in _rule_group_indexes(rule, use.get("consumer_api"))
+        )
+        distinct_calls = {
+            (producer, api, hex(hex_int(row.get("producer_address")))) for api in producer_apis
+        }
+        distinct_calls.update(
+            (use.get("function"), use.get("consumer_api"), hex(hex_int(use.get("consumer_address"))))
+            for use in linked_uses if use.get("consumer_api")
+        )
+        if len(group_indexes) < 2 or len(distinct_calls) < 2:
+            continue
+        key = (
+            producer, hex(hex_int(row.get("producer_address"))), carrier,
+            str(row.get("carrier_id") or ""), consumer, hex(hex_int(row.get("consumer_call_site"))),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        output.append({
+            **row,
+            "producer_apis": producer_apis,
+            "linked_rule_group_indexes": sorted(group_indexes),
+            "linked_parameter_uses": linked_uses[:24],
+            "downstream_bindings": downstream[:24],
+            "chain_depth": max([int(use.get("chain_depth") or 0) for use in linked_uses] + [2]),
+            "max_chain_depth": max_chain_depth,
+            "evidence_strength": "bounded_internal_return_to_argument_use",
+        })
     return output[:24]
 
 
@@ -1386,6 +1634,86 @@ def build_composite_findings(
                 "related_evidence": {"contributing_findings": contributor_ids},
                 "confidence_reason": guidance["confidence_note"],
                 "attack": rule.get("attack") or {"techniques": []},
+            })
+    return output
+
+
+def build_neighborhood_evasion_findings(
+    raw: Dict[str, Any], findings: List[Dict[str, Any]], ctx: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Join string and instruction signals only across a bounded call edge.
+
+    This is intentionally limited to rules that opt in with
+    ``neighborhood_hints``. It does not generalize arbitrary string/API
+    proximity into behavior evidence.
+    """
+    existing = {(str(item.get("rule_id")), str(item.get("function"))) for item in findings}
+    callers, callees = build_call_graph(raw)
+    output = []
+    for rule in (item for item in RULES if item.get("neighborhood_hints")):
+        regex = re.compile(str(rule.get("string_regex") or ""))
+        required_hints = set(rule.get("hints") or [])
+        max_depth = max(1, min(2, int(rule.get("max_neighborhood_depth") or 1)))
+        for root, root_ctx in ctx.items():
+            if root == "external" or (str(rule.get("id")), root) in existing:
+                continue
+            matched_strings = [
+                row for row in root_ctx.get("string_evidence", []) or []
+                if regex.search(str(row.get("value") or ""))
+            ]
+            if not matched_strings:
+                continue
+            queue = [(root, 0)]
+            visited = {root}
+            hint_sites = []
+            while queue:
+                function, depth = queue.pop(0)
+                function_ctx = ctx.get(function) or {}
+                matched_hints = sorted(required_hints & set(function_ctx.get("instruction_hints") or []))
+                if matched_hints:
+                    addresses = [
+                        instruction.get("address") for instruction in raw.get("instructions", []) or []
+                        if instruction.get("function") == function
+                        and (
+                            str(instruction.get("mnemonic") or "").lower() in {"int3", "icebp"}
+                            or str(instruction.get("mnemonic") or "").lower() == "int"
+                        )
+                    ]
+                    hint_sites.append({"function": function, "hints": matched_hints, "addresses": addresses})
+                if depth >= max_depth:
+                    continue
+                for neighbor in set(callers.get(function, set())) | set(callees.get(function, set())):
+                    if neighbor not in visited:
+                        visited.add(neighbor); queue.append((neighbor, depth + 1))
+            if not hint_sites:
+                continue
+            addresses = sorted({
+                address for row in hint_sites for address in row.get("addresses") or [] if address
+            }, key=hex_int)
+            entry = (root_ctx.get("function") or {}).get("entry")
+            guidance = build_analyst_guidance(rule["id"], root, entry, [row["value"] for row in matched_strings], addresses)
+            guidance["confidence_note"] = "String and deliberate-exception evidence are linked only by a bounded call-graph neighborhood; validate runtime reachability."
+            output.append({
+                "id": "%s:neighborhood:%s" % (rule["id"], root),
+                "rule_id": rule["id"], "severity": rule["severity"],
+                "confidence": min(int(rule.get("confidence") or 0), 74),
+                "behavior": rule["behavior"], "function": root, "function_entry": entry,
+                "evidence": [row["value"] for row in matched_strings] + sorted({hint for row in hint_sites for hint in row["hints"]}),
+                "evidence_calls": [], "evidence_mentions": [], "addresses": addresses,
+                "navigation_addresses": [entry] if entry else [], "summary": rule["summary"],
+                "analyst_guidance": guidance, "evidence_scope": "bounded_neighborhood_string_instruction",
+                "parameter_evidence": [], "return_evidence": [], "contributes_to": [],
+                "finding_scope": "behavior_candidate", "exclude_from_rollups": False,
+                "confidence_model": {
+                    "base_rule_confidence": int(rule.get("confidence") or 0), "final_confidence": min(int(rule.get("confidence") or 0), 74),
+                    "bounded_neighborhood_depth": max_depth, "parameter_or_return_link": False,
+                    "attack_mapping_present": bool((rule.get("attack") or {}).get("techniques")),
+                    "attack_mapping_used_for_confidence": False, "static_only_cap": 74,
+                },
+                "direct_evidence": {"api_calls": [], "api_mentions": [], "strings": matched_strings, "instruction_hints": hint_sites},
+                "inferred_evidence": {"bounded_call_graph": sorted(visited)},
+                "related_evidence": {"functions": sorted(visited)},
+                "confidence_reason": guidance["confidence_note"], "attack": rule.get("attack") or {"techniques": []},
             })
     return output
 
@@ -2328,7 +2656,8 @@ def resolve_internal_call_target(raw: Dict[str, Any], instruction: Dict[str, Any
     names = [str(fn.get("name")) for fn in functions if fn.get("name")]
     candidates = [
         instruction.get("target_function"), instruction.get("function_target"),
-        instruction.get("call_target_name"), instruction.get("resolved_target"),
+        instruction.get("call_target_name"), instruction.get("control_transfer_target"),
+        instruction.get("resolved_target"),
         instruction.get("raw_target"), instruction.get("target"),
         instruction.get("operands"), instruction.get("text"),
     ]
@@ -2395,7 +2724,19 @@ def build_call_transitions(
             "address": instruction.get("address"),
             "detail": "%s transfers control to %s." % (instruction.get("mnemonic") or "CALL", callee),
         }]
-        if target_findings:
+        language_api = instruction.get("language_api") or {}
+        if language_api:
+            purpose = language_api.get("description") or "Cross a named Go standard-library boundary."
+            basis = "go_language_api_boundary"
+            confidence = 82 if language_api.get("behavior_trigger") else 65
+            evidence.append({
+                "kind": "go_language_api",
+                "api": language_api.get("canonical_api"),
+                "symbol": language_api.get("symbol"),
+                "effect": language_api.get("effect"),
+                "behavior_trigger": bool(language_api.get("behavior_trigger")),
+            })
+        elif target_findings:
             top = target_findings[0]
             purpose = "Continue the statically detected %s behavior inside %s." % (top.get("behavior"), callee)
             basis = "callee_finding"
@@ -2690,6 +3031,29 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     path_re = re.compile(r"(?i)(?:[A-Z]:\\|%[A-Z0-9_]+%\\|\\\\[A-Z0-9_.-]+\\)[^\r\n\"'<>|]+")
     base64_re = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{20,}={0,2}(?![A-Za-z0-9+/])")
     suffixes = _public_suffixes()
+    strings = list(raw.get("strings", []) or [])
+    version_labels = [
+        item for item in strings
+        if str(item.get("value") or "").strip().lower() in {"fileversion", "productversion"}
+        and str(item.get("section") or "").lower() == ".rsrc"
+    ]
+
+    def is_version_resource_value(item: Dict[str, Any], value: str) -> bool:
+        if str(item.get("section") or "").lower() != ".rsrc" or item.get("function"):
+            return False
+        if item.get("xrefs"):
+            return False
+        address = hex_int(item.get("address"))
+        return bool(
+            re.fullmatch(r"\d{1,5}(?:\.\d{1,5}){3}", value)
+            and any(abs(address - hex_int(label.get("address"))) <= 0x100 for label in version_labels)
+        )
+
+    def is_internet_template(value: str) -> bool:
+        # A format token followed by .dll/.ocx is a filename template, not DGA.
+        hostish = value.lower().split("://", 1)[-1].split("/", 1)[0]
+        tail = hostish.rsplit(".", 1)[-1].strip(". ;:'\"()[]")
+        return tail in suffixes
     output: List[Dict[str, Any]] = []
     by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
@@ -2743,17 +3107,20 @@ def extract_observables(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
         by_key[key] = observable
         output.append(observable)
 
-    for s in raw.get("strings", []):
+    for s in strings:
         val = str(s.get("value", ""))
         has_template = bool(FORMAT_TOKEN_RE.search(val))
         for match in url_re.finditer(val):
             add("url", match.group(0), s, 90, "ioc")
         for match in ip_re.finditer(val):
-            add("ip", match.group(0), s, 90, "ioc")
+            if is_version_resource_value(s, match.group(0)):
+                add("version_resource_value", match.group(0), s, 95, "metadata")
+            else:
+                add("ip", match.group(0), s, 90, "ioc")
         for match in email_re.finditer(val):
             add("email", match.group(0), s, 85, "ioc")
         template_domain_added = False
-        if has_template and re.search(r"(?i)(?:%[-+0 #0-9.]*[a-z]|\{[^{}]+\}|\$\{[^{}]+\})[^\s/]*\.[a-z]{2,}", val):
+        if has_template and is_internet_template(val) and re.search(r"(?i)(?:%[-+0 #0-9.]*[a-z]|\{[^{}]+\}|\$\{[^{}]+\})[^\s/]*\.[a-z]{2,}", val):
             add("dga_template_candidate", val, s, 40, "template")
             template_domain_added = True
         for match in domain_re.finditer(val):
@@ -3013,8 +3380,9 @@ def build_analyst_workflow(
 def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]], fn_class_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     by_addr = {i.get("address"): i for i in instructions if i.get("address")}
     out: Dict[str, Any] = {}
-    for fname, graph in (raw.get("basic_blocks") or {}).items():
+    for graph_id, graph in (raw.get("basic_blocks") or {}).items():
         g = dict(graph)
+        fname = str(g.get("function") or graph_id)
         edges = normalize_cfg_edge_roles(g.get("edges", []) or [])
         g["edges"] = edges
         nodes = []
@@ -3064,7 +3432,7 @@ def enrich_basic_blocks(raw: Dict[str, Any], instructions: List[Dict[str, Any]],
             "anti_analysis_gate_count": sum(1 for e in explanations if "anti_analysis" in (e.get("tags") or [])),
             "analyst_guidance": "Open a block popup to see condition, taken/not-taken targets and debugger guidance. Block Graph is intentionally scoped to the selected function only.",
         }
-        out[fname] = g
+        out[str(g.get("function_id") or graph_id)] = g
     return out
 
 def merge_pe_context(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -3468,9 +3836,11 @@ def build_behavior_rollups(findings: List[Dict[str, Any]], raw: Dict[str, Any]) 
 
 def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     raw = merge_pe_context(raw)
-    enriched_functions, fn_class_map = enrich_code_classes(raw)
+    toolchain = detect_toolchain(raw)
+    enriched_functions, fn_class_map = enrich_code_classes(raw, toolchain)
     raw = {**raw, "functions": enriched_functions}
-    ctx = collect_function_context(raw)
+    ctx = collect_function_context(raw, toolchain)
+    language_api_index = build_language_api_index(ctx)
     try:
         preliminary_pcode = analyze_pcode(raw, raw.get("instructions", []) or [], instruction_api)
     except Exception:
@@ -3480,12 +3850,14 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     dynamic_api_invocations: List[Dict[str, Any]] = []
     scope_assessment = build_scope_assessment(
         raw, enriched_functions, preliminary_pcode or {}, RULES, dynamic_api_resolutions,
+        toolchain=toolchain,
     )
     rule_assessability = assess_rules(RULES, scope_assessment["channel_visibility"])
     assessability_by_rule = {str(item.get("rule_id")): item for item in rule_assessability}
     findings = build_findings(raw, ctx)
     findings.extend(build_interprocedural_findings(raw, ctx, findings, preliminary_pcode))
     attach_intraprocedural_value_evidence(findings, preliminary_pcode)
+    findings.extend(build_neighborhood_evasion_findings(raw, findings, ctx))
     findings.extend(build_composite_findings(findings, ctx))
     for finding in findings:
         if finding.get("finding_scope") is None:
@@ -3548,6 +3920,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "capture_provenance": "native_v12_export",
+        "analysis_environment": raw.get("analysis_environment", {}),
+        "analyzer_observations": raw.get("analyzer_observations", {}),
         "engine": {
             "base": "ghidra-headless",
             "enrichment": "semantic-rules-v12-channel-aware-evidence",
@@ -3597,6 +3971,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "exports": raw.get("exports", []),
         "basic_blocks": basic_blocks,
         "api_index": [{"api": k, "function_count": v} for k, v in api_counter.most_common()],
+        "language_api_index": language_api_index,
         "strings": raw.get("strings", []),
         "observables": observables,
         "iocs": iocs,
@@ -3621,6 +3996,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "import_thunk_function_count": sum(1 for f in raw.get("functions", []) if f.get("code_class") == "import_thunk"),
             "import_count": len(raw.get("imports", [])), "export_count": len(raw.get("exports", [])), "basic_block_function_count": len(raw.get("basic_blocks", {})), "string_count": len(raw.get("strings", [])),
             "api_count": len(api_counter),
+            "language_api_count": len(language_api_index),
+            "language_api_call_count": sum(int(item.get("call_count") or 0) for item in language_api_index),
             "resolved_api_call_count": sum(len(c.get("api_calls") or []) for c in ctx.values()),
             "xref_count": len(raw.get("xrefs", [])), "finding_count": len(findings),
             "behavior_chain_count": len(behavior_chains),
@@ -3642,6 +4019,7 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             "internal_pcode_call_count": static_pipeline["pcode_analysis"]["stats"].get("internal_call_count", 0),
             "interprocedural_parameter_binding_count": static_pipeline["pcode_analysis"]["stats"].get("parameter_binding_count", 0),
             "internal_return_use_count": static_pipeline["pcode_analysis"]["stats"].get("internal_return_use_count", 0),
+            "internal_return_argument_use_count": static_pipeline["pcode_analysis"]["stats"].get("internal_return_argument_use_count", 0),
             "constant_origin_percent": static_pipeline["pcode_analysis"]["stats"].get("constant_origin_percent", 0.0),
             "deep_candidate_count": int((raw.get("deep_analysis", {}) or {}).get("candidate_count") or 0),
             "deep_analyzed_count": int((raw.get("deep_analysis", {}) or {}).get("analyzed_count") or 0),

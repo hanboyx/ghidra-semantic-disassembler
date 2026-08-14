@@ -57,6 +57,7 @@ def run_static_pipeline(
                 "parameter_binding_count": pcode["stats"].get("parameter_binding_count", 0),
                 "function_parameter_use_count": pcode["stats"].get("function_parameter_use_count", 0),
                 "internal_return_use_count": pcode["stats"].get("internal_return_use_count", 0),
+                "internal_return_argument_use_count": pcode["stats"].get("internal_return_argument_use_count", 0),
             },
         })
     except Exception as exc:
@@ -92,7 +93,14 @@ def run_static_pipeline(
                 "intraprocedural_origin_tracing": pcode["stats"]["high_op_count"] > 0,
                 "interprocedural_data_flow": identity_contract_current and pcode["stats"].get("parameter_binding_count", 0) > 0,
                 "bounded_interprocedural_parameter_flow": identity_contract_current and pcode["stats"].get("parameter_binding_count", 0) > 0,
-                "internal_return_flow": pcode["stats"].get("internal_return_use_count", 0) > 0,
+                "internal_return_flow": (
+                    pcode["stats"].get("internal_return_use_count", 0) > 0
+                    or pcode["stats"].get("internal_return_argument_use_count", 0) > 0
+                ),
+                "bounded_return_to_argument_flow": (
+                    identity_contract_current
+                    and pcode["stats"].get("internal_return_argument_use_count", 0) > 0
+                ),
                 "dynamic_evidence": False,
             },
         },

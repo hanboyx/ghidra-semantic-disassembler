@@ -1,6 +1,19 @@
 {
   "schema_version": "fridascope.semantic_benchmark_ground_truth.v2",
+  "suite_id": "clean_msvc",
   "required_result_schema": "fridascope.semantic_disasm.v12",
+  "closure_required_capture_provenance": "native_v12_export",
+  "closure_profiles": {
+    "msvc_controls": {
+      "description": "Three reproducible MSVC negative controls measuring CRT-specific false positives.",
+      "required_capture_provenance": "native_v12_export",
+      "require_full_sample_sha256": true,
+      "require_clean_repository": true,
+      "minimum_case_count": 3,
+      "require_all_candidates": true,
+      "required_capabilities": {"control:msvc_negative": 3}
+    }
+  },
   "notes": [
     "These are locally compiled benign negative controls.",
     "No behavior finding is allowed; up to four explicitly runtime-scoped findings are tolerated."
@@ -8,6 +21,7 @@
   "cases": [
     {
       "id": "clean-msvc-console",
+      "closure_profiles": ["msvc_controls"], "capabilities": ["control:msvc_negative"],
       "result_file": "clean_msvc_console.json",
       "expected_behaviors": [],
       "allowed_behaviors": [],
@@ -16,6 +30,7 @@
     },
     {
       "id": "clean-msvc-messagebox",
+      "closure_profiles": ["msvc_controls"], "capabilities": ["control:msvc_negative"],
       "result_file": "clean_msvc_messagebox.json",
       "expected_behaviors": [],
       "allowed_behaviors": [],
@@ -24,6 +39,7 @@
     },
     {
       "id": "clean-msvc-exception",
+      "closure_profiles": ["msvc_controls"], "capabilities": ["control:msvc_negative"],
       "result_file": "clean_msvc_exception.json",
       "expected_behaviors": [],
       "allowed_behaviors": [],

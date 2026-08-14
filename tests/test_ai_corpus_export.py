@@ -22,6 +22,12 @@ from backend.exporters.ai_corpus import (
 
 analysis = json.loads((ROOT / "examples" / "sample_semantic_disasm.json").read_text(encoding="utf-8"))
 analysis["capture_provenance"] = "native_v12_export"
+analysis["analysis_environment"] = {
+    "ghidra": {"version": "test"},
+    "runner": {"repository": {"commit": "abc", "git_dirty": False}},
+}
+analysis["analyzer_observations"] = {"golang_symbols": {"status": "not_observed"}}
+analysis["export_budget"] = {"deep_candidates_before_runtime_filter": 12, "deep_runtime_excluded_candidates": 8}
 analysis["sample"]["executable_path"] = "/tmp/private/sample.exe"
 analysis["sample"]["subsystem"] = "windows_console"
 analysis["pe_metadata"] = {
@@ -38,6 +44,11 @@ analysis["observables"] = [
     {"id": "observable:domain:1", "kind": "domain", "value": "evil.example", "role": "ioc"},
     {"id": "observable:registry_path:2", "kind": "registry_path", "value": "HKCU\\Software\\Acme", "role": "artifact"},
 ]
+analysis["language_api_index"] = [{
+    "api": "go:os/exec.(*Cmd).Execute", "language": "go", "surface": "stdlib",
+    "effect": "execution", "behavior_trigger": True, "call_count": 1,
+    "caller_count": 1, "callers": ["main.run"], "addresses": ["0x401050"],
+}]
 
 # Deterministic archives are important for caching, review, and corpus versioning.
 compact_a = build_ai_corpus_zip(analysis, "compact")
@@ -61,13 +72,14 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
         "attack.json", "behavior-chains.json", "behavior-rollups.json", "breakpoint-candidates.json", "callgraph.json",
         "dynamic-api.json", "evidence-graph.json",
         "executive-summary.json", "exports.json", "findings.json", "functions.jsonl",
-        "imports.json", "iocs.json", "manifest.json", "observables.json", "overlay.json",
+        "imports.json", "iocs.json", "language-api.json", "manifest.json", "observables.json", "overlay.json",
         "pe-metadata.json", "pipeline.json", "resources.json", "sections.json",
         "strings.jsonl", "tls.json", "xrefs.jsonl",
     ]
     manifest = json.loads(archive.read("manifest.json"))
     assert manifest["schema_version"] == AI_CORPUS_SCHEMA_VERSION
     assert manifest["capture_provenance"] == "native_v12_export"
+    assert manifest["analysis_environment"]["runner"]["repository"]["git_dirty"] is False
     assert manifest["mode"] == "compact"
     assert manifest["scope"]["includes_high_pcode"] is False
     assert manifest["scope"]["includes_dynamic_evidence"] is False
@@ -86,13 +98,18 @@ with zipfile.ZipFile(io.BytesIO(compact_a)) as archive:
     evidence_export = json.loads(archive.read("evidence-graph.json"))
     assert "interprocedural_parameter_bindings" in evidence_export["pcode_analysis"]
     assert "internal_return_uses" in evidence_export["pcode_analysis"]
+    assert "internal_return_argument_uses" in evidence_export["pcode_analysis"]
     assert "function_parameter_uses" in evidence_export["pcode_analysis"]
     assert json.loads(archive.read("findings.json"))["records"] == analysis.get("findings", [])
     assert json.loads(archive.read("breakpoint-candidates.json"))["records"] == analysis.get("breakpoint_candidates", [])
+    scope_export = json.loads(archive.read("analysis-scope.json"))
+    assert scope_export["analyzer_observations"]["golang_symbols"]["status"] == "not_observed"
+    assert scope_export["export_budget"]["deep_runtime_excluded_candidates"] == 8
     ioc_export = json.loads(archive.read("iocs.json"))
     assert ioc_export["count"] == 1 and ioc_export["records"][0]["role"] == "ioc"
     assert "rule_pack" in json.loads(archive.read("attack.json"))
     assert json.loads(archive.read("dynamic-api.json"))["resolved_does_not_imply_invoked"] is True
+    assert json.loads(archive.read("language-api.json"))["records"] == analysis["language_api_index"]
     markdown = archive.read("analysis-summary.md").decode("utf-8")
     assert "## sub_401000" in markdown and "### Pseudocode" in markdown
     usage = archive.read("AI-USAGE.md").decode("utf-8")
@@ -145,6 +162,27 @@ full_runtime = [
 ]
 assert "__orphan_runtime_helper" not in compact_runtime
 assert "__orphan_runtime_helper" in full_runtime
+
+# Display names are not identities. Full export must retain every entry even
+# when stripped/library symbols collide (the native msdsrv regression class).
+duplicate_names = copy.deepcopy(analysis)
+duplicate_names["functions"] = [
+    {
+        **copy.deepcopy(analysis["functions"][0]),
+        "name": "duplicate", "entry": "0x00406000", "end": "0x00406010",
+    },
+    {
+        **copy.deepcopy(analysis["functions"][0]),
+        "name": "duplicate", "entry": "0x00407000", "end": "0x00407010",
+    },
+]
+duplicate_rows = [
+    json.loads(line)
+    for line in build_ai_corpus_files(duplicate_names, "full")["functions.jsonl"].decode("utf-8").splitlines()
+]
+assert len(duplicate_rows) == 2
+assert len({row["function_id"] for row in duplicate_rows}) == 2
+assert all(row["display_name_ambiguous"] for row in duplicate_rows)
 
 assert corpus_filename(analysis, "compact").endswith("-semantic-ai-compact.zip")
 app_source = (ROOT / "backend" / "app.py").read_text(encoding="utf-8")
