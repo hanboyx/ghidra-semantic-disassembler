@@ -1,9 +1,15 @@
 {
   "schema_version": "fridascope.clean_go_reference_manifest.v1",
-  "go_version": "go version go1.26.6 windows/amd64",
+  "go_version": "go version go1.25.0 windows/amd64",
   "toolchain_distribution": {
-    "filename": "go1.26.6.windows-amd64.zip",
-    "sha256": "5b6c5b556525810463b5c897b50dc7a82d6a3dc0bfaf55d990a7e9f31d6b2318"
+    "filename": "go1.25.0.windows-amd64.zip",
+    "sha256": "89efb4f9b30812eee083cc1770fdd2913c14d301064f6454851428f9707d190b"
+  },
+  "analyzer_compatibility": {
+    "ghidra_version": "12.1.2",
+    "status": "supported_fixture_version",
+    "typeinfo_filename": "go1.25.0.json",
+    "typeinfo_sha256": "54d10162f4f55e5a94444f2602f12ef54561326370aa5868ffb325f0c3f16252"
   },
   "build_environment": {
     "GOARCH": "amd64",
@@ -18,32 +24,32 @@
     {
       "id": "clean-go-windows-hello",
       "source_sha256": "0d11db3a01313ea6ecd60e19a54b5c20337d2f782ab6c041bacf1a698faeb087",
-      "artifact_sha256": "e60595656e8c3bcd3296124cb86d1d9880ad1e0f2e043177cba471bb4ed70bb9"
+      "artifact_sha256": "1bc2c074f296ddbaf4332585faf2d50032de59fed76d14f1628c6588b56cc8dc"
     },
     {
       "id": "clean-go-windows-stdlib",
       "source_sha256": "9d25a8919bc6c1ab141ca98befc29c69dcdd3d24a309dedd41b0b3b452bb9368",
-      "artifact_sha256": "5d752ab02ec804712c57642dfccc6a0ef1ec08a376752919e4bdf40af5c66c4e"
+      "artifact_sha256": "4634ad773077c67d25545e0304339dc38f4d036cc5a86325b653b0629504b51e"
     },
     {
       "id": "clean-go-linux-hello",
       "source_sha256": "0d11db3a01313ea6ecd60e19a54b5c20337d2f782ab6c041bacf1a698faeb087",
-      "artifact_sha256": "d412707ce4ad1fb1af84e6b9741dfb7c4bfd907af749cc3b29852703f776c66f"
+      "artifact_sha256": "b7e5d7caef8319d64becf323d84ef4f479fcb1353453af815c4f72cb7b767634"
     },
     {
       "id": "clean-go-linux-stdlib",
       "source_sha256": "9d25a8919bc6c1ab141ca98befc29c69dcdd3d24a309dedd41b0b3b452bb9368",
-      "artifact_sha256": "b7946c5461d7c593f4751c1a9265e1bc48355e30740e377225fdc92669016fb6"
+      "artifact_sha256": "b7ff14b2e67a5027eb26fda69e4ec0a378867176e694e34a57ed3dccd50532b4"
     },
     {
       "id": "capability-go-windows-gated",
       "source_sha256": "bd5bbb37ed08b345b2b6d84942f7ae0b74d734f366ad2072a635d3688192156d",
-      "artifact_sha256": "06f8f56f1c7bd3762ca8ec5cb855497d03d61a8d3cb8e9df2fedf3c83e21f350"
+      "artifact_sha256": "72a4f060c8b1645305a278ad3105be136db1896a47dad391dba9360fd6359e03"
     },
     {
       "id": "capability-go-linux-gated",
       "source_sha256": "bd5bbb37ed08b345b2b6d84942f7ae0b74d734f366ad2072a635d3688192156d",
-      "artifact_sha256": "afa0452066e7681e936a564cef4b242f3ca8f4c1bb4050f77383e54374b638cc"
+      "artifact_sha256": "da0951704b51245db83b1a3d6403fd87c4d01816159784bc51dcad368eba1d39"
     }
   ]
 }

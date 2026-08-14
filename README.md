@@ -46,6 +46,25 @@ python3 runner/run_ghidra_export.py \
   --out ~/Desktop/brbbot_semantic_disasm.json
 ```
 
+For Ghidra 12.x, install the version-matched official Jython extension and keep
+`# @runtime Jython` as the exporter's first line. Pin an explicit JDK 21 home;
+the runner fails before importing a sample when the launcher, Java runtime, or
+Jython extension is incompatible:
+
+```powershell
+python runner/run_ghidra_export.py `
+  --ghidra C:\tools\ghidra_12.1.2_PUBLIC\support\analyzeHeadless.bat `
+  --java-home C:\tools\jdk-21 `
+  --preflight-only
+```
+
+Complete raw exports are cached by sample hash, Ghidra/JDK/Jython identity,
+analyzer profile, export mode, exporter dependency tree, and telemetry-parser
+hash. Enrichment always reruns, so rule changes do not require Ghidra. Partial
+or corrupted exports cannot become cache hits. Use `--refresh-raw-cache` after
+an intentional native refresh and omit `--workdir` unless its path contains no
+dot-prefixed component; Ghidra rejects such local project paths.
+
 ## Standard export mode
 
 The UI and runner use one predictable analysis format. Function pseudocode,
@@ -71,6 +90,8 @@ The deep candidate ceiling scales between 96 and 256 functions with program
 size. Results report coverage separately against every function and against
 the prioritized candidate set, and list high-priority functions skipped by
 time, operation, complexity, or selection budgets.
+Thunks and compiler/runtime support are explicit exclusions and never inflate
+the skipped-priority denominator.
 Runner timeouts still terminate the complete Ghidra process group, preventing
 orphan Java/decompiler processes from keeping a job stuck after timeout.
 

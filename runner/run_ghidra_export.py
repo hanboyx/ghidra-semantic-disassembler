@@ -27,6 +27,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.pe_metadata import parse_pe_metadata
+from runner.execution_support import (
+    analyzer_outcomes,
+    bounded_log_text,
+    cache_key_material,
+    dependency_tree_hash,
+    inspect_ghidra_environment,
+    load_raw_cache,
+    raw_cache_key,
+    require_ready_environment,
+    store_raw_cache,
+    symbol_recovery,
+)
 
 SCRIPT_DIR = ROOT / "ghidra_scripts"
 ENRICHER = ROOT / "backend" / "semantic_enricher.py"
@@ -89,6 +101,27 @@ def update_json_environment(path: Path, runner_environment: dict) -> None:
     temporary.replace(path)
 
 
+def write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def validate_ghidra_project_workdir(path: Path) -> None:
+    """Reject local project paths that Ghidra's locator cannot open."""
+    invalid = next(
+        (part for part in path.parts if part.startswith(".") and part not in {".", ".."}),
+        None,
+    )
+    if invalid:
+        raise ValueError(
+            "Ghidra project workdir cannot contain a dot-prefixed path element "
+            "(%s): %s. Omit --workdir to use a safe temporary directory."
+            % (invalid, path)
+        )
+
+
 def terminate_process_tree(proc: subprocess.Popen, force: bool = False) -> None:
     if proc.poll() is not None:
         return
@@ -110,13 +143,17 @@ def handle_shutdown(signum, frame) -> None:
     raise SystemExit(128 + int(signum))
 
 
-def run(cmd: List[str], cwd: Optional[Path] = None, timeout: Optional[int] = None) -> subprocess.CompletedProcess:
+def run(
+    cmd: List[str], cwd: Optional[Path] = None, timeout: Optional[int] = None,
+    env: Optional[dict] = None,
+) -> subprocess.CompletedProcess:
     global ACTIVE_PROCESS
     popen_kwargs = {
         "cwd": str(cwd) if cwd else None,
         "text": True,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
+        "env": env,
     }
     # analyzeHeadless is a shell launcher. Killing only that shell on timeout
     # can leave Java/native decompiler descendants holding stdout/stderr pipes,
@@ -185,16 +222,46 @@ def main() -> int:
         signal.signal(signal.SIGINT, handle_shutdown)
     ap = argparse.ArgumentParser(description="Run Ghidra headless semantic disassembly export")
     ap.add_argument("--ghidra", default=os.environ.get("GHIDRA_HEADLESS", "analyzeHeadless"), help="Path to Ghidra analyzeHeadless")
-    ap.add_argument("--sample", required=True, help="Input PE/sample path")
+    ap.add_argument("--sample", default="", help="Input PE/sample path")
     ap.add_argument("--workdir", default=os.environ.get("GHIDRA_WORKDIR", ""), help="Working directory for temporary Ghidra projects")
-    ap.add_argument("--out", required=True, help="Enriched semantic JSON output path")
+    ap.add_argument("--out", default="", help="Enriched semantic JSON output path")
     ap.add_argument("--raw-out", default="", help="Optional raw Ghidra JSON output path")
     ap.add_argument("--pe-metadata-out", default="", help="Optional durable PE metadata sidecar path")
     ap.add_argument("--project-name", default="", help="Optional Ghidra project name")
     ap.add_argument("--timeout", type=int, default=int(os.environ.get("GHIDRA_ANALYSIS_TIMEOUT", "1800")), help="Ghidra timeout seconds")
     ap.add_argument("--keep-project", action="store_true", help="Do not delete temporary Ghidra project")
+    ap.add_argument("--preflight-only", action="store_true", help="Validate the pinned Ghidra/runtime integration and exit")
+    ap.add_argument(
+        "--raw-cache-dir", default=os.environ.get("GHIDRA_RAW_CACHE_DIR", str(ROOT / ".cache" / "ghidra-raw")),
+        help="Content-addressed cache for complete raw Ghidra exports",
+    )
+    ap.add_argument("--disable-raw-cache", action="store_true", help="Do not read or write the raw export cache")
+    ap.add_argument("--refresh-raw-cache", action="store_true", help="Bypass cache reads and replace the complete cache entry")
+    ap.add_argument(
+        "--analyzer-profile", default="ghidra-default-auto-analysis-v1",
+        help="Stable profile identifier included in the raw cache identity",
+    )
+    ap.add_argument(
+        "--java-home", default=os.environ.get("GHIDRA_JAVA_HOME") or os.environ.get("JAVA_HOME", ""),
+        help="Explicit JDK home used by Ghidra and included in provenance/cache identity",
+    )
+    ap.add_argument(
+        "--ghidra-settings-dir", default=os.environ.get("GHIDRA_SETTINGS_DIR", str(ROOT / ".cache" / "ghidra-user")),
+        help="Isolated writable settings root used by the Ghidra child process",
+    )
     args = ap.parse_args()
     repository_snapshot = repository_state()
+
+    preflight = inspect_ghidra_environment(args.ghidra, SCRIPT_DIR / EXPORT_SCRIPT, args.java_home)
+    if args.preflight_only:
+        print(json.dumps(preflight, indent=2))
+        return 0 if preflight["status"] == "ready" else 2
+    require_ready_environment(preflight)
+
+    if not args.sample:
+        raise ValueError("--sample is required unless --preflight-only is used")
+    if not args.out:
+        raise ValueError("--out is required unless --preflight-only is used")
 
     sample = Path(args.sample).resolve()
     if not sample.exists():
@@ -202,14 +269,6 @@ def main() -> int:
 
     out = Path(args.out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-
-    if args.workdir:
-        workdir = Path(args.workdir).resolve()
-        workdir.mkdir(parents=True, exist_ok=True)
-        temp_created = False
-    else:
-        workdir = Path(tempfile.mkdtemp(prefix="ghidra-semantic-"))
-        temp_created = True
 
     project_name = args.project_name or f"case_{uuid.uuid4().hex[:12]}"
     raw_out = Path(args.raw_out).resolve() if args.raw_out else out.with_name(out.stem + ".ghidra_raw.json")
@@ -222,37 +281,92 @@ def main() -> int:
         else raw_out.with_name(default_pe_name)
     )
     pe_metadata_out.parent.mkdir(parents=True, exist_ok=True)
+    raw_out.parent.mkdir(parents=True, exist_ok=True)
+
+    sample_sha256 = sha256_file(sample)
+    if not sample_sha256:
+        raise RuntimeError("Could not hash input sample: %s" % sample)
+    dependency_hash = dependency_tree_hash(SCRIPT_DIR.glob("*.py"))
+    cache_material = cache_key_material(
+        sample_sha256=sample_sha256,
+        environment=preflight,
+        dependency_hash=dependency_hash,
+        analyzer_profile=args.analyzer_profile,
+        export_mode="standard",
+        telemetry_parser_sha256=sha256_file(ROOT / "runner" / "execution_support.py") or "unavailable",
+    )
+    cache_key = raw_cache_key(cache_material)
+    cache_dir = Path(args.raw_cache_dir).resolve()
+    cache_enabled = not args.disable_raw_cache
+    cached_raw = None
+    if cache_enabled and not args.refresh_raw_cache:
+        cached_raw = load_raw_cache(cache_dir, cache_key, cache_material)
+
+    workdir: Optional[Path] = None
+    temp_created = False
 
     try:
-        cmd = [
-            args.ghidra,
-            str(workdir),
-            project_name,
-            "-import",
-            str(sample),
-            "-scriptPath",
-            str(SCRIPT_DIR),
-            "-postScript",
-            EXPORT_SCRIPT,
-            str(raw_out),
-        ]
-        if not args.keep_project:
-            cmd.append("-deleteProject")
-
         ghidra_warning = ""
-        ghidra_started = time.monotonic()
-        try:
-            ghidra_proc = run(cmd, timeout=args.timeout)
-        except RuntimeError as exc:
-            # ExportSemanticDisasm writes an atomic core checkpoint before the
-            # bounded High P-code pass. A deep-pass OOM/timeout must degrade the
-            # result, not discard already completed pseudocode/CFG/call data.
-            if not raw_out.exists() or raw_out.stat().st_size == 0:
-                raise
-            ghidra_warning = str(exc)
-            mark_checkpoint_degraded(raw_out, ghidra_warning)
-            ghidra_proc = subprocess.CompletedProcess(cmd, 1, "", ghidra_warning)
-        ghidra_elapsed = round(time.monotonic() - ghidra_started, 3)
+        cache_stored = False
+        ghidra_log: Optional[Path] = None
+        script_log: Optional[Path] = None
+        if cached_raw is not None:
+            write_json_atomic(raw_out, cached_raw)
+            ghidra_proc = subprocess.CompletedProcess([], 0, "", "")
+            ghidra_elapsed = 0.0
+        else:
+            if args.workdir:
+                workdir = Path(args.workdir).resolve()
+                validate_ghidra_project_workdir(workdir)
+                workdir.mkdir(parents=True, exist_ok=True)
+            else:
+                workdir = Path(tempfile.mkdtemp(prefix="ghidra-semantic-"))
+                temp_created = True
+            ghidra_log = workdir / (project_name + ".ghidra.log")
+            script_log = workdir / (project_name + ".script.log")
+            settings_root = Path(args.ghidra_settings_dir).resolve()
+            roaming = settings_root / "AppData" / "Roaming"
+            local_appdata = settings_root / "AppData" / "Local"
+            roaming.mkdir(parents=True, exist_ok=True)
+            local_appdata.mkdir(parents=True, exist_ok=True)
+            ghidra_env = os.environ.copy()
+            ghidra_env["JAVA_HOME"] = str(Path(args.java_home).resolve())
+            if os.name == "nt":
+                ghidra_env["USERPROFILE"] = str(settings_root)
+                ghidra_env["APPDATA"] = str(roaming)
+                ghidra_env["LOCALAPPDATA"] = str(local_appdata)
+            cmd = [
+                args.ghidra,
+                str(workdir),
+                project_name,
+                "-import",
+                str(sample),
+                "-scriptPath",
+                str(SCRIPT_DIR),
+                "-postScript",
+                EXPORT_SCRIPT,
+                str(raw_out),
+                "-log",
+                str(ghidra_log),
+                "-scriptlog",
+                str(script_log),
+            ]
+            if not args.keep_project:
+                cmd.append("-deleteProject")
+
+            ghidra_started = time.monotonic()
+            try:
+                ghidra_proc = run(cmd, timeout=args.timeout, env=ghidra_env)
+            except RuntimeError as exc:
+                # ExportSemanticDisasm writes an atomic core checkpoint before the
+                # bounded High P-code pass. A deep-pass OOM/timeout must degrade the
+                # result, not discard already completed pseudocode/CFG/call data.
+                if not raw_out.exists() or raw_out.stat().st_size == 0:
+                    raise
+                ghidra_warning = str(exc)
+                mark_checkpoint_degraded(raw_out, ghidra_warning)
+                ghidra_proc = subprocess.CompletedProcess(cmd, 1, "", ghidra_warning)
+            ghidra_elapsed = round(time.monotonic() - ghidra_started, 3)
 
         if not raw_out.exists():
             raise RuntimeError(
@@ -261,7 +375,7 @@ def main() -> int:
                 f"sample: {sample}\n"
                 f"script_dir: {SCRIPT_DIR}\n"
                 f"export_script: {EXPORT_SCRIPT}\n"
-                f"cmd: {' '.join(cmd)}\n\n"
+                f"cmd: {' '.join(getattr(ghidra_proc, 'args', []) or [])}\n\n"
                 f"ghidra_stdout_tail:\n{ghidra_proc.stdout[-8000:]}\n\n"
                 f"ghidra_stderr_tail:\n{ghidra_proc.stderr[-8000:]}\n"
             )
@@ -269,19 +383,52 @@ def main() -> int:
         if raw_out.stat().st_size == 0:
             raise RuntimeError(f"Ghidra export created an empty raw JSON file: {raw_out}")
 
+        raw_payload = json.loads(raw_out.read_text(encoding="utf-8"))
+        if cached_raw is None:
+            # Ghidra/Jython can expose Windows paths as /C:/..., which prevents
+            # the in-script hash probe from opening the original file.  The
+            # runner already owns the authoritative resolved input path.
+            raw_sample = raw_payload.setdefault("sample", {})
+            raw_sample["sha256"] = sample_sha256
+            raw_sample["size"] = sample.stat().st_size
+            diagnostic_text = bounded_log_text(
+                [path for path in (ghidra_log, script_log) if path is not None],
+                ghidra_proc.stdout, ghidra_proc.stderr,
+            )
+            outcomes = analyzer_outcomes(diagnostic_text, raw_payload)
+            raw_payload["analyzer_outcomes"] = outcomes
+            raw_payload["symbol_recovery"] = symbol_recovery(raw_payload, outcomes)
+            write_json_atomic(raw_out, raw_payload)
+            if cache_enabled and not ghidra_warning:
+                cache_stored = store_raw_cache(cache_dir, cache_key, cache_material, raw_payload)
+
         runner_environment = {
             "run_started_utc": run_started_utc,
             "ghidra_wall_seconds": ghidra_elapsed,
             "configured_timeout_seconds": args.timeout,
             "repository": repository_snapshot,
+            "preflight": preflight,
             "ghidra_launcher": launcher_identity(args.ghidra),
             "exporter": {
                 "path": str(SCRIPT_DIR / EXPORT_SCRIPT),
                 "sha256": sha256_file(SCRIPT_DIR / EXPORT_SCRIPT),
+                "dependency_tree_sha256": dependency_hash,
             },
             "rule_pack_source": {
                 "path": str(ROOT / "backend" / "rules" / "default.yaml"),
                 "sha256": sha256_file(ROOT / "backend" / "rules" / "default.yaml"),
+            },
+            "raw_cache": {
+                "enabled": cache_enabled,
+                "hit": cached_raw is not None,
+                "stored": cache_stored,
+                "key": cache_key,
+                "schema_version": cache_material["cache_schema_version"],
+                "refresh_requested": bool(args.refresh_raw_cache),
+            },
+            "analysis_logs": {
+                "ghidra_log_sha256": sha256_file(ghidra_log) if ghidra_log else None,
+                "script_log_sha256": sha256_file(script_log) if script_log else None,
             },
         }
         update_json_environment(raw_out, runner_environment)
@@ -311,6 +458,8 @@ def main() -> int:
             "pe_metadata_output": str(pe_metadata_out),
             "semantic_output": str(out),
             "export_mode": "standard",
+            "raw_cache_hit": cached_raw is not None,
+            "raw_cache_key": cache_key,
             "ghidra_stdout_tail": ghidra_proc.stdout[-4000:],
             "ghidra_stderr_tail": ghidra_proc.stderr[-4000:],
         }
@@ -319,7 +468,7 @@ def main() -> int:
         print(json.dumps(meta, indent=2))
         return 0
     finally:
-        if temp_created and not args.keep_project:
+        if workdir is not None and temp_created and not args.keep_project:
             shutil.rmtree(workdir, ignore_errors=True)
 
 

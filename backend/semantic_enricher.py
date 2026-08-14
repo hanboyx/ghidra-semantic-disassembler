@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import bisect
 import json
 import math
 import re
@@ -2647,37 +2648,130 @@ def annotate_instructions(raw: Dict[str, Any], findings: List[Dict[str, Any]]) -
         annotated.append(item)
     return annotated
 
-def resolve_internal_call_target(raw: Dict[str, Any], instruction: Dict[str, Any]) -> Optional[str]:
-    """Resolve a CALL/JMP target to an exported internal function conservatively."""
-    mnemonic = str(instruction.get("mnemonic") or "").strip().lower()
-    if not (mnemonic.startswith("call") or mnemonic == "jmp"):
+class FunctionTargetIndex:
+    """Reusable internal-function resolver for large native binaries.
+
+    Exact symbol and address lookups cover ordinary Ghidra CALL/JMP exports in
+    constant or logarithmic time.  The legacy ordered name scan remains as a
+    conservative fallback for decorated free-form target text, preserving the
+    prior resolution semantics without paying O(call_sites * functions) for the
+    common case.
+    """
+
+    def __init__(self, raw: Dict[str, Any]) -> None:
+        self.functions = raw.get("functions", []) or []
+        self.names = [str(fn.get("name")) for fn in self.functions if fn.get("name")]
+        self.by_exact = {name: name for name in self.names}
+        self._decorated_cache: Dict[str, Optional[str]] = {}
+        self.by_normalized: Dict[str, str] = {}
+        self.by_entry: Dict[int, str] = {}
+        ranges = []
+        for fn in self.functions:
+            name = fn.get("name")
+            if not name:
+                continue
+            normalized = _v5_norm_name(name)
+            if normalized and normalized not in self.by_normalized:
+                self.by_normalized[normalized] = str(name)
+            start = hex_int(fn.get("entry"))
+            end = hex_int(fn.get("end")) or start + int(fn.get("size") or 0)
+            if start:
+                self.by_entry.setdefault(start, str(name))
+                ranges.append((start, end, str(name)))
+        self.ranges = sorted(ranges, key=lambda item: item[0])
+        self.range_starts = [item[0] for item in self.ranges]
+
+    def at_address(self, address: Any) -> Optional[str]:
+        value = hex_int(address)
+        if not value:
+            return None
+        exact = self.by_entry.get(value)
+        if exact:
+            return exact
+        index = bisect.bisect_right(self.range_starts, value) - 1
+        best = None
+        best_start = -1
+        # Overlapping function bodies are uncommon. Walk backward only while a
+        # range can still improve the legacy "highest containing start" result.
+        while index >= 0:
+            start, end, name = self.ranges[index]
+            if start < best_start:
+                break
+            if start <= value and (not end or value <= end):
+                best = name
+                best_start = start
+                break
+            index -= 1
+        return best
+
+    def resolve_call_instruction(self, instruction: Dict[str, Any]) -> Optional[str]:
+        mnemonic = str(instruction.get("mnemonic") or "").strip().lower()
+        if not (mnemonic.startswith("call") or mnemonic == "jmp"):
+            return None
+        candidates = [
+            instruction.get("target_function"), instruction.get("function_target"),
+            instruction.get("call_target_name"), instruction.get("control_transfer_target"),
+            instruction.get("resolved_target"), instruction.get("raw_target"),
+            instruction.get("target"), instruction.get("operands"), instruction.get("text"),
+        ]
+        candidates.extend(instruction.get("refs_to") or [])
+        return self.resolve_candidates(candidates)
+
+    def resolve_candidates(self, candidates: List[Any]) -> Optional[str]:
+        for candidate in candidates:
+            text = str(candidate or "").strip()
+            if not text:
+                continue
+            bare = text.split("!")[-1]
+            exact = self.by_exact.get(bare)
+            if exact:
+                return exact
+            for address_text in re.findall(r"(?:0x)?[0-9A-Fa-f]{6,16}", text):
+                target = self.at_address(address_text)
+                if target:
+                    return target
+            # Preserve candidate and function-list ordering for unusual
+            # decorated target strings. Repeated indirect forms such as [RAX]
+            # are memoized, so an unresolved form incurs this scan only once.
+            if text not in self._decorated_cache:
+                self._decorated_cache[text] = next((
+                    name for name in self.names
+                    if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), text)
+                ), None)
+            if self._decorated_cache[text]:
+                return self._decorated_cache[text]
         return None
-    functions = raw.get("functions", []) or []
-    names = [str(fn.get("name")) for fn in functions if fn.get("name")]
-    candidates = [
-        instruction.get("target_function"), instruction.get("function_target"),
-        instruction.get("call_target_name"), instruction.get("control_transfer_target"),
-        instruction.get("resolved_target"),
-        instruction.get("raw_target"), instruction.get("target"),
-        instruction.get("operands"), instruction.get("text"),
-    ]
-    candidates.extend(instruction.get("refs_to") or [])
-    for candidate in candidates:
-        text = str(candidate or "").strip()
+
+    def resolve_v5_token(self, token: Any) -> Optional[str]:
+        text = str(token or "").strip()
         if not text:
-            continue
-        bare = text.split("!")[-1]
-        for name in names:
-            if bare == name or re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), text):
+            return None
+        exact = self.by_exact.get(text)
+        if exact:
+            return exact
+        normalized = _v5_norm_name(text.split("!")[-1])
+        exact_normalized = self.by_normalized.get(normalized)
+        if exact_normalized:
+            return exact_normalized
+        address = _hex_in_text(text)
+        if address:
+            target = self.at_address(address)
+            if target:
+                return target
+        # Keep the original suffix compatibility behavior as a rare fallback.
+        for name in self.names:
+            candidate = _v5_norm_name(name)
+            if candidate.endswith(normalized) or normalized.endswith(candidate):
                 return name
-        for address_text in re.findall(r"(?:0x)?[0-9A-Fa-f]{6,16}", text):
-            address = hex_int(address_text)
-            for fn in functions:
-                start = hex_int(fn.get("entry"))
-                end = hex_int(fn.get("end")) or start + int(fn.get("size") or 0)
-                if start and start <= address <= end:
-                    return fn.get("name")
-    return None
+        return None
+
+
+def resolve_internal_call_target(
+    raw: Dict[str, Any], instruction: Dict[str, Any],
+    function_index: Optional[FunctionTargetIndex] = None,
+) -> Optional[str]:
+    """Resolve a CALL/JMP target to an exported internal function conservatively."""
+    return (function_index or FunctionTargetIndex(raw)).resolve_call_instruction(instruction)
 
 def build_call_transitions(
     raw: Dict[str, Any],
@@ -2707,10 +2801,11 @@ def build_call_transitions(
         for index, row in enumerate(rows):
             next_address[(function, row.get("address"))] = rows[index + 1].get("address") if index + 1 < len(rows) else None
 
+    function_index = FunctionTargetIndex(raw)
     transitions = []
     for instruction in instructions:
         caller = instruction.get("function")
-        callee = resolve_internal_call_target(raw, instruction)
+        callee = resolve_internal_call_target(raw, instruction, function_index)
         if not caller or not callee or caller == callee:
             continue
         summary = summary_by_name.get(callee) or {}
@@ -3922,6 +4017,8 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "capture_provenance": "native_v12_export",
         "analysis_environment": raw.get("analysis_environment", {}),
         "analyzer_observations": raw.get("analyzer_observations", {}),
+        "analyzer_outcomes": raw.get("analyzer_outcomes", {}),
+        "symbol_recovery": raw.get("symbol_recovery", {}),
         "engine": {
             "base": "ghidra-headless",
             "enrichment": "semantic-rules-v12-channel-aware-evidence",
@@ -4058,40 +4155,25 @@ def _v5_entry_addr(raw: Dict[str, Any]) -> Optional[str]:
             return f.get("entry")
     return None
 
-def _v5_function_at_address(raw: Dict[str, Any], addr: Optional[str]) -> Optional[str]:
+def _v5_function_at_address(
+    raw: Dict[str, Any], addr: Optional[str],
+    function_index: Optional[FunctionTargetIndex] = None,
+) -> Optional[str]:
     if not addr:
         return None
-    h = hex_int(addr)
-    best = None
-    best_start = -1
-    for f in raw.get("functions", []) or []:
-        st = hex_int(f.get("entry")); en = hex_int(f.get("end")) or st + int(f.get("size") or 0)
-        if st and st <= h and (not en or h <= en) and st >= best_start:
-            best = f.get("name"); best_start = st
-    return best
+    return (function_index or FunctionTargetIndex(raw)).at_address(addr)
 
-def _v5_resolve_function_name(raw: Dict[str, Any], token: Any) -> Optional[str]:
+def _v5_resolve_function_name(
+    raw: Dict[str, Any], token: Any,
+    function_index: Optional[FunctionTargetIndex] = None,
+) -> Optional[str]:
     if not token:
         return None
-    t = str(token).strip()
-    if not t:
-        return None
-    funcs = raw.get("functions", []) or []
-    by_exact = {str(f.get("name")): f.get("name") for f in funcs if f.get("name")}
-    if t in by_exact:
-        return by_exact[t]
-    low = _v5_norm_name(t.split("!")[-1])
-    for f in funcs:
-        n = _v5_norm_name(f.get("name"))
-        if n == low or n.endswith(low) or low.endswith(n):
-            return f.get("name")
-    hx = _hex_in_text(t)
-    if hx:
-        return _v5_function_at_address(raw, hx)
-    return None
+    return (function_index or FunctionTargetIndex(raw)).resolve_v5_token(token)
 
 def _v5_direct_function_edges_from_instructions(raw: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    function_index = FunctionTargetIndex(raw)
     for ins in raw.get("instructions", []) or []:
         src = ins.get("function")
         if not src:
@@ -4100,7 +4182,7 @@ def _v5_direct_function_edges_from_instructions(raw: Dict[str, Any]) -> Dict[str
         if not (m.startswith("call") or m == "jmp"):
             continue
         target_text = ins.get("resolved_target") or ins.get("target") or ins.get("operands") or ins.get("text")
-        dst = _v5_resolve_function_name(raw, target_text)
+        dst = _v5_resolve_function_name(raw, target_text, function_index)
         if dst and dst != src:
             out[src].append({"from": src, "to": dst, "kind": "tail_jump" if m == "jmp" else "call_function", "address": ins.get("address"), "mnemonic": m, "target_text": str(target_text)})
     return out
@@ -4662,12 +4744,13 @@ def _v5_analysis_phase(node: Dict[str, Any], route_ids: Set[str]) -> str:
 
 def _v5_unresolved_calls(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = []
+    function_index = FunctionTargetIndex(raw)
     for ins in raw.get("instructions", []) or []:
         mnemonic = _norm_mnemonic(ins.get("mnemonic"))
         if not (mnemonic.startswith("call") or mnemonic == "jmp"):
             continue
         target = ins.get("resolved_target") or ins.get("target") or ins.get("operands") or ins.get("text")
-        if instruction_api(ins) or _v5_resolve_function_name(raw, target):
+        if instruction_api(ins) or _v5_resolve_function_name(raw, target, function_index):
             continue
         rows.append({
             "function": ins.get("function"),

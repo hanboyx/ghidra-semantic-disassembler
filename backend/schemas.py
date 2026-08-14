@@ -113,6 +113,8 @@ class SemanticDisasmResult(BaseModel):
     capture_provenance: str = "unknown"
     analysis_environment: Dict[str, Any] = Field(default_factory=dict)
     analyzer_observations: Dict[str, Any] = Field(default_factory=dict)
+    analyzer_outcomes: Dict[str, Any] = Field(default_factory=dict)
+    symbol_recovery: Dict[str, Any] = Field(default_factory=dict)
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any] = Field(default_factory=dict)
     sample: SampleInfo
@@ -171,6 +173,8 @@ class FridaScopeSessionV2(BaseModel):
     capture_provenance: str
     analysis_environment: Dict[str, Any] = Field(default_factory=dict)
     analyzer_observations: Dict[str, Any] = Field(default_factory=dict)
+    analyzer_outcomes: Dict[str, Any] = Field(default_factory=dict)
+    symbol_recovery: Dict[str, Any] = Field(default_factory=dict)
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any]
     sample: SampleInfo

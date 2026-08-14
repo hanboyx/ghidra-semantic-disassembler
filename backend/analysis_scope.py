@@ -186,6 +186,14 @@ def build_scope_assessment(
 ) -> Dict[str, Any]:
     toolchain = dict(toolchain or {})
     is_go = toolchain.get("name") == "go" and toolchain.get("status") in {"likely", "detected"}
+    analyzer_outcomes = raw.get("analyzer_outcomes") or {}
+    golang_outcome = analyzer_outcomes.get("golang") or {}
+    failed_other_analyzers = [
+        item for item in analyzer_outcomes.get("other_analyzers") or []
+        if item.get("status") == "failed"
+    ]
+    golang_status = str(golang_outcome.get("status") or "not_observed")
+    symbol_recovery = raw.get("symbol_recovery") or {}
     packing = _packing_assessment({**raw, "functions": list(functions)})
     rule_api_names = {
         _api_leaf(api).lower()
@@ -278,7 +286,7 @@ def build_scope_assessment(
     recovered_go_names = int((toolchain.get("function_naming") or {}).get("recovered_function_count") or 0)
     if not is_go:
         go_language_coverage = "unavailable"
-    elif recovered_go_names <= 0:
+    elif golang_status in {"unsupported_version", "failed"} or recovered_go_names <= 0:
         go_language_coverage = "low"
     else:
         # Named stdlib boundaries materially improve visibility, but inlining,
@@ -290,6 +298,41 @@ def build_scope_assessment(
             "code_visibility", code_coverage,
             reason_codes=[packing["status"], "low_high_pcode_coverage" if high_pcode_percent < 25.0 else ""],
             metrics={"function_count": total_functions, "packing_confidence": packing["confidence"]},
+        ),
+        "function_identity_visibility": _channel(
+            "function_identity_visibility",
+            str(symbol_recovery.get("function_identity_visibility") or "unavailable"),
+            parse_integrity="reliable" if symbol_recovery.get("function_identity_visibility") in {"high", "partial"} else "limited",
+            reason_codes=[
+                "default_function_names_present" if int(symbol_recovery.get("default_function_name_count") or 0) else "",
+                "go_analyzer_unsupported_version" if is_go and golang_status == "unsupported_version" else "",
+                "go_analyzer_failed" if is_go and golang_status == "failed" else "",
+            ],
+            metrics={
+                "named_function_count": int(symbol_recovery.get("named_function_count") or 0),
+                "default_function_name_count": int(symbol_recovery.get("default_function_name_count") or 0),
+            },
+        ),
+        "language_metadata_visibility": _channel(
+            "language_metadata_visibility",
+            "partial" if symbol_recovery.get("go_language_metadata") == "recovered" else "low" if is_go else "unavailable",
+            parse_integrity="reliable" if symbol_recovery.get("go_language_metadata") == "recovered" else "limited" if is_go else "not_applicable",
+            reason_codes=[
+                "go_language_metadata_recovered" if symbol_recovery.get("go_language_metadata") == "recovered" else "",
+                "go_version_not_supported" if is_go and golang_status == "unsupported_version" else "",
+                "go_analyzer_failed" if is_go and golang_status == "failed" else "",
+            ],
+            metrics={
+                "golang_analyzer_status": golang_status,
+                "detected_go_version": golang_outcome.get("detected_go_version"),
+            },
+        ),
+        "resource_reference_xrefs": _channel(
+            "resource_reference_xrefs",
+            "partial" if failed_other_analyzers else "high",
+            parse_integrity="limited" if failed_other_analyzers else "reliable",
+            reason_codes=[item.get("id") for item in failed_other_analyzers],
+            metrics={"failed_analyzer_count": len(failed_other_analyzers)},
         ),
         "direct_api_calls": _channel(
             "direct_api_calls", direct_api_coverage,
@@ -391,6 +434,14 @@ def build_scope_assessment(
             "recommendation": "Trace GetProcAddress/LdrGetProcedureAddress and resolved-pointer invocations.",
         })
     if is_go:
+        if golang_status in {"unsupported_version", "failed"}:
+            limitations.append({
+                "id": "go_analyzer_unavailable", "severity": "high",
+                "channels": ["function_identity_visibility", "language_metadata_visibility", "go_named_library_calls", "high_pcode"],
+                "reason_codes": list(golang_outcome.get("diagnostic_codes") or ["go_analyzer_failed"]),
+                "effect": "Go language metadata was not recovered reliably; runtime/user classification and named-library behavior recall are limited.",
+                "recommendation": "Use a Ghidra-supported Go version for controlled fixtures; retain this sample as a forward-compatibility coverage sentinel.",
+            })
         limitations.append({
             "id": "go_static_analysis_channels_limited", "severity": "high",
             "channels": ["direct_api_calls", "go_named_library_calls", "plaintext_strings", "high_pcode"],
@@ -401,6 +452,17 @@ def build_scope_assessment(
             ],
             "effect": "Import- and C-string-dependent rules can remain silent; named stdlib boundaries are only partially visible and parameter links may be incomplete.",
             "recommendation": "Enable Ghidra Golang analyzers, prioritize named main/module functions, and validate syscall/lazy-DLL behavior dynamically.",
+        })
+    if failed_other_analyzers:
+        limitations.append({
+            "id": "ghidra_analyzer_failures", "severity": "medium",
+            "channels": ["resource_reference_xrefs"],
+            "reason_codes": sorted({
+                code for item in failed_other_analyzers
+                for code in (item.get("diagnostic_codes") or [item.get("id")]) if code
+            }),
+            "effect": "One or more optional Ghidra analyzers failed; the affected derived xrefs may be incomplete.",
+            "recommendation": "Review analyzer_outcomes and rely on the independent bounded PE parser for resource inventory.",
         })
     if 0.0 < high_pcode_percent < 80.0:
         limitations.append({
@@ -415,6 +477,7 @@ def build_scope_assessment(
             "packing": packing,
             "toolchain": toolchain or {"name": "unknown", "status": "unknown", "confidence": 0, "evidence": []},
             "code_visibility_class": "low" if packed else "partial" if code_coverage == "partial" else "high",
+            "function_identity_visibility_class": symbol_recovery.get("function_identity_visibility") or "unavailable",
             "api_visibility_class": "low" if api_obfuscated or is_go else direct_api_coverage,
             "api_obfuscation": {
                 "status": "likely" if api_obfuscated else "not_detected",

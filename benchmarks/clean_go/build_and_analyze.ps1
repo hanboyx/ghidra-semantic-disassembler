@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$GoExecutable = $env:GO_EXECUTABLE,
+    [string]$GoDistributionArchive = $env:GO_DISTRIBUTION_ARCHIVE,
     [string]$GhidraHeadless = $env:GHIDRA_HEADLESS,
     [string]$PythonExecutable = $env:PYTHON,
     [string]$OutputDirectory = "",
@@ -92,6 +93,10 @@ $manifest = [ordered]@{
     generated_at_utc = [DateTime]::UtcNow.ToString("o")
     go_executable = $goPath
     go_version = $goVersion
+    toolchain_distribution = if ($GoDistributionArchive) { [ordered]@{
+        filename = [System.IO.Path]::GetFileName($GoDistributionArchive)
+        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $GoDistributionArchive).Hash.ToLowerInvariant()
+    } } else { $null }
     build_environment = [ordered]@{
         GOARCH = "amd64"
         GOAMD64 = "v1"
@@ -112,6 +117,18 @@ if (-not $SkipReferenceVerification) {
     $mismatches = @()
     if ($reference.go_version -ne $goVersion) {
         $mismatches += "go_version expected '$($reference.go_version)' but got '$goVersion'"
+    }
+    if (-not $GoDistributionArchive) {
+        $mismatches += "GoDistributionArchive is required for reference verification"
+    } else {
+        $archive = Get-Item -LiteralPath $GoDistributionArchive -ErrorAction Stop
+        $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
+        if ($archive.Name -ne $reference.toolchain_distribution.filename) {
+            $mismatches += "toolchain archive expected '$($reference.toolchain_distribution.filename)' but got '$($archive.Name)'"
+        }
+        if ($archiveHash -ne $reference.toolchain_distribution.sha256) {
+            $mismatches += "toolchain archive hash expected '$($reference.toolchain_distribution.sha256)' but got '$archiveHash'"
+        }
     }
     foreach ($property in $reference.build_environment.PSObject.Properties) {
         $actualValue = $manifest.build_environment[$property.Name]

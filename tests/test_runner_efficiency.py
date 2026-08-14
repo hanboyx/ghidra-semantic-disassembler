@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from unittest.mock import patch
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from runner.execution_support import (
+    analyzer_outcomes,
+    cache_key_material,
+    dependency_tree_hash,
+    inspect_ghidra_environment,
+    load_raw_cache,
+    raw_cache_key,
+    store_raw_cache,
+    symbol_recovery,
+)
+from runner.run_ghidra_export import validate_ghidra_project_workdir
+
+
+def complete_raw(sample_sha: str) -> dict:
+    return {
+        "schema_version": "ghidra.raw_semantic_export.v4",
+        "sample": {"sha256": sample_sha},
+        "deep_analysis": {"status": "completed"},
+        "export_budget": {},
+        "functions": [
+            {"name": "runtime.main", "is_external": False},
+            {"name": "main.main", "is_external": False},
+        ],
+        "analyzer_observations": {
+            "golang_symbols": {"status": "observed", "runtime_symbol_count": 1, "user_symbol_count": 1},
+        },
+    }
+
+
+with tempfile.TemporaryDirectory() as temporary:
+    temp = Path(temporary)
+    ghidra_root = temp / "ghidra_12.1.2_PUBLIC"
+    support = ghidra_root / "support"
+    installed = ghidra_root / "Ghidra" / "Extensions" / "Jython"
+    bundled = ghidra_root / "Extensions" / "Ghidra"
+    support.mkdir(parents=True)
+    installed.mkdir(parents=True)
+    bundled.mkdir(parents=True)
+    launcher = support / "analyzeHeadless.bat"
+    launcher.write_text("@echo off\n", encoding="utf-8")
+    properties = ghidra_root / "Ghidra" / "application.properties"
+    properties.parent.mkdir(parents=True, exist_ok=True)
+    properties.write_text("application.version=12.1.2\n", encoding="utf-8")
+    (installed / "extension.properties").write_text("name=Jython\nversion=12.1.2\n", encoding="utf-8")
+    (bundled / "ghidra_12.1.2_Jython.zip").write_bytes(b"fixture")
+    exporter = temp / "Export.py"
+    exporter.write_text("# @runtime Jython\nprint('ok')\n", encoding="utf-8")
+
+    java_ready = {
+        "status": "ready", "home": "fixture-jdk", "version": 'version "21.0.1"',
+        "major": 21, "required_major": 21, "release_sha256": "f" * 64,
+        "executable_sha256": "e" * 64,
+    }
+    with patch("runner.execution_support.inspect_java_environment", return_value=java_ready):
+        preflight = inspect_ghidra_environment(str(launcher), exporter, "fixture-jdk")
+    assert preflight["status"] == "ready"
+    assert preflight["ghidra_version"] == "12.1.2"
+    assert preflight["jython"]["installed"] is True
+    assert preflight["jython"]["version"] == "12.1.2"
+
+    (installed / "extension.properties").write_text("name=Jython\nversion=12.0\n", encoding="utf-8")
+    with patch("runner.execution_support.inspect_java_environment", return_value=java_ready):
+        mismatch = inspect_ghidra_environment(str(launcher), exporter, "fixture-jdk")
+    assert mismatch["status"] == "failed"
+    assert "jython_extension_version_mismatch" in mismatch["failures"]
+
+    (installed / "extension.properties").unlink()
+    with patch("runner.execution_support.inspect_java_environment", return_value=java_ready):
+        failed = inspect_ghidra_environment(str(launcher), exporter, "fixture-jdk")
+    assert failed["status"] == "failed"
+    assert "jython_extension_not_installed" in failed["failures"]
+
+    sample_sha = "a" * 64
+    material = cache_key_material(
+        sample_sha256=sample_sha,
+        environment=preflight,
+        dependency_hash=dependency_tree_hash([exporter]),
+        analyzer_profile="test-profile",
+        export_mode="standard",
+        telemetry_parser_sha256="d" * 64,
+    )
+    key = raw_cache_key(material)
+    cache_dir = temp / "cache"
+    raw = complete_raw(sample_sha)
+    assert store_raw_cache(cache_dir, key, material, raw)
+    assert load_raw_cache(cache_dir, key, material) == raw
+
+    # A partial core checkpoint is useful output but must never become a raw
+    # cache hit for native closure or performance comparisons.
+    partial = {**raw, "deep_analysis": {"status": "pending"}}
+    assert not store_raw_cache(cache_dir, "partial", material, partial)
+
+    # Both key material and compressed bytes are authenticated on read.
+    changed = {**material, "analyzer_profile": "changed"}
+    assert load_raw_cache(cache_dir, key, changed) is None
+    payload_path = cache_dir / (key + ".json.gz")
+    payload_path.write_bytes(payload_path.read_bytes() + b"corrupt")
+    assert load_raw_cache(cache_dir, key, material) is None
+
+diagnostics = """
+Reading Go binary info...
+ERROR Untested Go version [1.26.6]
+Missing Go bootstrap type info
+Go symbol analyzer error: unable to get GoRttiMapper
+Go string analyzer error: unable to get GoRttiMapper
+ghidra.app.script.GhidraScriptLoadException: The class could not be found
+at WindowsResourceReferenceAnalyzer.runScript
+"""
+raw = complete_raw("b" * 64)
+raw["analyzer_observations"]["golang_symbols"]["status"] = "not_observed"
+outcomes = analyzer_outcomes(diagnostics, raw)
+assert outcomes["golang"]["status"] == "unsupported_version"
+assert outcomes["golang"]["detected_go_version"] == "1.26.6"
+assert set(outcomes["golang"]["diagnostic_codes"]) == {
+    "go_bootstrap_type_info_missing", "go_string_analyzer_failed",
+    "go_symbol_analyzer_failed", "go_version_not_supported",
+}
+assert outcomes["other_analyzers"] == [{
+    "id": "windows_resource_reference",
+    "status": "failed",
+    "diagnostic_codes": ["analyzer_script_load_failed"],
+    "impact": "Ghidra's Windows resource-reference xrefs may be incomplete; bounded PE resource parsing remains independent.",
+    "evidence_source": "ghidra_log",
+}]
+
+supported = analyzer_outcomes("Reading Go binary info for go1.25.0", complete_raw("c" * 64))
+assert supported["golang"]["status"] == "succeeded_observed"
+assert supported["golang"]["detected_go_version"] == "go1.25.0"
+# Function names may still be recovered from DWARF or another source.  A
+# failed/unsupported Golang analyzer must take precedence over that proxy.
+raw["analyzer_observations"]["golang_symbols"]["status"] = "observed"
+recovery = symbol_recovery(raw, outcomes)
+assert recovery["go_language_metadata"] == "unavailable"
+assert recovery["go_runtime_user_classification"] == "unreliable"
+
+exporter_source = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_text(encoding="utf-8")
+assert exporter_source.splitlines()[0] == "# @runtime Jython"
+
+try:
+    validate_ghidra_project_workdir(Path("C:/workspace/.cache/ghidra-work"))
+    raise AssertionError("dot-prefixed Ghidra project path must fail before launch")
+except ValueError as error:
+    assert "dot-prefixed" in str(error)
+validate_ghidra_project_workdir(Path("C:/workspace/ghidra-work"))
+
+print("ok")

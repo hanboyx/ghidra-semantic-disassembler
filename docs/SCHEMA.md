@@ -60,6 +60,16 @@ every result document. This file is the human-readable side of that constant;
 - `analyzer_observations` records evidence such as recovered Go runtime/user
   symbols. It is deliberately separate from `configured_analyzers`: enabled
   configuration is not proof that an analyzer completed successfully.
+- `analyzer_outcomes` records completion, unsupported-version and failure
+  diagnostics. `symbol_recovery` combines those outcomes with observed naming;
+  an unsupported/failed language analyzer takes precedence over names recovered
+  through DWARF or another channel.
+- `channel_visibility.resource_reference_xrefs` and the
+  `ghidra_analyzer_failures` limitation expose optional analyzer failures while
+  keeping the independent bounded PE resource inventory available.
+- `analysis_environment.runner.raw_cache` records the authenticated cache key,
+  hit/store state and schema. Cache identity includes the telemetry parser as
+  well as native exporter dependencies, preventing stale analyzer outcomes.
 - `export_budget` reports `deep_candidates_before_runtime_filter`,
   `deep_runtime_excluded_candidates`, and `runtime_support_function_count` so
   Go budget selection can be measured rather than inferred.

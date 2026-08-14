@@ -1,3 +1,4 @@
+# @runtime Jython
 # ExportSemanticDisasm.py
 # Ghidra 10.x compatible headless postScript for exporting malware-analysis oriented primitives.
 # Usage:
@@ -12,7 +13,7 @@ import os
 import hashlib
 import re
 import time
-from deep_budget import allocate_operation_quotas
+from deep_budget import allocate_operation_quotas, classify_candidate_status
 
 RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
 
@@ -1061,17 +1062,14 @@ def select_deep_analysis_candidates(root):
     for fn in functions:
         function_key = safe(fn.get("id") or "%s@%s" % (fn.get("name"), fn.get("entry")))
         evidence = candidates.get(function_key)
+        fn["deep_analysis"] = classify_candidate_status(
+            bool(fn.get("is_thunk")), function_key in runtime_ids,
+            evidence, function_key in selected_names,
+        )
         if function_key in runtime_ids:
-            fn["deep_analysis"] = {
-                "candidate": False, "status": "excluded_runtime_support",
-                "reasons": (fn.get("runtime_classification") or {}).get("reasons") or [],
-            }
-        elif evidence is None:
-            fn["deep_analysis"] = {"candidate": False, "status": "not_candidate", "reasons": []}
-        elif function_key in selected_names:
-            fn["deep_analysis"] = {"candidate": True, "status": "selected", "score": evidence["score"], "reasons": evidence["reasons"]}
-        else:
-            fn["deep_analysis"] = {"candidate": True, "status": "skipped_candidate_limit", "score": evidence["score"], "reasons": evidence["reasons"]}
+            fn["deep_analysis"]["reasons"] = (
+                (fn.get("runtime_classification") or {}).get("reasons") or []
+            )
     EXPORT_BUDGET["deep_candidates"] = len(ranked)
     EXPORT_BUDGET["deep_selected"] = len(selected)
     return [row[2] for row in selected]

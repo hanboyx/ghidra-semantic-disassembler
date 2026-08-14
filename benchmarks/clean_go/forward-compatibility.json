@@ -1,0 +1,20 @@
+{
+  "schema_version": "fridascope.go_forward_compatibility.v1",
+  "closure_role": "non_gating_sentinel",
+  "purpose": "Verify that a Go version newer than Ghidra's bundled type-info table degrades coverage explicitly instead of reporting successful symbol recovery.",
+  "go_version": "go version go1.26.6 windows/amd64",
+  "toolchain_distribution": {
+    "filename": "go1.26.6.windows-amd64.zip",
+    "sha256": "5b6c5b556525810463b5c897b50dc7a82d6a3dc0bfaf55d990a7e9f31d6b2318"
+  },
+  "case": {
+    "id": "forward-go126-windows-hello",
+    "source": "hello.go",
+    "source_sha256": "0d11db3a01313ea6ecd60e19a54b5c20337d2f782ab6c041bacf1a698faeb087",
+    "artifact": "forward_go126_windows_hello.exe",
+    "artifact_sha256": "e60595656e8c3bcd3296124cb86d1d9880ad1e0f2e043177cba471bb4ed70bb9",
+    "expected_analyzer_status": "unsupported_version",
+    "expected_symbol_recovery": "unavailable",
+    "required_limitation": "go_analyzer_unavailable"
+  }
+}

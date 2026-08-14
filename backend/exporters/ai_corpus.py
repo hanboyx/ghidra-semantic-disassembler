@@ -91,8 +91,46 @@ def _portable_analysis_environment(analysis: Mapping[str, Any]) -> Dict[str, Any
             row = runner.get(source_key) or {}
             if isinstance(row, Mapping):
                 portable_runner[source_key] = {
-                    key: row[key] for key in ("launcher_sha256", "sha256") if key in row
+                    key: row[key] for key in ("launcher_sha256", "sha256", "dependency_tree_sha256") if key in row
                 }
+        raw_cache = runner.get("raw_cache") or {}
+        if isinstance(raw_cache, Mapping):
+            portable_runner["raw_cache"] = {
+                key: raw_cache[key]
+                for key in ("enabled", "hit", "stored", "key", "schema_version", "refresh_requested")
+                if key in raw_cache
+            }
+        logs = runner.get("analysis_logs") or {}
+        if isinstance(logs, Mapping):
+            portable_runner["analysis_logs"] = {
+                key: logs[key]
+                for key in ("ghidra_log_sha256", "script_log_sha256")
+                if key in logs
+            }
+        preflight = runner.get("preflight") or {}
+        if isinstance(preflight, Mapping):
+            jython = preflight.get("jython") or {}
+            portable_runner["preflight"] = {
+                "status": preflight.get("status"),
+                "failures": list(preflight.get("failures") or []),
+                "warnings": list(preflight.get("warnings") or []),
+                "ghidra_version": preflight.get("ghidra_version"),
+                "application_properties_sha256": preflight.get("application_properties_sha256"),
+                "exporter_runtime": preflight.get("exporter_runtime"),
+                "java": {
+                    key: (preflight.get("java") or {})[key]
+                    for key in ("status", "version", "major", "required_major", "release_sha256", "executable_sha256")
+                    if key in (preflight.get("java") or {})
+                },
+                "jython": {
+                    key: jython[key]
+                    for key in (
+                        "required_as_extension", "installed", "version", "extension_properties_sha256",
+                        "bundled_archive_sha256",
+                    )
+                    if key in jython
+                },
+            }
         output["runner"] = portable_runner
     return output
 
@@ -664,6 +702,8 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
             "schema_version": AI_CORPUS_SCHEMA_VERSION,
             "analysis_environment": _portable_analysis_environment(analysis),
             "analyzer_observations": analysis.get("analyzer_observations") or {},
+            "analyzer_outcomes": analysis.get("analyzer_outcomes") or {},
+            "symbol_recovery": analysis.get("symbol_recovery") or {},
             "export_budget": analysis.get("export_budget") or {},
             "deep_analysis": analysis.get("deep_analysis") or {},
             "sample_class": analysis.get("sample_class") or {},
@@ -694,6 +734,8 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         "source_schema_version": analysis.get("schema_version"),
         "capture_provenance": analysis.get("capture_provenance") or "unknown",
         "analysis_environment": _portable_analysis_environment(analysis),
+        "analyzer_outcomes": analysis.get("analyzer_outcomes") or {},
+        "symbol_recovery": analysis.get("symbol_recovery") or {},
         "rule_pack": analysis.get("rule_pack") or {},
         "mode": mode,
         "sample": _corpus_sample(analysis),

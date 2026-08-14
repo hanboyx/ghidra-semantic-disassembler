@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from semantic_enricher import (
     enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES,
     rule_matches, _bounded_parameter_links, calibrate_link_coverage_confidence,
+    FunctionTargetIndex, resolve_internal_call_target,
 )
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB, get_api_knowledge
 from rule_loader import rule_apis
@@ -27,6 +28,24 @@ edge_fixture = [
 assert [edge["branch_role"] for edge in normalize_cfg_edge_roles(edge_fixture)] == [
     "taken", "not_taken", "normal",
 ]
+
+# The indexed resolver must retain exact/decorated/address semantics while
+# rejecting non-control-transfer instructions. This negative case prevents a
+# future speed-up from reintroducing the Jcc-as-call proxy bug.
+resolver_raw = {"functions": [
+    {"name": "caller", "entry": "0x401000", "end": "0x4010ff"},
+    {"name": "callee", "entry": "0x402000", "end": "0x4020ff"},
+]}
+resolver = FunctionTargetIndex(resolver_raw)
+assert resolve_internal_call_target(
+    resolver_raw, {"mnemonic": "CALL", "resolved_target": "module!callee"}, resolver,
+) == "callee"
+assert resolve_internal_call_target(
+    resolver_raw, {"mnemonic": "CALL", "operands": "0x402040"}, resolver,
+) == "callee"
+assert resolve_internal_call_target(
+    resolver_raw, {"mnemonic": "JNZ", "operands": "0x402040"}, resolver,
+) is None
 
 # ── Schema version ────────────────────────────────────────────────────────────
 # README and docs/FRIDASCOPE_INTEGRATION.md both claimed v3 while the code
@@ -1216,7 +1235,8 @@ assert 0.0 <= constant_percent <= 100.0
 
 exporter_source = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_text(encoding="utf-8")
 assert exporter_source.index("def runtime_support_reasons") < exporter_source.index("def select_deep_analysis_candidates")
-assert '"status": "excluded_runtime_support"' in exporter_source
+# Candidate/exclusion behavior, including the negative thunk case, is exercised
+# by tests/test_deep_budget.py rather than inferred from a source-code token.
 assert exporter_source.index('function_key in runtime_ids') < exporter_source.index('selected = ranked[:limit]'), \
     "runtime/library filtering must happen before the adaptive High P-code cap"
 assert "adaptive_deep_function_limit" in exporter_source

@@ -43,3 +43,25 @@ def allocate_operation_quotas(candidates, total_ops, per_function_cap, minimum_o
         if progress <= 0:
             break
     return quotas
+
+
+def classify_candidate_status(is_thunk, is_runtime_support, evidence, selected):
+    """Classify a function against the deep-analysis candidate denominator.
+
+    Thunks and runtime-support functions are exclusions, not skipped priority
+    candidates. Keeping this pure makes the negative invariant testable without
+    launching Ghidra.
+    """
+    if is_thunk:
+        return {"candidate": False, "status": "excluded_thunk", "reasons": ["function_is_thunk"]}
+    if is_runtime_support:
+        return {"candidate": False, "status": "excluded_runtime_support", "reasons": []}
+    if evidence is None:
+        return {"candidate": False, "status": "not_candidate", "reasons": []}
+    result = {
+        "candidate": True,
+        "status": "selected" if selected else "skipped_candidate_limit",
+        "score": evidence.get("score"),
+        "reasons": evidence.get("reasons") or [],
+    }
+    return result

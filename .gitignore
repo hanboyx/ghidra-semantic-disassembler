@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
+*.class
 .pytest_cache/
+.cache/
 .env
 *.log
 benchmarks/clean_msvc/artifacts/

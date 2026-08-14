@@ -2516,6 +2516,8 @@ function exportFridaScope(){
     capture_provenance: current.capture_provenance ?? 'unknown',
     analysis_environment: current.analysis_environment ?? {},
     analyzer_observations: current.analyzer_observations ?? {},
+    analyzer_outcomes: current.analyzer_outcomes ?? {},
+    symbol_recovery: current.symbol_recovery ?? {},
     engine: {
       ...(current.engine ?? {}),
       rule_pack_version: current.engine?.rule_pack_version ?? current.rule_pack?.version ?? null,
