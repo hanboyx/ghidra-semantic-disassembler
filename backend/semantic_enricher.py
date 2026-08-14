@@ -20,6 +20,7 @@ import bisect
 import json
 import math
 import re
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -2680,6 +2681,7 @@ class FunctionTargetIndex:
                 ranges.append((start, end, str(name)))
         self.ranges = sorted(ranges, key=lambda item: item[0])
         self.range_starts = [item[0] for item in self.ranges]
+        self._metrics: Counter = Counter()
 
     def at_address(self, address: Any) -> Optional[str]:
         value = hex_int(address)
@@ -2707,7 +2709,9 @@ class FunctionTargetIndex:
     def resolve_call_instruction(self, instruction: Dict[str, Any]) -> Optional[str]:
         mnemonic = str(instruction.get("mnemonic") or "").strip().lower()
         if not (mnemonic.startswith("call") or mnemonic == "jmp"):
+            self._metrics["non_control_transfer_rejection_count"] += 1
             return None
+        self._metrics["instruction_resolution_attempt_count"] += 1
         candidates = [
             instruction.get("target_function"), instruction.get("function_target"),
             instruction.get("call_target_name"), instruction.get("control_transfer_target"),
@@ -2715,32 +2719,58 @@ class FunctionTargetIndex:
             instruction.get("target"), instruction.get("operands"), instruction.get("text"),
         ]
         candidates.extend(instruction.get("refs_to") or [])
-        return self.resolve_candidates(candidates)
+        resolved = self.resolve_candidates(candidates)
+        if resolved is None:
+            self._metrics["unresolved_instruction_count"] += 1
+        return resolved
 
     def resolve_candidates(self, candidates: List[Any]) -> Optional[str]:
         for candidate in candidates:
             text = str(candidate or "").strip()
             if not text:
                 continue
+            self._metrics["candidate_count"] += 1
             bare = text.split("!")[-1]
             exact = self.by_exact.get(bare)
             if exact:
+                self._metrics["exact_symbol_hit_count"] += 1
                 return exact
             for address_text in re.findall(r"(?:0x)?[0-9A-Fa-f]{6,16}", text):
                 target = self.at_address(address_text)
                 if target:
+                    self._metrics["address_hit_count"] += 1
                     return target
             # Preserve candidate and function-list ordering for unusual
             # decorated target strings. Repeated indirect forms such as [RAX]
             # are memoized, so an unresolved form incurs this scan only once.
             if text not in self._decorated_cache:
+                self._metrics["decorated_fallback_scan_count"] += 1
                 self._decorated_cache[text] = next((
                     name for name in self.names
                     if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), text)
                 ), None)
+            else:
+                self._metrics["decorated_fallback_cache_hit_count"] += 1
             if self._decorated_cache[text]:
+                self._metrics["decorated_fallback_hit_count"] += 1
                 return self._decorated_cache[text]
         return None
+
+    def metrics(self) -> Dict[str, Any]:
+        """Return deterministic complexity telemetry for regression gates."""
+        keys = (
+            "instruction_resolution_attempt_count", "non_control_transfer_rejection_count",
+            "candidate_count", "exact_symbol_hit_count", "address_hit_count",
+            "decorated_fallback_scan_count", "decorated_fallback_cache_hit_count",
+            "decorated_fallback_hit_count", "unresolved_instruction_count",
+        )
+        return {
+            "strategy": "indexed_exact_address_memoized_fallback",
+            "function_count": len(self.functions),
+            "indexed_symbol_count": len(self.by_exact),
+            "indexed_range_count": len(self.ranges),
+            **{key: int(self._metrics.get(key, 0)) for key in keys},
+        }
 
     def resolve_v5_token(self, token: Any) -> Optional[str]:
         text = str(token or "").strip()
@@ -2779,6 +2809,7 @@ def build_call_transitions(
     function_summaries: List[Dict[str, Any]],
     findings: List[Dict[str, Any]],
     function_details: Dict[str, Dict[str, Any]],
+    function_index: Optional[FunctionTargetIndex] = None,
 ) -> List[Dict[str, Any]]:
     """Explain why an internal call transition is worth following.
 
@@ -2801,7 +2832,7 @@ def build_call_transitions(
         for index, row in enumerate(rows):
             next_address[(function, row.get("address"))] = rows[index + 1].get("address") if index + 1 < len(rows) else None
 
-    function_index = FunctionTargetIndex(raw)
+    function_index = function_index or FunctionTargetIndex(raw)
     transitions = []
     for instruction in instructions:
         caller = instruction.get("function")
@@ -3975,7 +4006,14 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
             tags = set(item.get("semantic_tags") or [])
             tags.add(item["code_class"])
             item["semantic_tags"] = sorted(tags)
-    call_transitions = build_call_transitions(raw, instructions, function_summaries, findings, function_details)
+    call_target_index = FunctionTargetIndex(raw)
+    call_resolution_started = time.perf_counter()
+    call_transitions = build_call_transitions(
+        raw, instructions, function_summaries, findings, function_details,
+        call_target_index,
+    )
+    call_resolution_metrics = call_target_index.metrics()
+    call_resolution_metrics["elapsed_seconds"] = round(time.perf_counter() - call_resolution_started, 6)
     basic_blocks = enrich_basic_blocks(raw, instructions, fn_class_map)
     breakpoint_candidates = build_breakpoint_candidates({**raw, "instructions": instructions}, findings)
     api_counter = Counter()
@@ -4044,6 +4082,9 @@ def enrich(raw: Dict[str, Any]) -> Dict[str, Any]:
         "deep_analysis": raw.get("deep_analysis", {}),
         "export_warnings": raw.get("export_warnings", []),
         "pipeline": static_pipeline["pipeline"],
+        "performance_metrics": {
+            "call_transition_resolution": call_resolution_metrics,
+        },
         "analyst_workflow": analyst_workflow,
         "executive_summary": {
             "finding_count": len(findings),

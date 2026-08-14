@@ -47,6 +47,30 @@ assert resolve_internal_call_target(
     resolver_raw, {"mnemonic": "JNZ", "operands": "0x402040"}, resolver,
 ) is None
 
+# Complexity regression: repeated unresolved indirect forms may scan the
+# function-name list once per unique text, never once per call site. Exact
+# symbols remain indexed lookups. This is deterministic and avoids a flaky
+# wall-clock assertion while guarding the former O(calls * functions) path.
+scale_raw = {"functions": [
+    {"name": "fn_%05d" % index, "entry": "0x%x" % (0x500000 + index * 0x20), "size": 0x10}
+    for index in range(5000)
+]}
+scale_resolver = FunctionTargetIndex(scale_raw)
+for _ in range(1000):
+    assert scale_resolver.resolve_call_instruction({
+        "mnemonic": "CALL", "resolved_target": "fn_04999",
+    }) == "fn_04999"
+for _ in range(1000):
+    assert scale_resolver.resolve_call_instruction({
+        "mnemonic": "CALL", "operands": "[RAX]",
+    }) is None
+scale_metrics = scale_resolver.metrics()
+assert scale_metrics["instruction_resolution_attempt_count"] == 2000
+assert scale_metrics["exact_symbol_hit_count"] == 1000
+assert scale_metrics["decorated_fallback_scan_count"] == 1
+assert scale_metrics["decorated_fallback_cache_hit_count"] == 999
+assert scale_metrics["unresolved_instruction_count"] == 1000
+
 # ── Schema version ────────────────────────────────────────────────────────────
 # README and docs/FRIDASCOPE_INTEGRATION.md both claimed v3 while the code
 # emitted v7. docs/SCHEMA.md is now the only prose copy, pinned to the constant.
@@ -69,6 +93,10 @@ assert out["engine"]["rule_pack_version"] == RULE_PACK["version"]
 assert out["engine"]["rule_pack_content_sha256"] == RULE_PACK["content_sha256"]
 assert all(item.get("evidence_scope") for item in out["findings"])
 assert out["raw_stats"]["api_count"] == len(out["api_index"])
+resolution_metrics = out["performance_metrics"]["call_transition_resolution"]
+assert resolution_metrics["strategy"] == "indexed_exact_address_memoized_fallback"
+assert resolution_metrics["function_count"] == out["raw_stats"]["function_count"]
+assert resolution_metrics["instruction_resolution_attempt_count"] >= len(out["call_transitions"])
 
 explicit_profile_rules = {
     rule["id"]: rule["evidence_profiles"] for rule in RULES

@@ -70,6 +70,20 @@ with tempfile.TemporaryDirectory() as temporary:
     assert preflight["ghidra_version"] == "12.1.2"
     assert preflight["jython"]["installed"] is True
     assert preflight["jython"]["version"] == "12.1.2"
+    assert preflight["java"]["executable_sha256"] == "e" * 64
+    assert preflight["jython"]["installed_tree_sha256"]
+    assert preflight["distribution"]["identity_kind"] == "installation_manifest_fallback"
+    assert "ghidra_distribution_digest_unpinned" in preflight["warnings"]
+
+    with patch("runner.execution_support.inspect_java_environment", return_value=java_ready):
+        pinned = inspect_ghidra_environment(
+            str(launcher), exporter, "fixture-jdk", "c" * 64,
+        )
+    assert pinned["distribution"] == {
+        "archive_sha256": "c" * 64,
+        "identity_kind": "verified_archive_sha256",
+        "installation_manifest_sha256": None,
+    }
 
     (installed / "extension.properties").write_text("name=Jython\nversion=12.0\n", encoding="utf-8")
     with patch("runner.execution_support.inspect_java_environment", return_value=java_ready):
@@ -92,7 +106,31 @@ with tempfile.TemporaryDirectory() as temporary:
         export_mode="standard",
         telemetry_parser_sha256="d" * 64,
     )
+    assert material["java_executable_sha256"] == "e" * 64
+    assert material["jython_installed_tree_sha256"]
+    assert material["ghidra_installation_manifest_sha256"]
     key = raw_cache_key(material)
+
+    # Every load-bearing runtime identity must independently invalidate the
+    # content-addressed raw cache. These are negative fixtures: a cache test
+    # is not meaningful unless a known-bad environment can make it miss.
+    for field in (
+        "java_executable_sha256", "jython_installed_tree_sha256",
+        "ghidra_installation_manifest_sha256",
+    ):
+        changed_identity = dict(material)
+        changed_identity[field] = "0" * 64
+        assert raw_cache_key(changed_identity) != key
+    pinned_material = cache_key_material(
+        sample_sha256=sample_sha,
+        environment=pinned,
+        dependency_hash=dependency_tree_hash([exporter]),
+        analyzer_profile="test-profile",
+        export_mode="standard",
+        telemetry_parser_sha256="d" * 64,
+    )
+    assert pinned_material["ghidra_distribution_archive_sha256"] == "c" * 64
+    assert raw_cache_key(pinned_material) != key
     cache_dir = temp / "cache"
     raw = complete_raw(sample_sha)
     assert store_raw_cache(cache_dir, key, material, raw)

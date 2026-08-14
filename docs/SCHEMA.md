@@ -250,6 +250,15 @@ v4 shared-value proof and must check capability flags and coverage.
   the evidence used for that statement, confidence, and analyst guidance. The
   same object is attached to its instruction and to the caller/callee function
   detail maps so the Graph UI can preserve context while navigating.
+- `performance_metrics.call_transition_resolution` records the indexed target
+  resolver's function/range cardinality, resolution attempts, exact/address
+  hits, memoized decorated-fallback scans and cache hits, unresolved calls, and
+  stage wall time. The optimization has no size threshold: its benefit scales
+  with exported function count multiplied by control-transfer count. Regression
+  tests therefore bound fallback scans by unique unresolved target text instead
+  of asserting a machine-dependent elapsed-time threshold.
+  The first native observation and its limitations are recorded in
+  `benchmarks/golden/enricher-performance-baseline.json`.
 - `interprocedural_graph.analyst_path` is a precomputed static methodology map,
   not a click history. `methodology` describes the Entry-to-Main, environment
   gate, core behavior, and supporting-context phases. `reviewable_node_ids`,

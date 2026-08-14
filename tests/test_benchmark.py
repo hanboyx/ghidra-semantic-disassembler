@@ -16,6 +16,7 @@ from backend.benchmark import (
 )
 from backend.exporters.ai_corpus import build_ai_corpus_zip
 from benchmarks.closure_gate import evaluate_closure_plan
+from benchmarks.raw_capture.verify_golden_reenrichment import capture_plan
 
 
 clean_result = {
@@ -518,5 +519,16 @@ with tempfile.TemporaryDirectory() as temp_dir:
         assert str(exc) == "benchmark_requires_full_corpus"
     else:
         raise AssertionError("compact corpus must not be accepted by the benchmark")
+
+# The raw-to-golden gate must fail closed when its native inputs are absent;
+# an empty directory can never be interpreted as a successful no-op run.
+with tempfile.TemporaryDirectory() as temp_dir:
+    raw_dir = Path(temp_dir)
+    capture_cases = json.loads((ROOT / "benchmarks" / "raw_capture" / "cases.json").read_text(encoding="utf-8"))
+    frozen = json.loads((ROOT / "benchmarks" / "golden" / "v12-finding-tuples.json").read_text(encoding="utf-8"))
+    plan, missing = capture_plan(raw_dir, capture_cases, frozen)
+    assert plan == []
+    assert len(missing) == len(frozen["samples"])
+    assert all(item["reason"] == "native_capture_input_missing" for item in missing)
 
 print("ok")

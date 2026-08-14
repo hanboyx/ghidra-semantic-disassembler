@@ -1,0 +1,31 @@
+{
+  "schema_version": "fridascope.enricher_performance_observation.v1",
+  "status": "informational_not_a_wall_clock_gate",
+  "recorded_at_utc": "2026-08-14T04:44:46.103314+00:00",
+  "fixture": {
+    "id": "clean-go-windows-hello-go1.25",
+    "raw_sha256": "a567d23f05b7c2cb8eefc02d1019572ad3221c9db35929ae5f18b44952546948",
+    "function_count": 1889,
+    "instruction_count": 145787,
+    "call_transition_count": 14142
+  },
+  "before": {
+    "strategy": "ordered_full_function_scan_per_control_transfer",
+    "result": "timed_out",
+    "timeout_seconds": 900
+  },
+  "after": {
+    "strategy": "indexed_exact_address_memoized_fallback",
+    "enrichment_wall_seconds": 48.125,
+    "semantic_output_sha256": "c44db755897f8b091ffe565b85b1aee041e2ddc61c81aac8d3ba7786826f85a9"
+  },
+  "complexity_explanation": "The former resolver scanned the full function list for ordinary call sites. Exact symbol lookup is now O(1), address lookup O(log F), and decorated free-form fallback is memoized per unique target text. There is no size threshold; benefit scales with function_count multiplied by control-transfer count.",
+  "provenance": {
+    "repository_reported_commit": "dc2199ee4532df1790a91c3351645e06f5913a6f",
+    "repository_was_dirty": true,
+    "ghidra_version": "12.1.2",
+    "jdk_version": "21.0.11",
+    "measurement_is_machine_dependent": true
+  },
+  "acceptance_policy": "Regression tests assert indexed-operation counters and bounded fallback scans. Wall time is retained as an observation, never as a pass/fail threshold."
+}

@@ -246,13 +246,20 @@ def main() -> int:
         help="Explicit JDK home used by Ghidra and included in provenance/cache identity",
     )
     ap.add_argument(
+        "--ghidra-distribution-sha256", default=os.environ.get("GHIDRA_DISTRIBUTION_SHA256", ""),
+        help="Verified Ghidra distribution archive SHA-256 (required by closure capture)",
+    )
+    ap.add_argument(
         "--ghidra-settings-dir", default=os.environ.get("GHIDRA_SETTINGS_DIR", str(ROOT / ".cache" / "ghidra-user")),
         help="Isolated writable settings root used by the Ghidra child process",
     )
     args = ap.parse_args()
     repository_snapshot = repository_state()
 
-    preflight = inspect_ghidra_environment(args.ghidra, SCRIPT_DIR / EXPORT_SCRIPT, args.java_home)
+    preflight = inspect_ghidra_environment(
+        args.ghidra, SCRIPT_DIR / EXPORT_SCRIPT, args.java_home,
+        args.ghidra_distribution_sha256,
+    )
     if args.preflight_only:
         print(json.dumps(preflight, indent=2))
         return 0 if preflight["status"] == "ready" else 2

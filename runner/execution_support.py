@@ -51,6 +51,46 @@ def dependency_tree_hash(paths: Iterable[Path]) -> str:
     return stable_json_hash(rows)
 
 
+def directory_content_hash(root: Optional[Path]) -> Optional[str]:
+    """Hash every installed file below a small, load-bearing component tree."""
+    if root is None or not root.is_dir():
+        return None
+    rows = []
+    try:
+        for path in sorted((item for item in root.rglob("*") if item.is_file()), key=lambda item: str(item).lower()):
+            rows.append({
+                "path": path.relative_to(root).as_posix(),
+                "sha256": sha256_file(path),
+            })
+    except OSError:
+        return None
+    return stable_json_hash(rows)
+
+
+def directory_manifest_hash(root: Optional[Path]) -> Optional[str]:
+    """Cheap installation fingerprint used when the archive digest is unpinned.
+
+    This deliberately identifies, rather than attests, a local installation.
+    Closure capture supplies the verified distribution archive SHA-256.  The
+    manifest fallback still invalidates ordinary cache entries after files are
+    added, removed, resized, or replaced by a normal installer/update.
+    """
+    if root is None or not root.is_dir():
+        return None
+    rows = []
+    try:
+        for path in sorted((item for item in root.rglob("*") if item.is_file()), key=lambda item: str(item).lower()):
+            stat = path.stat()
+            rows.append({
+                "path": path.relative_to(root).as_posix(),
+                "size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+            })
+    except OSError:
+        return None
+    return stable_json_hash(rows)
+
+
 def resolve_launcher(value: str) -> Path:
     requested = Path(value)
     if requested.exists():
@@ -123,7 +163,10 @@ def inspect_java_environment(java_home: Optional[str], required_major: Optional[
     }
 
 
-def inspect_ghidra_environment(launcher: str, export_script: Path, java_home: Optional[str] = None) -> Dict[str, Any]:
+def inspect_ghidra_environment(
+    launcher: str, export_script: Path, java_home: Optional[str] = None,
+    distribution_sha256: Optional[str] = None,
+) -> Dict[str, Any]:
     """Return a fail-fast, hash-bearing environment assessment."""
     resolved = resolve_launcher(launcher)
     support_dir = resolved.parent
@@ -140,6 +183,12 @@ def inspect_ghidra_environment(launcher: str, export_script: Path, java_home: Op
     runtime = exporter_runtime(export_script)
     failures = []
     warnings = []
+
+    pinned_distribution_sha256 = str(distribution_sha256 or "").strip().lower() or None
+    if pinned_distribution_sha256 and not re.fullmatch(r"[0-9a-f]{64}", pinned_distribution_sha256):
+        failures.append("ghidra_distribution_sha256_invalid")
+    if not pinned_distribution_sha256:
+        warnings.append("ghidra_distribution_digest_unpinned")
 
     if not application_properties or not application_properties.exists():
         failures.append("ghidra_application_properties_missing")
@@ -159,6 +208,7 @@ def inspect_ghidra_environment(launcher: str, export_script: Path, java_home: Op
         bundled_jython = candidates[-1] if candidates else None
     requires_extension = bool(version and version_tuple(version) >= (12, 0))
     jython_installed = bool(jython_properties and jython_properties.exists())
+    jython_root = jython_properties.parent if jython_properties else None
     jython_metadata = parse_properties(jython_properties) if jython_installed else {}
     jython_version = jython_metadata.get("version")
     if requires_extension and not jython_installed:
@@ -181,6 +231,13 @@ def inspect_ghidra_environment(launcher: str, export_script: Path, java_home: Op
         },
         "ghidra_root": str(root) if root else None,
         "ghidra_version": version,
+        "distribution": {
+            "archive_sha256": pinned_distribution_sha256,
+            "identity_kind": "verified_archive_sha256" if pinned_distribution_sha256 else "installation_manifest_fallback",
+            "installation_manifest_sha256": (
+                None if pinned_distribution_sha256 else directory_manifest_hash(root)
+            ),
+        },
         "application_properties_sha256": sha256_file(application_properties) if application_properties else None,
         "java": java,
         "exporter_runtime": runtime,
@@ -189,6 +246,7 @@ def inspect_ghidra_environment(launcher: str, export_script: Path, java_home: Op
             "installed": jython_installed,
             "version": jython_version,
             "extension_properties_sha256": sha256_file(jython_properties) if jython_properties else None,
+            "installed_tree_sha256": directory_content_hash(jython_root) if jython_installed else None,
             "bundled_archive": str(bundled_jython) if bundled_jython else None,
             "bundled_archive_sha256": sha256_file(bundled_jython) if bundled_jython else None,
         },
@@ -217,14 +275,21 @@ def cache_key_material(
 ) -> Dict[str, Any]:
     launcher = environment.get("launcher") or {}
     jython = environment.get("jython") or {}
+    distribution = environment.get("distribution") or {}
+    java = environment.get("java") or {}
     return {
         "cache_schema_version": CACHE_SCHEMA_VERSION,
         "sample_sha256": sample_sha256,
         "ghidra_version": environment.get("ghidra_version"),
         "ghidra_application_properties_sha256": environment.get("application_properties_sha256"),
         "ghidra_launcher_sha256": launcher.get("sha256"),
-        "java_release_sha256": ((environment.get("java") or {}).get("release_sha256")),
+        "ghidra_distribution_archive_sha256": distribution.get("archive_sha256"),
+        "ghidra_installation_manifest_sha256": distribution.get("installation_manifest_sha256"),
+        "java_executable_sha256": java.get("executable_sha256"),
+        "java_release_sha256": java.get("release_sha256"),
         "jython_extension_properties_sha256": jython.get("extension_properties_sha256"),
+        "jython_installed_tree_sha256": jython.get("installed_tree_sha256"),
+        "jython_bundled_archive_sha256": jython.get("bundled_archive_sha256"),
         "exporter_dependency_tree_sha256": dependency_hash,
         "telemetry_parser_sha256": telemetry_parser_sha256,
         "analyzer_profile": analyzer_profile,

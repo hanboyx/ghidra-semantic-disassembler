@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$GhidraHeadless,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$GhidraDistributionSha256,
     [Parameter(Mandatory = $true)][string]$PythonExecutable,
     [string]$SourceDirectory = (Join-Path $PSScriptRoot "..\..\samples"),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot "artifacts"),
@@ -53,7 +54,8 @@ foreach ($case in $cases) {
     $semantic = Join-Path $outputRoot "$stem.semantic.json"
     $corpus = Join-Path $outputRoot "$stem.semantic-ai-full.zip"
     & $PythonExecutable (Join-Path $repoRoot "runner\run_ghidra_export.py") `
-        --ghidra $GhidraHeadless --sample $sample --out $semantic --raw-out $raw --pe-metadata-out $pe
+        --ghidra $GhidraHeadless --ghidra-distribution-sha256 $GhidraDistributionSha256 `
+        --sample $sample --out $semantic --raw-out $raw --pe-metadata-out $pe
     if ($LASTEXITCODE -ne 0) { throw "Analysis failed for $($case.id)." }
     & $PythonExecutable (Join-Path $repoRoot "backend\exporters\ai_corpus.py") `
         --input $semantic --output $corpus --mode full
@@ -72,12 +74,54 @@ foreach ($case in $cases) {
     }
 }
 
+$goldenPath = Join-Path $repoRoot "benchmarks\golden\v12-finding-tuples.json"
+$golden = Get-Content -Raw -LiteralPath $goldenPath | ConvertFrom-Json
+$caseById = @{}
+foreach ($case in ((Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "cases.json") | ConvertFrom-Json).cases)) {
+    $caseById[$case.id] = $case
+}
+$goldenMissing = @()
+foreach ($property in $golden.samples.PSObject.Properties) {
+    $goldenCase = $caseById[$property.Name]
+    if (-not $goldenCase) {
+        $goldenMissing += "case:$($property.Name)"
+        continue
+    }
+    $goldenStem = [System.IO.Path]::GetFileNameWithoutExtension($goldenCase.filename)
+    foreach ($suffix in @(".ghidra_raw.json", ".pe.json")) {
+        $requiredPath = Join-Path $outputRoot "$goldenStem$suffix"
+        if (-not (Test-Path -LiteralPath $requiredPath)) { $goldenMissing += $requiredPath }
+    }
+}
+$goldenGate = [ordered]@{
+    status = "pending_missing_inputs"
+    frozen_fields = @($golden.frozen_fields)
+    report_file = $null
+    missing_inputs = $goldenMissing
+}
+if ($goldenMissing.Count -eq 0) {
+    $goldenReport = Join-Path $outputRoot "golden-reenrichment-report.json"
+    $goldenOutput = Join-Path $outputRoot "golden-reenriched"
+    & $PythonExecutable (Join-Path $PSScriptRoot "verify_golden_reenrichment.py") `
+        --raw-dir $outputRoot --output-dir $goldenOutput --python $PythonExecutable `
+        --golden $goldenPath --report $goldenReport
+    if ($LASTEXITCODE -ne 0) { throw "Frozen finding tuple verification failed. See $goldenReport" }
+    $goldenGate = [ordered]@{
+        status = "passed"
+        frozen_fields = @($golden.frozen_fields)
+        report_file = [System.IO.Path]::GetFileName($goldenReport)
+        missing_inputs = @()
+    }
+}
+
 [ordered]@{
     schema_version = "fridascope.raw_capture_manifest.v1"
     generated_at_utc = [DateTime]::UtcNow.ToString("o")
     closure_eligible_identity = (@($cases | Where-Object { -not $_.sha256 -or $_.sha256 -notmatch '^[0-9a-fA-F]{64}$' }).Count -eq 0)
     provisional_identity_allowed = [bool]$AllowProvisionalIdentity
+    ghidra_distribution_sha256 = $GhidraDistributionSha256.ToLowerInvariant()
     skipped_provisional_cases = if ($AllowProvisionalIdentity) { @() } else { @($provisional.id) }
+    golden_reenrichment_gate = $goldenGate
     source_directory = $sourceRoot
     cases = $records
 } | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $outputRoot "manifest.json")

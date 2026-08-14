@@ -162,6 +162,7 @@ class SemanticDisasmResult(BaseModel):
     pcode_analysis: PcodeAnalysis
     evidence_graph: EvidenceGraph
     breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
+    performance_metrics: Dict[str, Any] = Field(default_factory=dict)
     raw_stats: Dict[str, Any] = Field(default_factory=dict)
 
 
