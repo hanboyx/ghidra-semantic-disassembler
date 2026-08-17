@@ -1,0 +1,19 @@
+{
+  "schema_version": "fridascope.closure_plan.v1",
+  "profiles": {
+    "native_core": {
+      "description": "Native behavior/coverage suite and reproducible Go positive/negative controls passed with native, hash-pinned captures.",
+      "requires": [
+        {"suite_id": "native_behavior", "profile": "native_behavior"},
+        {"suite_id": "clean_go", "profile": "go_controls"}
+      ]
+    },
+    "wave_closure": {
+      "description": "Native core plus the clean MSVC false-positive axis.",
+      "extends": "native_core",
+      "requires": [
+        {"suite_id": "clean_msvc", "profile": "msvc_controls"}
+      ]
+    }
+  }
+}

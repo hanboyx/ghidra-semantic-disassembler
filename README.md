@@ -46,6 +46,34 @@ python3 runner/run_ghidra_export.py \
   --out ~/Desktop/brbbot_semantic_disasm.json
 ```
 
+For Ghidra 12.x, install the version-matched official Jython extension and keep
+`# @runtime Jython` as the exporter's first line. Pin an explicit JDK 21 home;
+the runner fails before importing a sample when the launcher, Java runtime, or
+Jython extension is incompatible:
+
+```powershell
+python runner/run_ghidra_export.py `
+  --ghidra C:\tools\ghidra_12.1.2_PUBLIC\support\analyzeHeadless.bat `
+  --java-home C:\tools\jdk-21 `
+  --preflight-only
+```
+
+Preflight reports `ghidra_version_below_validated_go_baseline` when an
+environment is internally runnable but older than the project's Ghidra 12.1.2
+Go-analysis reference. This remains a warning for non-Go compatibility; it is
+not permission to interpret limited Go recovery as a clean result.
+The generic environment may remain runnable for non-Go files, but a sample
+with validated Go build/pclntab signals is rejected before Ghidra when the
+environment is below that baseline. `--allow-unvalidated-go-environment` is an
+explicit exploratory override; its output is not closure evidence.
+
+Complete raw exports are cached by sample hash, Ghidra/JDK/Jython identity,
+analyzer profile, export mode, exporter dependency tree, and telemetry-parser
+hash. Enrichment always reruns, so rule changes do not require Ghidra. Partial
+or corrupted exports cannot become cache hits. Use `--refresh-raw-cache` after
+an intentional native refresh and omit `--workdir` unless its path contains no
+dot-prefixed component; Ghidra rejects such local project paths.
+
 ## Standard export mode
 
 The UI and runner use one predictable analysis format. Function pseudocode,
@@ -71,18 +99,37 @@ The deep candidate ceiling scales between 96 and 256 functions with program
 size. Results report coverage separately against every function and against
 the prioritized candidate set, and list high-priority functions skipped by
 time, operation, complexity, or selection budgets.
+Thunks and compiler/runtime support are explicit exclusions and never inflate
+the skipped-priority denominator.
 Runner timeouts still terminate the complete Ghidra process group, preventing
 orphan Java/decompiler processes from keeping a job stuck after timeout.
+The API applies an independent hard watchdog over the Ghidra budget, bounded
+semantic-enrichment budget, and a short cleanup grace period. Progress up to
+81% denotes the Ghidra time budget, 82-90% denotes checkpoint finalization or
+semantic enrichment, and 91% denotes watchdog cleanup. These values are
+time-budget estimates, not claimed Ghidra completion telemetry. A runner that
+survives the combined deadline is terminated TERM-to-KILL and reported as
+`analysis_watchdog_timeout` instead of remaining indefinitely at 82%.
+The API also supplies an append-only `runner_phases.jsonl` journal. Job status
+uses its real phase when available, and failed jobs retain the phase events in
+their error object before temporary artifacts are removed. Native failures
+include bounded tails from the already configured Ghidra `-log` and
+`-scriptlog` files.
 
 For REMnux, start the backend with a JVM heap appropriate to the VM and a longer
 analysis timeout, for example:
 
 ```bash
-JAVA_TOOL_OPTIONS="-Xms512m -Xmx6g -XX:+UseG1GC" \
+JAVA_TOOL_OPTIONS="-Xms512m -Xmx4g -XX:+UseG1GC" \
 GHIDRA_ANALYSIS_TIMEOUT=1800 \
 GHIDRA_HEADLESS=/opt/ghidra/support/analyzeHeadless \
 python3 -m uvicorn backend.app:app --host 0.0.0.0 --port 8787
 ```
+
+Size `-Xmx` to the VM rather than copying it blindly; 4 GiB leaves operating
+room on an 8 GiB REMnux VM. Restart the backend after changing Ghidra or Java
+environment variables because server preflight is cached at startup and
+exposed by `/health`.
 
 ## v0.3 yeni alanlar
 
@@ -166,6 +213,21 @@ constant/register shared origins. Fully and partially assessable behavior use
 separate recall thresholds; partial recall is opt-in with `min_partial_recall`.
 The suite rejects results whose schema differs from `required_result_schema`,
 so stale analyses cannot accidentally close a benchmark run.
+
+Closure is capability-based and aggregated across independent suites. After
+producing the native, Go and MSVC reports, run:
+
+```powershell
+python benchmarks\closure_gate.py --plan benchmarks\closure-plan.json `
+  --report native_behavior=benchmarks\results-v12\benchmark-report.json `
+  --report clean_go=benchmarks\clean_go\artifacts\benchmark-report.json `
+  --report clean_msvc=benchmarks\clean_msvc\artifacts\benchmark-report.json `
+  --profile wave_closure --out benchmarks\closure-report.json
+```
+
+`native_core` requires the replaceable native capability suite plus six Go
+controls. `wave_closure` additionally requires the three clean MSVC controls.
+See `benchmarks/SAMPLE_SELECTION.md` for the replacement and safety policy.
 
 ```powershell
 python -m backend.benchmark --ground-truth benchmarks/ground_truth.json --results-dir path/to/results
@@ -397,3 +459,9 @@ instruction/P-code evidence required by invariants. See
 [`docs/PR-A-MEASUREMENT-CONTRACT.md`](docs/PR-A-MEASUREMENT-CONTRACT.md) for the
 frozen finding tuple, breakpoint rules, raw-capture workflow, and
 `incomplete_results` contract.
+
+PR-B output-quality deltas are generated with `benchmarks/pr_b_delta.py`.
+Intentional finding-tuple changes require a reason in
+[`benchmarks/golden/pr-b-delta.md`](benchmarks/golden/pr-b-delta.md); the tool
+fails on unapproved changes. Migrated captures remain delta-only, while native
+Ghidra export is required to measure the post-change High-P-code quota outcome.

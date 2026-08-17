@@ -13,6 +13,21 @@ every result document. This file is the human-readable side of that constant;
   `coverage_verdict` separate parse integrity from behavioral coverage. A
   correctly parsed import table may still have low behavioral coverage when a
   sample resolves APIs dynamically.
+- `sample_class.toolchain` is a multi-signal assessment. For Go, validated
+  pclntab headers and build-ID/build-info metadata are combined with recovered runtime and
+  package-qualified function names; a generic `go` string is not sufficient.
+  Go samples conservatively report `direct_api_calls` and `plaintext_strings`
+  behavioral coverage as `low` until syscall/lazy-DLL invocation and
+  length-prefixed string recovery exist. The ABI subrecord marks parameter
+  recovery as limited when register-based or mixed Go ABI is possible.
+- `go_named_library_calls` is separate from import visibility. It reports
+  direct user-code calls into named Go standard-library behavior boundaries.
+  `language_api_index` retains both construction-only observations and
+  effect-bearing calls without deep-analyzing or indexing stdlib internals.
+  `os/exec.Command` and `net/http.NewRequest` are construction-only;
+  `(*Cmd).Run/Start/Output`, `(*Client).Do`, package request helpers, and
+  `os.WriteFile` can satisfy dedicated Go rules. Generic syscall dispatch is
+  recorded but cannot produce a finding until its number or target is proven.
 - `rule_assessability` evaluates versioned evidence profiles per rule. It is an
   observed engine result, never a replacement for benchmark ground truth.
   High-value rules declare profiles explicitly: string-dependent rules require
@@ -22,6 +37,11 @@ every result document. This file is the human-readable side of that constant;
 - `finding_instances` is the canonical site-level list; `findings` remains a
   compatibility alias. `behavior_rollups` preserves one anchor plus bounded,
   resource-aware `additional_sites` without deleting instances.
+- Benchmark duplication is semantic rather than cardinality based. It reports
+  `behavior_presence`, `instances_per_rule`, `sites_per_rule`, and
+  `rollups_per_rule` separately. `exact_duplicate_count` only counts repeated
+  `(rule, function, addresses, evidence_scope)` instances; optional
+  per-rule `max_sites_per_rule` budgets produce a separate `noise_excess`.
 - `findings[].group_evidence` uses stable rule-group IDs and records direct,
   topology, parameter-linked, and return-linked evidence independently.
   `evidence_scope` is now a derived summary and may be
@@ -33,10 +53,33 @@ every result document. This file is the human-readable side of that constant;
   empty when that proof is unavailable.
 - `code_classification` records multi-signal provenance and confidence for
   runtime/library filtering instead of exposing only a class label.
+- `analysis_environment` records Ghidra/JDK versions, post-analysis
+  configuration, runner timing, Git revision/dirty state, and hashes for the
+  launcher, exporter and rule-pack source. Portable corpus export strips host
+  paths and dirty-file names while preserving hashes and status counts.
+- `analyzer_observations` records evidence such as recovered Go runtime/user
+  symbols. It is deliberately separate from `configured_analyzers`: enabled
+  configuration is not proof that an analyzer completed successfully.
+- `analyzer_outcomes` records completion, unsupported-version and failure
+  diagnostics. `symbol_recovery` combines those outcomes with observed naming;
+  an unsupported/failed language analyzer takes precedence over names recovered
+  through DWARF or another channel.
+- `channel_visibility.resource_reference_xrefs` and the
+  `ghidra_analyzer_failures` limitation expose optional analyzer failures while
+  keeping the independent bounded PE resource inventory available.
+- `analysis_environment.runner.raw_cache` records the authenticated cache key,
+  hit/store state and schema. Cache identity includes the telemetry parser as
+  well as native exporter dependencies, preventing stale analyzer outcomes.
+- `export_budget` reports `deep_candidates_before_runtime_filter`,
+  `deep_runtime_excluded_candidates`, and `runtime_support_function_count` so
+  Go budget selection can be measured rather than inferred.
 
 ## v11 deterministic-origin changes
 
 - Raw Ghidra export advances to `ghidra.raw_semantic_export.v4`.
+- Raw instructions expose `control_transfer_target` separately from
+  `data_reference_targets`; `resolved_target` is a deprecated compatibility
+  alias for the former and never carries conditional-branch/data references.
 - Varnode IDs prefer function-scoped definition sites over transient AST IDs.
 - Explicit `global_data`, definition-site-backed `stack_local`, and fail-closed
   `identity_collisions` replace ambiguous storage-only identity.
@@ -108,6 +151,10 @@ bump.
   references and Ghidra string/data labels are excluded from `api_index`.
   Decompiler-text mentions remain in `api_mentions` and cannot satisfy a
   behavior rule without a resolved function-call summary or instruction call.
+- Go standard-library ownership and API semantics are intentionally orthogonal:
+  a stdlib callee remains `compiler_runtime` for budget/noise control, while
+  its direct call site in user code may carry `language_api` evidence. Calls
+  originating inside runtime/stdlib code are never promoted through this path.
 - Findings composed across functions use group-level evidence and a derived
   `evidence_scope` such as `hybrid_partial_parameter`,
   `bounded_interprocedural_topology` or
@@ -154,7 +201,10 @@ v4 shared-value proof and must check capability flags and coverage.
   false. `bounded_interprocedural_parameter_flow` becomes true only when High
   P-code maps a resolved caller argument to a callee parameter ordinal.
   `internal_return_flow` separately reports an internal-call result reaching an
-  API argument. The legacy `interprocedural_data_flow` boolean mirrors the
+  API argument or one later helper argument through a single exact SSA,
+  stack-local, or global-data carrier. `bounded_return_to_argument_flow`
+  identifies the latter capability specifically and is false for legacy
+  storage-only varnode identities. The legacy `interprocedural_data_flow` boolean mirrors the
   bounded parameter capability and must not be interpreted as whole-program
   symbolic execution.
 - `pcode_analysis.api_calls` associates a resolved API call site with High
@@ -169,6 +219,14 @@ v4 shared-value proof and must check capability flags and coverage.
   Parameter chains are limited independently to three hops. Every linked API
   use and root-attributed `parameter_evidence` row exposes `chain_depth`; depth
   beyond one reduces confidence and consumers beyond depth three are ignored.
+- `pcode_analysis.internal_return_argument_uses` records the bounded pattern
+  `helper return -> caller SSA/stack/global carrier -> later helper argument`.
+  The carrier must have one exact identity and one prior write; ambiguous
+  aliases, multiple possible writes, constants, and register-storage proxies
+  are rejected. A row starts at `chain_depth: 2`; parameter forwarding may
+  extend it, but evidence beyond depth three is ignored. Two distinct rule
+  groups must be reached before this evidence can satisfy an interprocedural
+  rule.
 - `pcode_analysis.shared_value_evidence` reports when the same locally traced
   source reaches more than one API argument. This is evidence of value reuse,
   not proof of execution order or mutation. Every row is labeled
@@ -179,9 +237,11 @@ v4 shared-value proof and must check capability flags and coverage.
 - `evidence_graph` provides compact `function`, `api_call`, `value_origin`, and
   `finding` nodes. `contains`, `passed_as_argument`, and `supports` edges retain
   provenance instead of turning inference into a confirmed claim.
-  In static-pcode-v4 it also carries `internal_call` and `function_parameter`
-  nodes plus `invokes`, `binds_parameter`, `flows_to_parameter`,
-  `parameter_flows_to_parameter`, and `parameter_consumed_by_api` edges. The
+  In static-pcode-v5 it also carries `internal_call`, `function_parameter`,
+  and `value_carrier` nodes plus `invokes`, `binds_parameter`, `flows_to_parameter`,
+  `parameter_flows_to_parameter`, `parameter_consumed_by_api`,
+  `return_stored_in_carrier`, `carrier_passed_to_internal_call`, and
+  `carrier_flows_to_parameter` edges. The
   old graph shape alone was not sufficient for interprocedural matching;
   consumers must require these explicit parameter/return records when a rule
   depends on cross-function value continuity.
@@ -190,6 +250,15 @@ v4 shared-value proof and must check capability flags and coverage.
   the evidence used for that statement, confidence, and analyst guidance. The
   same object is attached to its instruction and to the caller/callee function
   detail maps so the Graph UI can preserve context while navigating.
+- `performance_metrics.call_transition_resolution` records the indexed target
+  resolver's function/range cardinality, resolution attempts, exact/address
+  hits, memoized decorated-fallback scans and cache hits, unresolved calls, and
+  stage wall time. The optimization has no size threshold: its benefit scales
+  with exported function count multiplied by control-transfer count. Regression
+  tests therefore bound fallback scans by unique unresolved target text instead
+  of asserting a machine-dependent elapsed-time threshold.
+  The first native observation and its limitations are recorded in
+  `benchmarks/golden/enricher-performance-baseline.json`.
 - `interprocedural_graph.analyst_path` is a precomputed static methodology map,
   not a click history. `methodology` describes the Entry-to-Main, environment
   gate, core behavior, and supporting-context phases. `reviewable_node_ids`,
@@ -332,3 +401,18 @@ adds explicit function-parameter-to-API-use facts and defines `iocs.json` as
 the `role: ioc` subset of `observables.json`. v4 added channel-aware scope,
 dynamic-resolution telemetry, and behavior rollup artifacts. v5 adds
 `breakpoint-candidates.json` so a full corpus is a valid benchmark artifact.
+
+## PR-B output-quality policy
+
+- Observable templates use distinct `url_template`, `dga_template_candidate`,
+  and `mutex_template` kinds with `role: template`. Explicit connectivity-test
+  endpoints use `role: connectivity_probe`; dual-use services stay
+  `role: ioc` with `dual_use_service: true`. An empty `iocs.json` explains that
+  no resolved indicator was observed and points consumers to `observables.json`.
+- The behavior-facing `api_index` excludes CRT helper names even when a noisy
+  function classifier labels their owner as user code.
+- Native deep analysis allocates a base High-P-code operation quota to every
+  selected function and distributes the remainder by candidate score. Unused
+  quota carries forward; the global and per-function caps remain hard.
+- Interprocedural findings with partial value linkage receive a deterministic
+  confidence penalty of `ceil((1 - linked_groups / required_groups) * 8)`.

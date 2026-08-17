@@ -1,3 +1,4 @@
+# @runtime Jython
 # ExportSemanticDisasm.py
 # Ghidra 10.x compatible headless postScript for exporting malware-analysis oriented primitives.
 # Usage:
@@ -12,6 +13,7 @@ import os
 import hashlib
 import re
 import time
+from deep_budget import allocate_operation_quotas, classify_candidate_status
 
 RAW_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
 
@@ -47,6 +49,9 @@ EXPORT_BUDGET = {
     "raw_pcode_truncated": False,
     "decompile_time_budget_exhausted": False,
     "deep_candidates": 0,
+    "deep_candidates_before_runtime_filter": 0,
+    "deep_runtime_excluded_candidates": 0,
+    "runtime_support_function_count": 0,
     "deep_selected": 0,
     "deep_analyzed": 0,
     "deep_failed": 0,
@@ -56,6 +61,77 @@ EXPORT_BUDGET = {
 }
 DECOMPILE_STARTED_AT = None
 INTERNAL_FUNCTION_NAMES = None
+
+
+def export_analysis_environment():
+    """Record configuration facts without claiming that an analyzer executed.
+
+    Ghidra's Analysis options describe the configured post-import analysis
+    surface.  They are not an execution trace, so the distinction is explicit
+    in the schema and paired with evidence-derived observations below.
+    """
+    environment = {
+        "ghidra": {"version": None},
+        "java": {"version": None, "vendor": None, "vm_name": None},
+        "configured_analyzers": {
+            "source": "program_analysis_options_after_auto_analysis",
+            "does_not_prove_execution": True,
+            "options": [],
+        },
+    }
+    try:
+        from ghidra.framework import Application
+        environment["ghidra"]["version"] = safe(Application.getApplicationVersion())
+        environment["ghidra"]["release_name"] = safe(Application.getApplicationReleaseName())
+    except Exception as exc:
+        environment["ghidra"]["error"] = safe(exc)
+    try:
+        from java.lang import System
+        environment["java"].update({
+            "version": safe(System.getProperty("java.version")),
+            "vendor": safe(System.getProperty("java.vendor")),
+            "vm_name": safe(System.getProperty("java.vm.name")),
+        })
+    except Exception as exc:
+        environment["java"]["error"] = safe(exc)
+    try:
+        options = currentProgram.getOptions("Analysis")
+        names = list(options.getOptionNames())
+        rows = []
+        for name in sorted([safe(item) for item in names])[:512]:
+            try:
+                value = safe(options.getValueAsString(name))
+            except Exception:
+                value = None
+            rows.append({"name": name, "value": value})
+        environment["configured_analyzers"]["options"] = rows
+        environment["configured_analyzers"]["truncated"] = len(names) > len(rows)
+    except Exception as exc:
+        environment["configured_analyzers"]["error"] = safe(exc)
+    return environment
+
+
+def build_analyzer_observations(root):
+    """Expose observable analyzer outcomes, not inferred execution claims."""
+    names = [safe(fn.get("name") or "") for fn in root.get("functions", []) or []]
+    lower_names = [name.lower() for name in names]
+    go_runtime = [name for name in lower_names if name.startswith(("runtime.", "runtime/"))]
+    go_user = [name for name in lower_names if name.startswith(("main.", "command-line-arguments."))]
+    go_named = len(go_runtime) >= 8 and len(go_user) >= 1
+    return {
+        "golang_symbols": {
+            "status": "observed" if go_named else "not_observed",
+            "evidence_only": True,
+            "does_not_prove_specific_analyzer_execution": True,
+            "runtime_symbol_count": len(go_runtime),
+            "user_symbol_count": len(go_user),
+            "sample_user_symbols": sorted(go_user)[:16],
+        },
+        "function_naming": {
+            "total_named_functions": len([name for name in names if name]),
+            "default_FUN_name_count": len([name for name in names if name.startswith("FUN_")]),
+        },
+    }
 
 
 def record_skip(reason):
@@ -94,6 +170,12 @@ def safe(x):
         return str(x)
     except Exception:
         return repr(x)
+
+
+def function_id(f):
+    if f is None:
+        return None
+    return "%s@%s" % (safe(f.getName()), addr(f.getEntryPoint()))
 
 
 def is_bad_label(name):
@@ -390,7 +472,37 @@ def resolve_reference_target(r):
         return None
 
 
+def is_call_or_unconditional_jump(ins):
+    """Return whether an instruction can transfer control to a call target.
+
+    Conditional branches may carry references to blocks that eventually call an
+    API.  Those references are navigation data, not API invocation evidence.
+    Prefer Ghidra's flow semantics and use the mnemonic only as a compatibility
+    fallback for unusual processor modules.
+    """
+    try:
+        flow = ins.getFlowType()
+        if flow.isCall():
+            return True
+        if flow.isJump():
+            try:
+                return not flow.isConditional()
+            except Exception:
+                return safe(ins.getMnemonicString()).strip().upper() == "JMP"
+        return False
+    except Exception:
+        mnemonic = safe(ins.getMnemonicString()).strip().upper()
+        return mnemonic.startswith("CALL") or mnemonic == "JMP"
+
+
 def resolve_instruction_target(ins):
+    """Resolve only a CALL or unconditional tail-JMP target.
+
+    Kept as the compatibility entry point for internal exporter callers.  Data
+    references are exported separately by instruction_data_reference_targets.
+    """
+    if not is_call_or_unconditional_jump(ins):
+        return None
     # First, use Ghidra references. This handles direct calls and many IAT references.
     try:
         refs = ins.getReferencesFrom()
@@ -413,6 +525,38 @@ def resolve_instruction_target(ins):
     except Exception:
         pass
     return None
+
+
+def instruction_data_reference_targets(ins):
+    """Return non-flow symbol/data references without promoting them to calls."""
+    out = []
+    seen = set()
+    try:
+        refs = ins.getReferencesFrom()
+        for r in refs:
+            try:
+                reference_type = r.getReferenceType()
+                if reference_type is not None and (
+                    reference_type.isCall() or reference_type.isJump()
+                ):
+                    continue
+            except Exception:
+                pass
+            resolved = resolve_reference_target(r)
+            target = addr(r.getToAddress())
+            key = (target, resolved)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "address": target,
+                "symbol": resolved,
+                "reference_type": safe(r.getReferenceType()),
+                "operand_index": int(r.getOperandIndex()),
+            })
+    except Exception:
+        pass
+    return out
 
 
 def raw_reference_target(ins):
@@ -529,7 +673,7 @@ def imported_apis_in_function(f):
             ins = it.next()
             try:
                 flow = ins.getFlowType()
-                if not (flow.isCall() or flow.isJump()):
+                if not is_call_or_unconditional_jump(ins):
                     continue
             except Exception:
                 mnemonic = safe(ins.getMnemonicString()).lower()
@@ -703,11 +847,63 @@ def runtime_support_reasons(function_item):
         "scrt", "crtstartup", "initterm", "cxx", "chkstk", "except_handler",
         "sehhandler", "sehprolog", "sehepilog", "guardcheck", "callreport", "raise",
         "invokewatson", "getptd", "localeupdate", "doserrno", "fileno", "unlockfhandle",
+        "initmultiplemonitorstubs", "islfhenabled", "encodepointer", "decodepointer",
+        "initptd", "mtinit", "msp5mptestfdiv", "crtmessagebox", "lockfhandle", "sehfilterexe", "eh4",
         "memcpy", "memmove", "memset", "strlen", "strcmp",
     )
     if any(token in name for token in runtime_tokens):
         reasons.append("known_compiler_runtime_name")
     return reasons
+
+
+GO_RUNTIME_PREFIXES = (
+    "runtime.", "runtime/", "internal/", "internal.", "syscall.", "syscall/",
+    "vendor/", "vendor.", "type:", "go:",
+)
+GO_STDLIB_PREFIXES = (
+    "archive/", "bufio.", "bytes.", "compress/", "container/", "context.",
+    "crypto/", "database/", "debug/", "encoding/", "errors.", "expvar.",
+    "flag.", "fmt.", "hash/", "html/", "image/", "io.", "io/", "log.",
+    "log/", "math.", "math/", "mime/", "net.", "net/", "os.", "os/",
+    "path.", "path/", "plugin.", "reflect.", "regexp.", "regexp/", "sort.",
+    "strconv.", "strings.", "sync.", "sync/", "text/", "time.", "unicode/",
+    "unsafe.",
+)
+GO_USER_MARKERS = ("main.", "command-line-arguments.", "github.com/", "gitlab.com/", "bitbucket.org/")
+
+
+def apply_go_runtime_classification(root):
+    """Use recovered Go package names before ranking deep-analysis candidates."""
+    functions = root.get("functions", []) or []
+    names = [safe(fn.get("name") or "").lower() for fn in functions if fn.get("name")]
+    runtime_count = len([name for name in names if name.startswith(GO_RUNTIME_PREFIXES)])
+    user_count = len([name for name in names if name.startswith(GO_USER_MARKERS[:2]) or any(marker in name for marker in GO_USER_MARKERS[2:])])
+    detected = runtime_count >= 8 and user_count >= 1
+    root["toolchain_hints"] = {
+        "go_symbol_names": {
+            "status": "detected" if detected else "not_detected",
+            "runtime_symbol_count": runtime_count,
+            "user_package_symbol_count": user_count,
+        }
+    }
+    if not detected:
+        return
+    for fn in functions:
+        name = safe(fn.get("name") or "").lower()
+        reason = None
+        if name.startswith(GO_RUNTIME_PREFIXES) or "/vendor/" in name:
+            reason = "go_runtime_symbol"
+        elif name.startswith(GO_STDLIB_PREFIXES):
+            reason = "go_standard_library_symbol"
+        classification = fn.get("runtime_classification") or {
+            "is_runtime_support": False, "reasons": [], "stage": "pre_deep_candidate_selection",
+        }
+        if reason:
+            reasons = list(classification.get("reasons") or [])
+            if reason not in reasons:
+                reasons.append(reason)
+            classification.update({"is_runtime_support": True, "reasons": reasons})
+        fn["runtime_classification"] = classification
 
 
 def add_deep_candidate(candidates, name, reason, score):
@@ -733,36 +929,43 @@ def select_deep_analysis_candidates(root):
     """Build a recall-first deep-analysis set from cheap whole-program facts."""
     functions = root.get("functions", []) or []
     instructions = root.get("instructions", []) or []
-    by_name = dict((safe(fn.get("name")), fn) for fn in functions if fn.get("name") and not fn.get("is_external"))
-    runtime_names = set(
-        name for name, fn in by_name.items()
+    by_id = dict((safe(fn.get("id") or "%s@%s" % (fn.get("name"), fn.get("entry"))), fn) for fn in functions if fn.get("name") and not fn.get("is_external"))
+    ids_by_name = {}
+    for function_key, fn in by_id.items():
+        ids_by_name.setdefault(safe(fn.get("name")), []).append(function_key)
+    runtime_ids = set(
+        function_key for function_key, fn in by_id.items()
         if (fn.get("runtime_classification") or {}).get("is_runtime_support")
     )
     adjacency = {}
     reverse = {}
-    for name, fn in by_name.items():
-        internal = [safe(c) for c in (fn.get("callees") or []) if safe(c) in by_name]
-        adjacency[name] = internal
+    for function_key, fn in by_id.items():
+        internal = []
+        for callee_name in fn.get("callees") or []:
+            internal.extend(ids_by_name.get(safe(callee_name), []))
+        adjacency[function_key] = internal
         for callee in internal:
-            reverse.setdefault(callee, []).append(name)
+            reverse.setdefault(callee, []).append(function_key)
 
     candidates = {}
     roots = []
     sample = root.get("sample", {}) or {}
     entry_address = safe(sample.get("entry_point"))
     entry_name = safe(sample.get("entry_function"))
-    for name, fn in by_name.items():
+    for function_key, fn in by_id.items():
+        name = safe(fn.get("name"))
         norm = normalized_name(name)
         is_named_root = any(norm == hint or norm.startswith(hint) for hint in ENTRY_NAME_HINTS)
         if safe(fn.get("entry")) == entry_address or name == entry_name or is_named_root:
-            roots.append(name)
-            if name not in runtime_names:
-                add_deep_candidate(candidates, name, "entry_or_main_root", 1200)
+            roots.append(function_key)
+            if function_key not in runtime_ids:
+                add_deep_candidate(candidates, function_key, "entry_or_main_root", 1200)
     for exported in root.get("exports", []) or []:
-        name = safe(exported.get("name"))
-        if name in by_name:
-            roots.append(name)
-            add_deep_candidate(candidates, name, "exported_entry", 1000)
+        export_address = safe(exported.get("address"))
+        for function_key, fn in by_id.items():
+            if safe(fn.get("entry")) == export_address:
+                roots.append(function_key)
+                add_deep_candidate(candidates, function_key, "exported_entry", 1000)
 
     # Ghidra import call sites are authoritative and avoid guessing from names.
     for imported in root.get("imports", []) or []:
@@ -770,21 +973,20 @@ def select_deep_analysis_candidates(root):
         api_lower = api.lower()
         suspicious = any(hint in api_lower for hint in SUSPICIOUS_API_HINTS)
         for call_site in imported.get("call_sites", []) or []:
-            name = safe(call_site.get("function"))
-            if name not in by_name:
-                continue
-            if name in runtime_names:
-                continue
-            add_deep_candidate(candidates, name, "direct_external_api_call:%s" % api, 650)
-            if suspicious:
-                add_deep_candidate(candidates, name, "behavior_api:%s" % api, 450)
+            call_ids = [safe(call_site.get("function_id"))] if call_site.get("function_id") else ids_by_name.get(safe(call_site.get("function")), [])
+            for function_key in call_ids:
+                if function_key not in by_id or function_key in runtime_ids:
+                    continue
+                add_deep_candidate(candidates, function_key, "direct_external_api_call:%s" % api, 650)
+                if suspicious:
+                    add_deep_candidate(candidates, function_key, "behavior_api:%s" % api, 450)
 
     by_function_instructions = {}
     for ins in instructions:
-        name = safe(ins.get("function"))
-        if name in by_name:
-            by_function_instructions.setdefault(name, []).append(ins)
-    for name, rows in by_function_instructions.items():
+        function_key = safe(ins.get("function_id"))
+        if function_key in by_id:
+            by_function_instructions.setdefault(function_key, []).append(ins)
+    for function_key, rows in by_function_instructions.items():
         transform_count = 0
         memory_write_count = 0
         for ins in rows:
@@ -796,12 +998,12 @@ def select_deep_analysis_candidates(root):
                 memory_write_count += 1
             if mnemonic.startswith("CALL") or mnemonic == "JMP":
                 if not ins.get("resolved_target"):
-                    add_deep_candidate(candidates, name, "unresolved_or_indirect_control_transfer", 700)
+                    add_deep_candidate(candidates, function_key, "unresolved_or_indirect_control_transfer", 700)
         if transform_count >= 8 and memory_write_count >= 3:
-            add_deep_candidate(candidates, name, "data_transform_loop_candidate", 500)
-        strings = [safe(value).lower() for value in (by_name[name].get("strings") or [])]
+            add_deep_candidate(candidates, function_key, "data_transform_loop_candidate", 500)
+        strings = [safe(value).lower() for value in (by_id[function_key].get("strings") or [])]
         if any(hint in value for value in strings for hint in DATA_STRING_HINTS):
-            add_deep_candidate(candidates, name, "behavior_or_payload_string_reference", 260)
+            add_deep_candidate(candidates, function_key, "behavior_or_payload_string_reference", 260)
 
     seed_names = list(candidates.keys())
     # Preserve local caller/callee context around every semantic boundary.
@@ -817,7 +1019,7 @@ def select_deep_analysis_candidates(root):
     queue = []
     seen = set()
     for root_name in roots:
-        if root_name in by_name and root_name not in seen:
+        if root_name in by_id and root_name not in seen:
             seen.add(root_name)
             queue.append(root_name)
     queue_index = 0
@@ -836,31 +1038,38 @@ def select_deep_analysis_candidates(root):
             current = parent[current]
             add_deep_candidate(candidates, current, "entry_to_candidate_path:%s" % seed, 320)
 
+    pre_runtime_candidates = [
+        function_key for function_key in candidates
+        if by_id.get(function_key) is not None and not by_id[function_key].get("is_thunk")
+    ]
+    runtime_excluded_candidates = [
+        function_key for function_key in pre_runtime_candidates if function_key in runtime_ids
+    ]
+    EXPORT_BUDGET["deep_candidates_before_runtime_filter"] = len(pre_runtime_candidates)
+    EXPORT_BUDGET["deep_runtime_excluded_candidates"] = len(runtime_excluded_candidates)
+    EXPORT_BUDGET["runtime_support_function_count"] = len(runtime_ids)
     ranked = []
-    for name, evidence in candidates.items():
-        fn = by_name.get(name)
-        if fn is None or fn.get("is_thunk") or name in runtime_names:
+    for function_key, evidence in candidates.items():
+        fn = by_id.get(function_key)
+        if fn is None or fn.get("is_thunk") or function_key in runtime_ids:
             continue
-        ranked.append((int(evidence["score"]), safe(fn.get("entry") or ""), name, evidence))
+        ranked.append((int(evidence["score"]), safe(fn.get("entry") or ""), function_key, evidence))
     ranked.sort(key=lambda row: (-row[0], row[1]))
-    limit = adaptive_deep_function_limit(len(by_name))
+    limit = adaptive_deep_function_limit(len(by_id))
     EXPORT_BUDGET["deep_function_limit"] = limit
     selected = ranked[:limit]
     selected_names = set(row[2] for row in selected)
     for fn in functions:
-        name = safe(fn.get("name"))
-        evidence = candidates.get(name)
-        if name in runtime_names:
-            fn["deep_analysis"] = {
-                "candidate": False, "status": "excluded_runtime_support",
-                "reasons": (fn.get("runtime_classification") or {}).get("reasons") or [],
-            }
-        elif evidence is None:
-            fn["deep_analysis"] = {"candidate": False, "status": "not_candidate", "reasons": []}
-        elif name in selected_names:
-            fn["deep_analysis"] = {"candidate": True, "status": "selected", "score": evidence["score"], "reasons": evidence["reasons"]}
-        else:
-            fn["deep_analysis"] = {"candidate": True, "status": "skipped_candidate_limit", "score": evidence["score"], "reasons": evidence["reasons"]}
+        function_key = safe(fn.get("id") or "%s@%s" % (fn.get("name"), fn.get("entry")))
+        evidence = candidates.get(function_key)
+        fn["deep_analysis"] = classify_candidate_status(
+            bool(fn.get("is_thunk")), function_key in runtime_ids,
+            evidence, function_key in selected_names,
+        )
+        if function_key in runtime_ids:
+            fn["deep_analysis"]["reasons"] = (
+                (fn.get("runtime_classification") or {}).get("reasons") or []
+            )
     EXPORT_BUDGET["deep_candidates"] = len(ranked)
     EXPORT_BUDGET["deep_selected"] = len(selected)
     return [row[2] for row in selected]
@@ -869,23 +1078,40 @@ def select_deep_analysis_candidates(root):
 def export_targeted_high_pcode(decompiler, root, selected_names=None):
     if selected_names is None:
         selected_names = select_deep_analysis_candidates(root)
-    items = dict((safe(fn.get("name")), fn) for fn in root.get("functions", []) or [] if fn.get("name"))
+    items = dict((safe(fn.get("id") or "%s@%s" % (fn.get("name"), fn.get("entry"))), fn) for fn in root.get("functions", []) or [] if fn.get("name"))
     ghidra_functions = {}
     fit = currentProgram.getFunctionManager().getFunctions(True)
     while fit.hasNext() and not monitor.isCancelled():
         function = fit.next()
         if not function.isExternal():
-            ghidra_functions.setdefault(safe(function.getName()), function)
+            ghidra_functions[function_id(function)] = function
     started = time.time()
-    for name in selected_names:
+    quota_plan = allocate_operation_quotas(
+        [(name, ((items.get(name) or {}).get("deep_analysis") or {}).get("score") or 0) for name in selected_names],
+        EXPORT_LIMITS["deep_total_ops"], EXPORT_LIMITS["deep_per_function_ops"], 128,
+    )
+    carry_ops = 0
+    for selected_index, name in enumerate(selected_names):
+        planned_quota = int(quota_plan.get(name, 0))
         item = items.get(name)
         function = ghidra_functions.get(name)
         if item is None or function is None:
+            carry_ops += planned_quota
             continue
         deep = item.get("deep_analysis") or {}
+        remaining_planned = sum(int(quota_plan.get(later, 0)) for later in selected_names[selected_index + 1:])
+        remaining_global = max(0, EXPORT_LIMITS["deep_total_ops"] - EXPORT_BUDGET["high_pcode_ops"])
+        function_quota = min(
+            EXPORT_LIMITS["deep_per_function_ops"], planned_quota + carry_ops,
+            max(0, remaining_global - remaining_planned),
+        )
+        deep["planned_operation_quota"] = planned_quota
+        deep["operation_quota"] = function_quota
+        carry_ops = max(0, planned_quota + carry_ops - function_quota)
         if time.time() - started >= EXPORT_LIMITS["deep_wall_seconds"]:
             deep["status"] = "skipped_time_budget"
             EXPORT_BUDGET["deep_skipped_budget"] += 1
+            carry_ops += function_quota
             continue
         size = body_size(function.getBody())
         instruction_count, within_limit = function_instruction_preflight(function, EXPORT_LIMITS["deep_max_instructions"])
@@ -894,11 +1120,13 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             deep["body_size"] = size
             deep["instruction_count"] = instruction_count
             EXPORT_BUDGET["deep_skipped_complexity"] += 1
+            carry_ops += function_quota
             continue
-        if EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
+        if function_quota <= 0:
             deep["status"] = "skipped_operation_budget"
             EXPORT_BUDGET["deep_skipped_budget"] += 1
             continue
+        operations = []
         try:
             decompiler.toggleSyntaxTree(True)
             result = decompiler.decompileFunction(function, EXPORT_LIMITS["deep_function_timeout"], monitor)
@@ -906,19 +1134,20 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             if high is None:
                 deep["status"] = "decompiler_unavailable"
                 EXPORT_BUDGET["deep_failed"] += 1
+                carry_ops += function_quota
                 continue
-            operations = []
             iterator = high.getPcodeOps()
             while iterator.hasNext() and not monitor.isCancelled():
-                if len(operations) >= EXPORT_LIMITS["deep_per_function_ops"] or EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
+                if len(operations) >= function_quota or EXPORT_BUDGET["high_pcode_ops"] >= EXPORT_LIMITS["deep_total_ops"]:
                     break
-                function_scope = "%s@%s" % (name, safe(item.get("entry") or "unknown"))
+                function_scope = name
                 operations.append(export_pcode_op(iterator.next(), function_scope))
                 EXPORT_BUDGET["high_pcode_ops"] += 1
             item["high_pcode"] = operations
             item["high_pcode_complete"] = not iterator.hasNext()
             deep["status"] = "analyzed" if item["high_pcode_complete"] else "analyzed_truncated"
             deep["high_pcode_op_count"] = len(operations)
+            carry_ops += max(0, function_quota - len(operations))
             EXPORT_BUDGET["deep_analyzed"] += 1
             if not item["high_pcode_complete"]:
                 EXPORT_BUDGET["high_pcode_truncated_functions"] += 1
@@ -926,6 +1155,7 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
             deep["status"] = "failed"
             deep["error"] = safe(exc)
             EXPORT_BUDGET["deep_failed"] += 1
+            carry_ops += max(0, function_quota - len(operations))
         finally:
             try:
                 decompiler.flushCache()
@@ -952,6 +1182,7 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
                 "reasons": deep.get("reasons") or [],
             })
     skipped_priority.sort(key=lambda row: (-row["score"], row["entry"], row["function"]))
+    high_signal_threshold = 900
     prioritized_coverage = round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0
     return {
         "status": status,
@@ -967,6 +1198,9 @@ def export_targeted_high_pcode(decompiler, root, selected_names=None):
         "coverage_percent": prioritized_coverage,
         "coverage_percent_deprecated": True,
         "skipped_priority_functions": skipped_priority[:32],
+        "skipped_high_signal_function_count": sum(1 for row in skipped_priority if row["score"] >= high_signal_threshold),
+        "operation_quota_strategy": "base_plus_rank_weight_with_carry",
+        "operation_quota_minimum": 128,
     }
 
 
@@ -1129,7 +1363,11 @@ def export_imports():
                 while rit.hasNext() and len(call_sites) < 200:
                     rr = rit.next()
                     ff = currentProgram.getFunctionManager().getFunctionContaining(rr.getFromAddress())
-                    call_sites.append({"address": addr(rr.getFromAddress()), "function": safe(ff.getName()) if ff is not None else None, "type": safe(rr.getReferenceType())})
+                    call_sites.append({
+                        "address": addr(rr.getFromAddress()),
+                        "function": safe(ff.getName()) if ff is not None else None,
+                        "function_id": function_id(ff), "type": safe(rr.getReferenceType()),
+                    })
             except Exception:
                 pass
             out.append({
@@ -1250,7 +1488,10 @@ def export_basic_blocks():
                         edge["branch_role"] = "not_taken"
                     else:
                         edge["branch_role"] = "normal"
-                graphs[safe(f.getName())] = {"function": safe(f.getName()), "entry": addr(f.getEntryPoint()), "nodes": nodes, "edges": edges}
+                graphs[function_id(f)] = {
+                    "function": safe(f.getName()), "function_id": function_id(f),
+                    "entry": addr(f.getEntryPoint()), "nodes": nodes, "edges": edges,
+                }
     except Exception as e:
         println("WARN export_basic_blocks failed: %s" % e)
     return graphs
@@ -1273,6 +1514,7 @@ def export_functions(decompiler):
             except Exception:
                 symbol_source = None
             item = {
+                "id": function_id(f),
                 "name": safe(f.getName()),
                 "signature": safe(f.getSignature()),
                 "entry": addr(f.getEntryPoint()),
@@ -1321,6 +1563,7 @@ def export_instructions(function_entries):
             f = currentProgram.getFunctionManager().getFunctionContaining(ins.getAddress())
             a = addr(ins.getAddress())
             resolved = resolve_instruction_target(ins)
+            data_targets = instruction_data_reference_targets(ins)
             out.append({
                 "address": a,
                 "section": section_name(ins.getAddress()),
@@ -1333,10 +1576,15 @@ def export_instructions(function_entries):
                 "size": int(ins.getLength()),
                 "flow_type": safe(ins.getFlowType()),
                 "function": safe(f.getName()) if f is not None else None,
+                "function_id": function_id(f),
                 "is_function_entry": a in function_entries,
                 "refs_from": refs_from(ins.getAddress()),
                 "refs_to": refs_to(ins.getAddress()),
                 "raw_target": raw_reference_target(ins),
+                "control_transfer_target": resolved,
+                "data_reference_targets": data_targets,
+                # Deprecated compatibility alias.  Unlike earlier v4 exports,
+                # this can no longer contain a conditional-branch/data target.
                 "resolved_target": resolved,
                 # Kept for schema compatibility. Automatic per-instruction
                 # Raw P-code collection is disabled in the standard mode.
@@ -1364,7 +1612,9 @@ def export_xrefs():
                 "type": safe(r.getReferenceType()),
                 "operand_index": int(r.getOperandIndex()),
                 "from_function": safe(from_fn.getName()) if from_fn is not None else None,
+                "from_function_id": function_id(from_fn),
                 "to_function": safe(to_fn.getName()) if to_fn is not None else None,
+                "to_function_id": function_id(to_fn),
                 "resolved_target": resolve_reference_target(r),
             })
     except Exception as e:
@@ -1388,7 +1638,11 @@ def export_strings():
                 while rit.hasNext() and len(xrefs) < 80:
                     rr = rit.next()
                     ff = currentProgram.getFunctionManager().getFunctionContaining(rr.getFromAddress())
-                    xrefs.append({"from": addr(rr.getFromAddress()), "function": safe(ff.getName()) if ff is not None else None, "type": safe(rr.getReferenceType())})
+                    xrefs.append({
+                        "from": addr(rr.getFromAddress()),
+                        "function": safe(ff.getName()) if ff is not None else None,
+                        "function_id": function_id(ff), "type": safe(rr.getReferenceType()),
+                    })
             except Exception:
                 pass
             out.append({
@@ -1400,6 +1654,7 @@ def export_strings():
                 "length": len(s),
                 "data_type": safe(d.getDataType()),
                 "function": safe(f.getName()) if f is not None else None,
+                "function_id": function_id(f),
                 "xrefs": xrefs,
             })
     except Exception as e:
@@ -1481,15 +1736,18 @@ root = {
     "export_mode": "standard",
     "export_limits": dict(EXPORT_LIMITS),
     "sample": export_sample(),
+    "analysis_environment": export_analysis_environment(),
 }
 root["sections"] = export_sections()
 root["imports"] = export_imports()
 root["exports"] = export_exports()
 root["basic_blocks"] = export_basic_blocks()
 root["functions"] = export_functions(decompiler)
+apply_go_runtime_classification(root)
 root["instructions"] = export_instructions(function_entries)
 root["xrefs"] = export_xrefs()
 root["strings"] = export_strings()
+root["analyzer_observations"] = build_analyzer_observations(root)
 selected_deep_functions = select_deep_analysis_candidates(root)
 root["deep_analysis"] = {
     "status": "pending",
@@ -1523,6 +1781,11 @@ try:
 except Exception as exc:
     all_function_count = len([fn for fn in root.get("functions", []) or [] if not fn.get("is_external")])
     prioritized_coverage = round(100.0 * EXPORT_BUDGET["deep_analyzed"] / EXPORT_BUDGET["deep_candidates"], 2) if EXPORT_BUDGET["deep_candidates"] else 100.0
+    for fn in root.get("functions", []) or []:
+        deep = fn.get("deep_analysis") or {}
+        if deep.get("candidate") and deep.get("status") == "selected":
+            deep["status"] = "skipped_deep_pass_failure"
+            deep["error"] = safe(exc)
     root["deep_analysis"] = {
         "status": "failed",
         "candidate_count": EXPORT_BUDGET["deep_candidates"],

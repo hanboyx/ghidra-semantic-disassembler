@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -20,6 +21,7 @@ BENCHMARK_SCHEMA_VERSION = "fridascope.semantic_benchmark.v3"
 CORPUS_SCHEMA_VERSION = "ghidra.semantic_ai_corpus.v5"
 SESSION_SCHEMA_VERSION = "fridascope.session.v2"
 NATIVE_CAPTURE_PROVENANCE = "native_v12_export"
+FULL_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 # Benchmarking needs the complete evidence surface.  A projected session is a
 # UI hand-off document, and compact corpora intentionally omit instructions.
@@ -65,12 +67,22 @@ RULE_TO_BEHAVIORS: Dict[str, Set[str]] = {
     "process_launch": {"process_execution"},
     "file_enumeration": {"file_discovery"},
     "keylogging_stealer": {"input_capture"},
+    # Low-level capability facts remain visible to analysts but do not assert
+    # collection behavior without polling/storage/exfiltration evidence.
+    "input_state_access": set(),
+    "clipboard_access": set(),
     "screenshot_capture": {"screen_capture"},
     "download_execute": {"download_execute"},
     "process_discovery": {"process_discovery"},
     "process_termination": {"process_discovery", "process_termination"},
     "analysis_tool_window_detection": {"environment_evasion"},
     "veh_exception_evasion": {"exception_anti_analysis"},
+    "thread_context_anti_debug": {"anti_debug"},
+    "timing_yield_evasion": {"timing_evasion"},
+    "seh_control_flow_evasion": {"exception_anti_analysis"},
+    "go_process_execution": {"process_execution"},
+    "go_http_request": {"network_http"},
+    "go_file_write": {"file_write"},
     "composite_evasion": {"environment_evasion"},
 }
 
@@ -123,13 +135,16 @@ def _trivial_origin(origin: Mapping[str, Any]) -> bool:
 
 
 def _instruction_call_sites(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+    """Index genuine CALLs and unconditional JMP tail transfers.
+
+    The mnemonic is deliberately authoritative.  Broad Ghidra FlowType labels
+    and resolved references are useful metadata, but are not proof that a Jcc
+    instruction invokes the referenced API.
+    """
     sites = {}
     for instruction in result.get("instructions") or []:
         mnemonic = str(instruction.get("mnemonic") or "").lower()
-        flow_type = str(instruction.get("flow_type") or "").lower()
-        if instruction.get("address") and (
-            mnemonic.startswith("call") or mnemonic == "jmp" or "call" in flow_type or "jump" in flow_type
-        ):
+        if instruction.get("address") and (mnemonic.startswith("call") or mnemonic == "jmp"):
             sites[str(instruction["address"])] = instruction
     return sites
 
@@ -156,7 +171,11 @@ def _breakpoint_problem(
     if kind == "semantic_api":
         if address not in call_sites:
             return "semantic_api_not_call_or_jump"
-        instruction_api = instruction.get("resolved_api") or instruction.get("resolved_target")
+        instruction_api = (
+            instruction.get("control_transfer_target")
+            or instruction.get("resolved_api")
+            or instruction.get("resolved_target")
+        )
         if candidate.get("api") and instruction_api and _api_name(candidate.get("api")) != _api_name(instruction_api):
             return "semantic_api_target_mismatch"
         finding_id = str(candidate.get("anchor_finding_id") or "")
@@ -176,7 +195,12 @@ def _breakpoint_problem(
     if kind == "unresolved_control_transfer":
         if address not in call_sites:
             return "unresolved_transfer_not_call_or_jump"
-        if instruction.get("resolved_api") or instruction.get("resolved_target") or instruction.get("call_transition"):
+        if (
+            instruction.get("control_transfer_target")
+            or instruction.get("resolved_api")
+            or instruction.get("resolved_target")
+            or instruction.get("call_transition")
+        ):
             return "unresolved_transfer_has_static_target"
         return None
     if kind == "tls_callback":
@@ -215,7 +239,7 @@ def load_result_artifact(path: Path) -> Dict[str, Any]:
         if len(names) != len(archive_names):
             raise ValueError("corpus_has_duplicate_paths")
         required_files = {
-            "manifest.json", "analysis-scope.json", "assembly.jsonl", "findings.json",
+            "manifest.json", "analysis-scope.json", "assembly.jsonl", "functions.jsonl", "findings.json",
             "behavior-rollups.json", "evidence-graph.json", "breakpoint-candidates.json",
             "dynamic-api.json", "observables.json", "attack.json",
         }
@@ -255,6 +279,10 @@ def load_result_artifact(path: Path) -> Dict[str, Any]:
         return {
             "schema_version": manifest.get("source_schema_version"),
             "capture_provenance": manifest.get("capture_provenance") or "unknown",
+            "analysis_environment": scope.get("analysis_environment") or manifest.get("analysis_environment") or {},
+            "analyzer_observations": scope.get("analyzer_observations") or {},
+            "export_budget": scope.get("export_budget") or {},
+            "deep_analysis": scope.get("deep_analysis") or {},
             "sample": manifest.get("sample") or {},
             "rule_pack": manifest.get("rule_pack") or attack.get("rule_pack") or {},
             "sample_class": scope.get("sample_class") or {},
@@ -272,6 +300,7 @@ def load_result_artifact(path: Path) -> Dict[str, Any]:
             "dynamic_api_resolutions": dynamic_api.get("resolutions") or [],
             "dynamic_api_invocations": dynamic_api.get("invocations") or [],
             "observables": observables,
+            "corpus_scope": manifest.get("scope") or {},
             "_benchmark_artifact": {
                 "kind": "full_corpus", "path": path.name,
                 "corpus_schema_version": manifest.get("schema_version"),
@@ -358,6 +387,108 @@ def compare_golden_findings(result: Mapping[str, Any], expected_rows: Sequence[M
     }
 
 
+def _evaluate_closure_profile(
+    name: str,
+    profile: Mapping[str, Any],
+    cases: Sequence[Mapping[str, Any]],
+    results: Mapping[str, Mapping[str, Any]],
+    reports_by_case: Mapping[str, Mapping[str, Any]],
+    invalid_case_reasons: Mapping[str, Sequence[str]],
+    golden_mismatch_ids: Set[str],
+    default_provenance: str,
+) -> Dict[str, Any]:
+    """Evaluate a replaceable capability profile, not a fixed malware list."""
+    required_provenance = str(profile.get("required_capture_provenance") or default_provenance)
+    require_full_sha256 = bool(profile.get("require_full_sample_sha256", True))
+    require_clean_repository = bool(profile.get("require_clean_repository", True))
+    require_all_candidates = bool(profile.get("require_all_candidates", False))
+    required_capabilities = {
+        str(capability): int(count)
+        for capability, count in (profile.get("required_capabilities") or {}).items()
+    }
+    required_case_ids = {str(value) for value in profile.get("required_case_ids") or []}
+    candidates = [
+        case for case in cases
+        if name in {str(value) for value in case.get("closure_profiles") or []}
+    ]
+    capability_counts: Counter[str] = Counter()
+    eligible_case_ids: List[str] = []
+    candidate_status: List[Dict[str, Any]] = []
+    blockers: List[Dict[str, Any]] = []
+    for case in candidates:
+        case_id = str(case.get("id") or "")
+        reasons = list(invalid_case_reasons.get(case_id) or [])
+        result_name = str(case.get("result_file") or "")
+        result = results.get(result_name) or {}
+        report = reports_by_case.get(case_id)
+        if report is not None and not report.get("passed"):
+            reasons.append("benchmark_case_failed")
+        if case_id in golden_mismatch_ids:
+            reasons.append("golden_mismatch")
+        observed_provenance = str(result.get("capture_provenance") or "unknown")
+        if observed_provenance != required_provenance:
+            reasons.append("capture_provenance_mismatch")
+        expected_sha = str(case.get("sha256") or "")
+        observed_sha = str((result.get("sample") or {}).get("sha256") or "")
+        if require_full_sha256:
+            if not FULL_SHA256_RE.fullmatch(expected_sha):
+                reasons.append("ground_truth_full_sha256_missing")
+            elif not FULL_SHA256_RE.fullmatch(observed_sha):
+                reasons.append("result_full_sha256_missing")
+            elif expected_sha.lower() != observed_sha.lower():
+                reasons.append("sample_sha256_mismatch")
+        elif expected_sha and not observed_sha.lower().startswith(expected_sha.lower()):
+            reasons.append("sample_sha256_mismatch")
+        repository = ((result.get("analysis_environment") or {}).get("runner") or {}).get("repository") or {}
+        if require_clean_repository and repository.get("git_dirty") is not False:
+            reasons.append("clean_repository_not_proven")
+        reasons = sorted(set(reasons))
+        row = {
+            "case_id": case_id,
+            "capabilities": sorted({str(value) for value in case.get("capabilities") or []}),
+            "eligible": not reasons,
+            "reasons": reasons,
+        }
+        candidate_status.append(row)
+        if reasons:
+            if require_all_candidates or case_id in required_case_ids:
+                blockers.append({"type": "case_ineligible", **row})
+            continue
+        eligible_case_ids.append(case_id)
+        capability_counts.update(row["capabilities"])
+    for case_id in sorted(required_case_ids - set(eligible_case_ids)):
+        if not any(item.get("case_id") == case_id for item in blockers):
+            blockers.append({"type": "required_case_missing_or_ineligible", "case_id": case_id})
+    capability_coverage = {}
+    for capability, required_count in sorted(required_capabilities.items()):
+        observed_count = int(capability_counts.get(capability, 0))
+        capability_coverage[capability] = {"required": required_count, "observed": observed_count}
+        if observed_count < required_count:
+            blockers.append({
+                "type": "capability_coverage_missing", "capability": capability,
+                "required": required_count, "observed": observed_count,
+            })
+    minimum_case_count = int(profile.get("minimum_case_count", 0))
+    if len(eligible_case_ids) < minimum_case_count:
+        blockers.append({
+            "type": "minimum_case_count_not_met", "required": minimum_case_count,
+            "observed": len(eligible_case_ids),
+        })
+    return {
+        "description": profile.get("description"),
+        "required_capture_provenance": required_provenance,
+        "require_full_sample_sha256": require_full_sha256,
+        "require_clean_repository": require_clean_repository,
+        "candidate_count": len(candidates),
+        "eligible_case_count": len(eligible_case_ids),
+        "eligible_case_ids": sorted(eligible_case_ids),
+        "capability_coverage": capability_coverage,
+        "candidate_status": candidate_status,
+        "eligible": not blockers,
+        "blockers": blockers,
+    }
+
+
 def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[str, Any]:
     findings = list(result.get("findings") or [])
     behavior_findings = [
@@ -425,6 +556,8 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
     sample_class = result.get("sample_class") or {}
     observed_scope = {
         "packing_status": ((sample_class.get("packing") or {}).get("status")),
+        "toolchain_name": ((sample_class.get("toolchain") or {}).get("name")),
+        "toolchain_status": ((sample_class.get("toolchain") or {}).get("status")),
         "code_visibility_class": sample_class.get("code_visibility_class"),
         "api_visibility_class": sample_class.get("api_visibility_class"),
         "coverage_overall": ((result.get("coverage_verdict") or {}).get("overall")),
@@ -448,9 +581,52 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
             })
 
     by_rule = Counter(str(item.get("rule_id") or "unknown") for item in behavior_findings)
-    duplicate_excess = sum(max(0, count - int(case.get("max_findings_per_behavior", 1))) for count in by_rule.values())
+    rollups_by_rule = Counter(
+        str(item.get("rule_id") or item.get("behavior") or "unknown")
+        for item in result.get("behavior_rollups") or []
+    )
+    sites_by_rule: Dict[str, Set[Tuple[str, Tuple[str, ...]]]] = {}
+    signatures = Counter()
+    for item in behavior_findings:
+        rule_id = str(item.get("rule_id") or "unknown")
+        addresses = tuple(sorted(str(value) for value in item.get("addresses") or []))
+        site = (str(item.get("function") or ""), addresses)
+        sites_by_rule.setdefault(rule_id, set()).add(site)
+        signatures[(rule_id, *site, str(item.get("evidence_scope") or ""))] += 1
+    site_counts_by_rule = {rule_id: len(sites) for rule_id, sites in sites_by_rule.items()}
+    # Duplicate means the same semantic instance was emitted more than once.
+    # Multiple independent sites of one behavior are analyst signal, not an FP.
+    duplicate_excess = sum(max(0, count - 1) for count in signatures.values())
+    site_budgets = {str(key): int(value) for key, value in (case.get("max_sites_per_rule") or {}).items()}
+    noise_excess_by_rule = {
+        rule_id: max(0, count - site_budgets[rule_id])
+        for rule_id, count in site_counts_by_rule.items() if rule_id in site_budgets
+    }
+    noise_excess = sum(noise_excess_by_rule.values())
     runtime_count = sum(1 for item in findings if item.get("finding_scope") == "runtime_context")
     total_finding_count = len(findings)
+    expected_metrics = dict(case.get("expected_metrics") or {})
+    observed_metrics = {
+        "dynamic_api_resolution_finding_count": int(by_rule.get("dynamic_api_resolution", 0)),
+        "pcode_function_count": int(((result.get("pcode_analysis") or {}).get("stats") or {}).get("function_count") or 0),
+        "full_corpus_function_count": (
+            int((result.get("corpus_scope") or {}).get("included_function_count") or 0)
+            if (result.get("_benchmark_artifact") or {}).get("kind") == "full_corpus"
+            else len(result.get("functions") or [])
+        ),
+    }
+    metric_mismatches = []
+    for field in ("pcode_function_count", "full_corpus_function_count"):
+        if field in expected_metrics and observed_metrics.get(field) != int(expected_metrics[field]):
+            metric_mismatches.append({
+                "field": field, "expected": int(expected_metrics[field]), "observed": observed_metrics.get(field),
+            })
+    resolver_max = expected_metrics.get("dynamic_api_resolution_finding_count_max")
+    if resolver_max is not None and observed_metrics["dynamic_api_resolution_finding_count"] > int(resolver_max):
+        metric_mismatches.append({
+            "field": "dynamic_api_resolution_finding_count_max", "expected_max": int(resolver_max),
+            "observed": observed_metrics["dynamic_api_resolution_finding_count"],
+        })
 
     invalid_breakpoints: List[Dict[str, Any]] = []
     all_sites = _instruction_sites(result)
@@ -463,7 +639,11 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
                 instruction and evidence.get("function") and instruction.get("function")
                 and evidence.get("function") != instruction.get("function")
             )
-            instruction_api = instruction.get("resolved_api") or instruction.get("resolved_target") if instruction else None
+            instruction_api = (
+                instruction.get("control_transfer_target")
+                or instruction.get("resolved_api")
+                or instruction.get("resolved_target")
+            ) if instruction else None
             api_mismatch = bool(evidence.get("api") and instruction_api and _api_name(evidence.get("api")) != _api_name(instruction_api))
             if (
                 evidence.get("source") not in {"instruction_call", "direct_high_pcode_call_site"}
@@ -532,7 +712,9 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
     if total_finding_count > int(thresholds.get("max_total_findings", 2 ** 31 - 1)):
         failures.append("total_finding_limit_exceeded")
     if duplicate_excess > int(thresholds.get("max_duplicate_excess", 0)):
-        failures.append("duplicate_behavior_limit_exceeded")
+        failures.append("exact_duplicate_limit_exceeded")
+    if noise_excess > int(thresholds.get("max_noise_excess", 0)):
+        failures.append("behavior_site_noise_limit_exceeded")
     if invalid_breakpoints:
         failures.append("non_call_site_breakpoint_evidence")
     if parameter_attribution_leaks:
@@ -555,6 +737,8 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         failures.append("scope_detection_mismatch")
     if channel_visibility_mismatches:
         failures.append("channel_visibility_mismatch")
+    if metric_mismatches:
+        failures.append("acceptance_metric_mismatch")
 
     return {
         "case_id": case.get("id"),
@@ -582,9 +766,19 @@ def evaluate_result(result: Mapping[str, Any], case: Mapping[str, Any]) -> Dict[
         "scope_mismatches": scope_mismatches,
         "expected_channel_visibility": expected_channels,
         "channel_visibility_mismatches": channel_visibility_mismatches,
+        "expected_metrics": expected_metrics,
+        "observed_metrics": observed_metrics,
+        "metric_mismatches": metric_mismatches,
         "runtime_finding_count": runtime_count,
         "total_finding_count": total_finding_count,
+        "behavior_presence": sorted(predicted),
+        "instances_per_rule": dict(sorted(by_rule.items())),
+        "sites_per_rule": dict(sorted(site_counts_by_rule.items())),
+        "rollups_per_rule": dict(sorted(rollups_by_rule.items())),
         "duplicate_excess": duplicate_excess,
+        "exact_duplicate_count": duplicate_excess,
+        "noise_excess": noise_excess,
+        "noise_excess_by_rule": dict(sorted(noise_excess_by_rule.items())),
         "invalid_breakpoint_count": len(invalid_breakpoints),
         "parameter_attribution_leak_count": len(parameter_attribution_leaks),
         "invalid_parameter_depth_count": len(invalid_parameter_depths),
@@ -603,14 +797,19 @@ def evaluate_suite(
     load_errors: Optional[Mapping[str, str]] = None,
     golden: Optional[Mapping[str, Any]] = None,
     closure_required_provenance: str = NATIVE_CAPTURE_PROVENANCE,
+    closure_profiles: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    suite_id: str = "benchmark",
 ) -> Dict[str, Any]:
+    cases = list(cases)
     reports = []
     missing_results = []
     stale_results = []
     incomplete_results = []
     golden_mismatches = []
     closure_blockers = []
+    invalid_case_reasons: Dict[str, List[str]] = {}
     for case in cases:
+        case_id = str(case.get("id") or "")
         result_name = str(case.get("result_file") or "")
         result = results.get(result_name)
         if result is None:
@@ -619,8 +818,10 @@ def evaluate_suite(
                     "case_id": case.get("id"), "result_file": result_name,
                     "reasons": [load_errors[result_name]],
                 })
+                invalid_case_reasons[case_id] = [load_errors[result_name]]
             else:
                 missing_results.append({"case_id": case.get("id"), "result_file": result_name})
+                invalid_case_reasons[case_id] = ["missing_result"]
             continue
         observed_schema = str(result.get("schema_version") or "")
         if required_result_schema and observed_schema != required_result_schema:
@@ -630,6 +831,7 @@ def evaluate_suite(
                 "required_schema": required_result_schema,
                 "observed_schema": observed_schema or None,
             })
+            invalid_case_reasons[case_id] = ["stale_result_schema"]
             continue
         incomplete_reasons = validate_complete_result(result)
         if incomplete_reasons:
@@ -637,6 +839,7 @@ def evaluate_suite(
                 "case_id": case.get("id"), "result_file": result_name,
                 "reasons": incomplete_reasons,
             })
+            invalid_case_reasons[case_id] = list(incomplete_reasons)
             continue
         observed_provenance = str(result.get("capture_provenance") or "unknown")
         if observed_provenance != closure_required_provenance:
@@ -662,8 +865,26 @@ def evaluate_suite(
                         "case_id": case.get("id"), "result_file": result_name, **comparison,
                     })
         reports.append(evaluate_result(result, case))
+    reports_by_case = {str(item.get("case_id") or ""): item for item in reports}
+    golden_mismatch_ids = {str(item.get("case_id") or "") for item in golden_mismatches}
+    profile_reports = {
+        str(name): _evaluate_closure_profile(
+            str(name), profile, cases, results, reports_by_case,
+            invalid_case_reasons, golden_mismatch_ids, closure_required_provenance,
+        )
+        for name, profile in (closure_profiles or {}).items()
+    }
+    legacy_wave_closure = {
+        "required_capture_provenance": closure_required_provenance,
+        "eligible": not any((
+            missing_results, stale_results, incomplete_results, closure_blockers,
+            golden_mismatches, [item for item in reports if not item["passed"]],
+        )),
+        "blockers": closure_blockers,
+    }
     return {
         "schema_version": BENCHMARK_SCHEMA_VERSION,
+        "suite_id": suite_id,
         "case_count": len(reports),
         "passed_count": sum(1 for item in reports if item["passed"]),
         "failed_count": sum(1 for item in reports if not item["passed"]),
@@ -671,14 +892,9 @@ def evaluate_suite(
         "stale_results": stale_results,
         "incomplete_results": incomplete_results,
         "golden_mismatches": golden_mismatches,
-        "wave_closure": {
-            "required_capture_provenance": closure_required_provenance,
-            "eligible": not any((
-                missing_results, stale_results, incomplete_results, closure_blockers,
-                golden_mismatches, [item for item in reports if not item["passed"]],
-            )),
-            "blockers": closure_blockers,
-        },
+        "closure_profiles": profile_reports,
+        "wave_closure": profile_reports.get("wave_closure", legacy_wave_closure),
+        "native_core": profile_reports.get("native_core", legacy_wave_closure),
         "cases": reports,
     }
 
@@ -689,6 +905,7 @@ def main() -> int:
     parser.add_argument("--results-dir", required=True)
     parser.add_argument("--golden")
     parser.add_argument("--closure-check", action="store_true", help="Fail unless every case is a native v12 capture")
+    parser.add_argument("--closure-profile", help="Fail unless the named capability-based closure profile is eligible")
     parser.add_argument("--out")
     args = parser.parse_args()
     truth = json.loads(Path(args.ground_truth).read_text(encoding="utf-8"))
@@ -708,6 +925,8 @@ def main() -> int:
         load_errors=load_errors,
         golden=golden,
         closure_required_provenance=truth.get("closure_required_capture_provenance") or NATIVE_CAPTURE_PROVENANCE,
+        closure_profiles=truth.get("closure_profiles") or {},
+        suite_id=str(truth.get("suite_id") or Path(args.ground_truth).stem),
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.out:
@@ -720,6 +939,13 @@ def main() -> int:
     ))
     if args.closure_check and not report["wave_closure"]["eligible"]:
         failed = True
+    if args.closure_profile:
+        profile = (report.get("closure_profiles") or {}).get(args.closure_profile)
+        # A capability profile deliberately permits an obsolete external case
+        # to be replaced by another eligible case covering the same axis.
+        # Therefore its mechanical result, not unrelated missing candidates,
+        # is authoritative when this option is explicitly requested.
+        failed = not bool(profile and profile.get("eligible"))
     return 1 if failed else 0
 
 

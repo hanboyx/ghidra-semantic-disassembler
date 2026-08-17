@@ -63,6 +63,78 @@ def _corpus_sample(analysis: Mapping[str, Any]) -> Dict[str, Any]:
     return {key: sample[key] for key in sorted(CORPUS_SAMPLE_FIELDS) if key in sample}
 
 
+def _portable_analysis_environment(analysis: Mapping[str, Any]) -> Dict[str, Any]:
+    """Keep reproducibility facts while stripping host paths and dirty filenames."""
+    source = analysis.get("analysis_environment") or {}
+    output: Dict[str, Any] = {}
+    for key in ("ghidra", "java", "configured_analyzers"):
+        if isinstance(source.get(key), Mapping):
+            output[key] = dict(source[key])
+    runner = source.get("runner") or {}
+    if isinstance(runner, Mapping):
+        portable_runner = {
+            key: runner[key]
+            for key in (
+                "run_started_utc", "ghidra_wall_seconds", "enrichment_wall_seconds",
+                "total_wall_seconds", "configured_timeout_seconds",
+            )
+            if key in runner
+        }
+        repository = runner.get("repository") or {}
+        if isinstance(repository, Mapping):
+            portable_runner["repository"] = {
+                key: repository[key]
+                for key in ("commit", "git_dirty", "status_probe_ok", "dirty_path_count")
+                if key in repository
+            }
+        for source_key in ("ghidra_launcher", "exporter", "rule_pack_source"):
+            row = runner.get(source_key) or {}
+            if isinstance(row, Mapping):
+                portable_runner[source_key] = {
+                    key: row[key] for key in ("launcher_sha256", "sha256", "dependency_tree_sha256") if key in row
+                }
+        raw_cache = runner.get("raw_cache") or {}
+        if isinstance(raw_cache, Mapping):
+            portable_runner["raw_cache"] = {
+                key: raw_cache[key]
+                for key in ("enabled", "hit", "stored", "key", "schema_version", "refresh_requested")
+                if key in raw_cache
+            }
+        logs = runner.get("analysis_logs") or {}
+        if isinstance(logs, Mapping):
+            portable_runner["analysis_logs"] = {
+                key: logs[key]
+                for key in ("ghidra_log_sha256", "script_log_sha256")
+                if key in logs
+            }
+        preflight = runner.get("preflight") or {}
+        if isinstance(preflight, Mapping):
+            jython = preflight.get("jython") or {}
+            portable_runner["preflight"] = {
+                "status": preflight.get("status"),
+                "failures": list(preflight.get("failures") or []),
+                "warnings": list(preflight.get("warnings") or []),
+                "ghidra_version": preflight.get("ghidra_version"),
+                "application_properties_sha256": preflight.get("application_properties_sha256"),
+                "exporter_runtime": preflight.get("exporter_runtime"),
+                "java": {
+                    key: (preflight.get("java") or {})[key]
+                    for key in ("status", "version", "major", "required_major", "release_sha256", "executable_sha256")
+                    if key in (preflight.get("java") or {})
+                },
+                "jython": {
+                    key: jython[key]
+                    for key in (
+                        "required_as_extension", "installed", "version", "extension_properties_sha256",
+                        "bundled_archive_sha256",
+                    )
+                    if key in jython
+                },
+            }
+        output["runner"] = portable_runner
+    return output
+
+
 def corpus_filename(analysis: Mapping[str, Any], mode: str) -> str:
     mode = _validate_mode(mode)
     sample = analysis.get("sample") or {}
@@ -80,23 +152,46 @@ def _validate_mode(mode: str) -> str:
 
 
 def _function_maps(analysis: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
-    functions = {
-        item.get("name"): item
-        for item in analysis.get("functions", []) or []
-        if item.get("name")
+    """Index functions by entry-backed identity, never by display name alone."""
+    functions: Dict[str, Mapping[str, Any]] = {}
+    name_keys: Dict[str, List[str]] = defaultdict(list)
+    for index, item in enumerate(analysis.get("functions", []) or []):
+        name = str(item.get("name") or "function")
+        entry = str(item.get("entry") or "ordinal-%d" % index)
+        key = str(item.get("id") or item.get("function_id") or "%s@%s" % (name, entry))
+        if key in functions:
+            key = "%s#%d" % (key, index)
+        functions[key] = item
+        name_keys[name].append(key)
+
+    def match_rows(rows: Iterable[Mapping[str, Any]], name_field: str) -> Dict[str, Mapping[str, Any]]:
+        output: Dict[str, Mapping[str, Any]] = {}
+        offsets: Dict[str, int] = defaultdict(int)
+        for row in rows:
+            name = str(row.get(name_field) or "")
+            candidates = name_keys.get(name) or []
+            if not candidates:
+                continue
+            entry = str(row.get("entry") or row.get("function_entry") or "")
+            exact = next((key for key in candidates if entry and str(functions[key].get("entry") or "") == entry), None)
+            if exact:
+                output[exact] = row
+                continue
+            key = candidates[min(offsets[name], len(candidates) - 1)]
+            offsets[name] += 1
+            output[key] = row
+        return output
+
+    summaries = match_rows(analysis.get("function_summaries", []) or [], "name")
+    detail_rows = []
+    for name, detail in (analysis.get("function_details") or {}).items():
+        detail_rows.append({**dict(detail or {}), "name": name})
+    details = match_rows(detail_rows, "name")
+    pcode = match_rows((analysis.get("pcode_analysis") or {}).get("functions", []) or [], "function")
+    return {
+        "functions": functions, "summaries": summaries, "details": details,
+        "pcode": pcode, "name_keys": dict(name_keys),
     }
-    summaries = {
-        item.get("name"): item
-        for item in analysis.get("function_summaries", []) or []
-        if item.get("name")
-    }
-    details = dict(analysis.get("function_details") or {})
-    pcode = {
-        item.get("function"): item
-        for item in (analysis.get("pcode_analysis") or {}).get("functions", []) or []
-        if item.get("function")
-    }
-    return {"functions": functions, "summaries": summaries, "details": details, "pcode": pcode}
 
 
 def _selected_function_names(analysis: Mapping[str, Any], mode: str) -> List[str]:
@@ -107,35 +202,39 @@ def _selected_function_names(analysis: Mapping[str, Any], mode: str) -> List[str
     if mode == "full":
         return sorted(all_names, key=lambda name: (_hex_int(functions[name].get("entry")), name))
 
-    findings = {
-        item.get("function")
-        for item in analysis.get("findings", []) or []
-        if item.get("function") in all_names
-    }
+    findings = set()
+    for item in analysis.get("findings", []) or []:
+        name = str(item.get("function") or "")
+        candidates = maps["name_keys"].get(name) or []
+        entry = str(item.get("function_entry") or "")
+        exact = next((key for key in candidates if entry and str(functions[key].get("entry") or "") == entry), None)
+        findings.update([exact] if exact else candidates)
     path_ids = set((analysis.get("interprocedural_graph") or {}).get("analyst_path", {}).get("node_ids") or [])
-    seeds = set(findings) | (path_ids & all_names)
-    for name, function in functions.items():
-        summary = maps["summaries"].get(name) or {}
+    path_keys = {key for name in path_ids for key in maps["name_keys"].get(str(name), [])}
+    seeds = set(findings) | path_keys
+    for key, function in functions.items():
+        summary = maps["summaries"].get(key) or {}
         code_class = summary.get("code_class") or function.get("code_class") or "unknown"
         if code_class == "user_code" or (summary.get("analyst_focus") or {}).get("should_review"):
-            seeds.add(name)
+            seeds.add(key)
     if not seeds:
         seeds = {
-            name for name, function in functions.items()
+            key for key, function in functions.items()
             if (function.get("code_class") or "unknown") not in RUNTIME_CLASSES
         } or set(all_names)
 
     neighbors: Dict[str, Set[str]] = defaultdict(set)
     for transition in analysis.get("call_transitions", []) or []:
         caller, callee = transition.get("caller"), transition.get("callee")
-        if caller in all_names and callee in all_names:
-            neighbors[caller].add(callee)
-            neighbors[callee].add(caller)
-    for name, function in functions.items():
+        for caller_key in maps["name_keys"].get(str(caller), []):
+            for callee_key in maps["name_keys"].get(str(callee), []):
+                neighbors[caller_key].add(callee_key)
+                neighbors[callee_key].add(caller_key)
+    for key, function in functions.items():
         for related in (function.get("callers") or []) + (function.get("callees") or []):
-            if related in all_names:
-                neighbors[name].add(related)
-                neighbors[related].add(name)
+            for related_key in maps["name_keys"].get(str(related), []):
+                neighbors[key].add(related_key)
+                neighbors[related_key].add(key)
     selected = set(seeds)
     for seed in list(seeds):
         selected.update(neighbors.get(seed, set()))
@@ -161,31 +260,63 @@ def _function_record(
     mode: str,
     maps: Mapping[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
-    function = maps["functions"].get(name) or {}
-    summary = maps["summaries"].get(name) or {}
-    detail = maps["details"].get(name) or {}
-    pcode = maps["pcode"].get(name) or {}
+    function_key = name
+    function = maps["functions"].get(function_key) or {}
+    name = str(function.get("name") or function_key)
+    summary = maps["summaries"].get(function_key) or {}
+    detail = maps["details"].get(function_key) or {}
+    pcode = maps["pcode"].get(function_key) or {}
+    duplicate_name = len(maps.get("name_keys", {}).get(name, [])) > 1
+    start = _hex_int(function.get("entry"))
+    end = _hex_int(function.get("end")) or start + int(function.get("size") or 0)
+
+    def belongs(row: Mapping[str, Any], address_field: str = "address") -> bool:
+        if row.get("function") != name:
+            return False
+        if not duplicate_name:
+            return True
+        address = _hex_int(row.get(address_field))
+        return bool(start and address and start <= address <= end)
+
+    def string_belongs(row: Mapping[str, Any]) -> bool:
+        if not duplicate_name:
+            return row.get("function") == name
+        if row.get("function_id") == function_key:
+            return True
+        return any(
+            xref.get("function_id") == function_key
+            or xref.get("function") == name and start <= _hex_int(xref.get("from")) <= end
+            for xref in row.get("xrefs", []) or [] if isinstance(xref, Mapping)
+        )
     pseudocode = function.get("decompiled")
     instructions = [
         item for item in analysis.get("instructions", []) or []
-        if item.get("function") == name and _interesting_instruction(item)
+        if belongs(item) and _interesting_instruction(item)
     ]
     transitions = [
         item for item in analysis.get("call_transitions", []) or []
-        if item.get("caller") == name or item.get("callee") == name
+        if (
+            item.get("caller") == name and (not duplicate_name or belongs({"function": name, "address": item.get("call_site")}))
+        ) or item.get("callee") == name and (
+            not duplicate_name or str(item.get("callee_entry") or "") == str(function.get("entry") or "")
+        )
     ]
     findings = [
         item for item in analysis.get("findings", []) or []
-        if item.get("function") == name
+        if item.get("function") == name and (
+            not duplicate_name or str(item.get("function_entry") or "") == str(function.get("entry") or "")
+        )
     ]
     strings = [
         item for item in analysis.get("strings", []) or []
-        if item.get("function") == name
+        if string_belongs(item)
     ]
-    graph = (analysis.get("basic_blocks") or {}).get(name) or {}
+    graph = (analysis.get("basic_blocks") or {}).get(function_key) or (analysis.get("basic_blocks") or {}).get(name) or {}
     record: Dict[str, Any] = {
-        "id": "function:%s" % name,
+        "id": "function:%s" % function_key,
+        "function_id": function_key,
         "name": name,
+        "display_name_ambiguous": duplicate_name,
         "entry": function.get("entry") or detail.get("entry"),
         "end": function.get("end") or detail.get("end"),
         "size": function.get("size"),
@@ -278,6 +409,7 @@ def _filter_evidence(analysis: Mapping[str, Any], selected: Set[str]) -> Dict[st
             "interprocedural_parameter_bindings": [row for row in pcode.get("interprocedural_parameter_bindings", []) or [] if row.get("caller") in selected and row.get("callee") in selected],
             "function_parameter_uses": [row for row in pcode.get("function_parameter_uses", []) or [] if row.get("function") in selected],
             "internal_return_uses": [row for row in pcode.get("internal_return_uses", []) or [] if row.get("producer_function") in selected and row.get("consumer_function") in selected],
+            "internal_return_argument_uses": [row for row in pcode.get("internal_return_argument_uses", []) or [] if row.get("producer_function") in selected and row.get("carrier_function") in selected and row.get("consumer_function") in selected],
             "shared_value_evidence": [row for row in pcode.get("shared_value_evidence", []) or [] if row.get("function") in selected],
             "identity_collisions": [row for row in pcode.get("identity_collisions", []) or [] if row.get("function") in selected],
             "stats": pcode.get("stats") or {},
@@ -384,6 +516,38 @@ def _table(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     return {"schema_version": AI_CORPUS_SCHEMA_VERSION, "count": len(records), "records": list(records)}
 
 
+def _ioc_table(observables: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Export resolved indicators, or explain why the resolved set is empty."""
+    rows = [row for row in observables if row.get("role") == "ioc"]
+    table = _table(rows)
+    if rows:
+        return table
+    templates: Dict[str, int] = defaultdict(int)
+    probe_count = 0
+    for row in observables:
+        if row.get("role") == "template":
+            templates[str(row.get("kind") or "unknown_template")] += 1
+        elif row.get("role") == "connectivity_probe":
+            probe_count += 1
+    candidate_parts = ["%d %s" % (count, kind) for kind, count in sorted(templates.items())]
+    if probe_count:
+        candidate_parts.append("%d connectivity probe%s" % (probe_count, "" if probe_count == 1 else "s"))
+    observed = ", ".join(candidate_parts) if candidate_parts else "no unresolved template or probe candidates"
+    table.update({
+        "reason": "no_resolved_indicator",
+        "detail": (
+            "Static IOC extraction completed with no resolved indicator; %s were observed. "
+            "Concrete indicators may require runtime resolution."
+        ) % observed,
+        "see": ["observables.json"],
+        "observed_candidates": {
+            "templates_by_kind": dict(sorted(templates.items())),
+            "connectivity_probe_count": probe_count,
+        },
+    })
+    return table
+
+
 def _summary_markdown(analysis: Mapping[str, Any], records: Sequence[Mapping[str, Any]], mode: str) -> str:
     sample = analysis.get("sample") or {}
     quality = _quality_metrics(analysis, records)
@@ -462,9 +626,9 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
     if not isinstance(analysis, Mapping) or not analysis.get("functions"):
         raise ValueError("enriched semantic analysis with functions[] is required")
     names = _selected_function_names(analysis, mode)
-    selected = set(names)
     maps = _function_maps(analysis)
     records = [_function_record(analysis, name, mode, maps) for name in names]
+    selected = {str(record.get("name")) for record in records if record.get("name")}
     transitions = [
         item for item in analysis.get("call_transitions", []) or []
         if item.get("caller") in selected and item.get("callee") in selected
@@ -513,6 +677,7 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         "exports.json": _json_bytes(_table(exports)),
         "functions.jsonl": _jsonl_bytes(records),
         "imports.json": _json_bytes(_table(imports)),
+        "language-api.json": _json_bytes(_table(analysis.get("language_api_index") or [])),
         "overlay.json": _json_bytes(overlay),
         "pe-metadata.json": _json_bytes(pe_metadata),
         "resources.json": _json_bytes(_table(resources)),
@@ -529,14 +694,18 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         "behavior-rollups.json": _json_bytes(_table(analysis.get("behavior_rollups") or [])),
         "breakpoint-candidates.json": _json_bytes(_table(analysis.get("breakpoint_candidates") or [])),
         "behavior-chains.json": _json_bytes(_table(analysis.get("behavior_chains") or [])),
-        "iocs.json": _json_bytes(_table([
-            row for row in analysis.get("observables") or [] if row.get("role") == "ioc"
-        ])),
+        "iocs.json": _json_bytes(_ioc_table(analysis.get("observables") or [])),
         "observables.json": _json_bytes(_table(analysis.get("observables") or [])),
         "analyst-workflow.json": _json_bytes(analysis.get("analyst_workflow") or {}),
         "pipeline.json": _json_bytes(analysis.get("pipeline") or {}),
         "analysis-scope.json": _json_bytes({
             "schema_version": AI_CORPUS_SCHEMA_VERSION,
+            "analysis_environment": _portable_analysis_environment(analysis),
+            "analyzer_observations": analysis.get("analyzer_observations") or {},
+            "analyzer_outcomes": analysis.get("analyzer_outcomes") or {},
+            "symbol_recovery": analysis.get("symbol_recovery") or {},
+            "export_budget": analysis.get("export_budget") or {},
+            "deep_analysis": analysis.get("deep_analysis") or {},
             "sample_class": analysis.get("sample_class") or {},
             "channel_visibility": analysis.get("channel_visibility") or {},
             "analysis_limitations": analysis.get("analysis_limitations") or [],
@@ -564,6 +733,9 @@ def build_ai_corpus_files(analysis: Mapping[str, Any], mode: str = "compact") ->
         "schema_version": AI_CORPUS_SCHEMA_VERSION,
         "source_schema_version": analysis.get("schema_version"),
         "capture_provenance": analysis.get("capture_provenance") or "unknown",
+        "analysis_environment": _portable_analysis_environment(analysis),
+        "analyzer_outcomes": analysis.get("analyzer_outcomes") or {},
+        "symbol_recovery": analysis.get("symbol_recovery") or {},
         "rule_pack": analysis.get("rule_pack") or {},
         "mode": mode,
         "sample": _corpus_sample(analysis),

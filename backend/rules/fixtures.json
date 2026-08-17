@@ -1,6 +1,6 @@
 {
   "schema_version": "fridascope.semantic_rule_fixtures.v1",
-  "rule_pack_version": "2026.08.12.5",
+  "rule_pack_version": "2026.08.14.2",
   "fixtures": [
     {"rule_id":"dynamic_api_resolution","apis":["LoadLibraryA","GetProcAddress"]},
     {"rule_id":"process_injection","apis":["OpenProcess","VirtualAllocEx","WriteProcessMemory","CreateRemoteThread"]},
@@ -14,7 +14,9 @@
     {"rule_id":"crypto_config","apis":["CryptDecrypt"]},
     {"rule_id":"anti_debug","apis":["IsDebuggerPresent"]},
     {"rule_id":"exception_anti_analysis","apis":["RtlCaptureContext"]},
-    {"rule_id":"keylogging_stealer","apis":["GetAsyncKeyState"]},
+    {"rule_id":"input_state_access","apis":["GetKeyState"]},
+    {"rule_id":"clipboard_access","apis":["OpenClipboard"]},
+    {"rule_id":"keylogging_stealer","apis":["GetAsyncKeyState"],"hints":["backward_branch"]},
     {"rule_id":"screenshot_capture","apis":["BitBlt"]},
     {"rule_id":"debug_privilege","apis":["OpenProcessToken","LookupPrivilegeValueA","AdjustTokenPrivileges"],"strings":["SeDebugPrivilege"]},
     {"rule_id":"embedded_resource_drop","apis":["FindResourceA","LoadResource","SizeofResource","CreateFileA","WriteFile"]},
@@ -27,6 +29,12 @@
     {"rule_id":"process_termination","apis":["CreateToolhelp32Snapshot","OpenProcess","TerminateProcess"]},
     {"rule_id":"analysis_tool_window_detection","apis":["FindWindowA"],"direct_call_count":3},
     {"rule_id":"veh_exception_evasion","apis":["AddVectoredExceptionHandler"],"hints":["deliberate_exception"]},
-    {"rule_id":"composite_evasion","contributor_rule_ids":["veh_exception_evasion","analysis_tool_window_detection","dynamic_api_resolution"]}
+    {"rule_id":"thread_context_anti_debug","strings":["ZwGetContextThread"],"hints":["indirect_call"]},
+    {"rule_id":"timing_yield_evasion","apis":["NtYieldExecution"]},
+    {"rule_id":"seh_control_flow_evasion","strings":["%s-TryExcept"],"hints":["deliberate_exception"]},
+    {"rule_id":"go_process_execution","apis":["go:os/exec.(*Cmd).Execute"]},
+    {"rule_id":"go_http_request","apis":["go:net/http.(*Client).Do"]},
+    {"rule_id":"go_file_write","apis":["go:os.WriteFile"]},
+    {"rule_id":"composite_evasion","contributor_rule_ids":["thread_context_anti_debug","timing_yield_evasion","seh_control_flow_evasion"]}
   ]
 }

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 SEMANTIC_SCHEMA_VERSION = "fridascope.semantic_disasm.v12"
 RAW_GHIDRA_SCHEMA_VERSION = "ghidra.raw_semantic_export.v4"
-STATIC_PIPELINE_VERSION = "static-pcode-v4"
+STATIC_PIPELINE_VERSION = "static-pcode-v5"
 
 
 def empty_evidence_graph() -> dict:
@@ -22,6 +22,7 @@ def empty_pcode_analysis() -> dict:
         "interprocedural_parameter_bindings": [],
         "function_parameter_uses": [],
         "internal_return_uses": [],
+        "internal_return_argument_uses": [],
         "shared_value_evidence": [],
         "identity_collisions": [],
         "stats": {
@@ -35,6 +36,7 @@ def empty_pcode_analysis() -> dict:
             "parameter_binding_count": 0,
             "function_parameter_use_count": 0,
             "internal_return_use_count": 0,
+            "internal_return_argument_use_count": 0,
             "origin_count": 0,
             "origin_kind_counts": {},
             "constant_origin_percent": 0.0,

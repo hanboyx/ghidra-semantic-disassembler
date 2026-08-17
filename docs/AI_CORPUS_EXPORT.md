@@ -19,8 +19,8 @@ Dynamic traces and memory dumps are not included in either mode.
 
 Both modes preserve compact `internal_calls`,
 `interprocedural_parameter_bindings`, `function_parameter_uses`, and
-`internal_return_uses` when the
-static-pcode-v4 pipeline recovered them. These are bounded static bindings, not
+`internal_return_uses`, and `internal_return_argument_uses` when the
+static-pcode-v5 pipeline recovered them. These are bounded static bindings, not
 dynamic observations or whole-program symbolic execution.
 
 ## Archive layout
@@ -31,6 +31,7 @@ sample-semantic-ai-compact.zip
 |-- pe-metadata.json
 |-- sections.json
 |-- imports.json
+|-- language-api.json
 |-- exports.json
 |-- resources.json
 |-- tls.json
@@ -63,6 +64,11 @@ retrieve without loading the function corpus. `strings.jsonl` preserves string
 records and their available XREF ownership; `xrefs.jsonl` preserves the global
 cross-reference table; `assembly.jsonl` is the instruction stream.
 
+`language-api.json` contains direct user-code boundaries into recognized
+language libraries, currently Go stdlib calls. Construction-only observations
+remain visible but are explicitly marked `behavior_trigger: false`; internal
+stdlib-to-stdlib calls are excluded.
+
 In `full` mode all exported strings, XREFs, and instructions are included. In
 `compact` mode those three streams are restricted to selected functions and
 high-signal instructions; `manifest.scope` records total and included counts so
@@ -88,7 +94,12 @@ evidence by themselves. `findings.json` contains site-level instances and
 `observables.json` contains all extracted static observables. `iocs.json` is a
 table containing only observables whose `role` is `ioc`; artifacts such as user
 agents, registry paths, file paths, and candidate encoded blobs remain solely
-in `observables.json`.
+in `observables.json`. Observable roles also distinguish `template` and
+`connectivity_probe`; consumers should not promote those rows to IOC without
+runtime resolution/context. Dual-use services remain `role: ioc` and carry
+`dual_use_service: true` so common hosting, social, and messaging infrastructure
+is not silently suppressed. When the resolved IOC subset is empty, `iocs.json`
+uses `reason: no_resolved_indicator` and summarizes unresolved candidates.
 
 ## UI
 

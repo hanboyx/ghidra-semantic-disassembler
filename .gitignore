@@ -1,8 +1,13 @@
 __pycache__/
 *.py[cod]
+*.class
 .pytest_cache/
+.cache/
 .env
 *.log
+*.phases.jsonl
 benchmarks/clean_msvc/artifacts/
+benchmarks/clean_go/artifacts/
 benchmarks/results-v12/
 benchmarks/raw_capture/artifacts/
+samples/

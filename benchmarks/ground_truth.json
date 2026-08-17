@@ -1,18 +1,42 @@
 {
   "schema_version": "fridascope.semantic_benchmark_ground_truth.v3",
+  "suite_id": "native_behavior",
   "required_result_schema": "fridascope.semantic_disasm.v12",
   "closure_required_capture_provenance": "native_v12_export",
+  "closure_profiles": {
+    "native_behavior": {
+      "description": "Replaceable native cases covering behavior, packing, preservation, runtime-noise and benign-control axes.",
+      "required_capture_provenance": "native_v12_export",
+      "require_full_sample_sha256": true,
+      "require_clean_repository": true,
+      "minimum_case_count": 8,
+      "required_capabilities": {
+        "behavior:dropper_chain": 1,
+        "behavior:download_execute": 1,
+        "behavior:process_injection": 1,
+        "behavior:anti_analysis": 1,
+        "control:packed_scope": 1,
+        "control:function_preservation": 1,
+        "control:crt_noise": 1,
+        "control:benign_non_msvc": 1
+      }
+    }
+  },
   "notes": [
     "Behavior labels are analyst ground truth and are intentionally separate from rule IDs.",
     "Benchmark inputs are complete semantic JSON documents or full ghidra.semantic_ai_corpus.v5 archives; FridaScope sessions and compact corpora are not benchmark inputs.",
     "Ground truth, expected assessability, and detection result are independent axes; the engine cannot exempt itself from ground truth.",
+    "Every benchmark invariant must have a positive fixture and at least one negative fixture that demonstrably makes the invariant fail.",
+    "Behavior presence, independent site cardinality, rollup cardinality, exact duplicates, and configured site-noise budgets are separate measurements.",
     "Clean MSVC cases must be produced from locally controlled benign binaries; malware or copyrighted binaries are not stored in this repository."
   ],
   "cases": [
     {
       "id": "malware-9-dropper",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:dropper_chain"],
       "result_file": "9.exe-859082e7f389-semantic-ai-full.zip",
-      "sha256": "859082e7f389",
+      "sha256": "859082e7f389991bfabb050b37f3c398a67f6d92b950026fa7e65e6d7d05c9d6",
       "expected_behaviors": ["security_policy_tamper", "privilege_enablement", "resource_drop", "timestamp_manipulation", "process_execution"],
       "allowed_behaviors": ["dynamic_api_resolution"],
       "max_findings_per_behavior": 1,
@@ -20,8 +44,10 @@
     },
     {
       "id": "malware-brbbot",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:download_execute", "behavior:http"],
       "result_file": "brbbot.exe-f47060d0f7de-semantic-ai-full.zip",
-      "sha256": "f47060d0f7de",
+      "sha256": "f47060d0f7de5ee651878eb18dd2d24b5003bdb03ef4f49879f448f05034a21e",
       "expected_behaviors": ["network_http", "download_execute", "registry_persistence", "resource_drop", "crypto_config", "process_execution"],
       "allowed_behaviors": ["dynamic_api_resolution"],
       "max_findings_per_behavior": 2,
@@ -29,6 +55,8 @@
     },
     {
       "id": "malware-raas",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:anti_analysis", "behavior:process_discovery"],
       "result_file": "raas.exe-c04836696d71-semantic-ai-full.zip",
       "sha256": "c04836696d71",
       "expected_behaviors": ["environment_evasion", "process_discovery", "exception_anti_analysis"],
@@ -38,8 +66,10 @@
     },
     {
       "id": "malware-packed-brbbot-scope-control",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["control:packed_scope"],
       "result_file": "packed_brbbot.exe-f9227a44ea25-semantic-ai-full.zip",
-      "sha256": "f9227a44ea25",
+      "sha256": "f9227a44ea25a7ee8148e2d0532b14bb640f6dc52cb5b22a9f4fa7fa037417fa",
       "ground_truth": {
         "network_http": "present", "registry_persistence": "present",
         "resource_drop": "present", "crypto_config": "present", "process_execution": "present"
@@ -62,14 +92,20 @@
     },
     {
       "id": "malware-dynamic-process-injection",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:process_injection", "control:dynamic_api_visibility"],
       "result_file": "processinjection.exe-1c79d02819ea-semantic-ai-full.zip",
-      "sha256": "1c79d02819ea",
+      "sha256": "1c79d02819eade0c7cbc746a9667a5fdbf7bc773f264bb05a7832417ce67408c",
       "ground_truth": {"process_injection": "present", "dynamic_api_resolution": "present"},
       "expected_assessability": {
         "process_injection": "not_assessable", "dynamic_api_resolution": "assessable"
       },
       "expected_channel_visibility": {
         "dynamic_api_resolution": "high", "dynamic_api_invocations": "unavailable"
+      },
+      "expected_metrics": {
+        "pcode_function_count": 300,
+        "full_corpus_function_count": 300
       },
       "decision_notes": [
         "GetProcAddress/resolver usage is statically assessable because resolution records are present.",
@@ -87,8 +123,10 @@
     },
     {
       "id": "malware-great-rat",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:process_injection", "behavior:http", "behavior:collection"],
       "result_file": "great.exe-d4f9ed4b8931-semantic-ai-full.zip",
-      "sha256": "d4f9ed4b8931",
+      "sha256": "d4f9ed4b89319068fba23adaf8d4242d2848b12bbb9aa4a907c13a0f1342868e",
       "ground_truth": {
         "process_injection": "present", "network_http": "present", "process_discovery": "present",
         "input_capture": "present", "screen_capture": "present", "file_discovery": "present"
@@ -102,6 +140,8 @@
     },
     {
       "id": "malware-getdown",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:download_execute"],
       "result_file": "getdown.exe-cd78cf4af8e3-semantic-ai-full.zip",
       "sha256": "cd78cf4af8e3",
       "ground_truth": {"download_execute": "present", "process_execution": "present"},
@@ -110,6 +150,71 @@
       "thresholds": {
         "min_recall": 1.0, "min_assessable_recall": 1.0, "min_precision": 1.0,
         "max_runtime_findings": 3, "max_duplicate_excess": 0
+      }
+    },
+    {
+      "id": "anti-analysis-drtg",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["behavior:anti_analysis"],
+      "result_file": "drtg.exe-683a09da2199-semantic-ai-full.zip",
+      "sha256": "683a09da219918258c58a7f61f7dc4161a3a7a377cf82a31b840baabfb9a4a96",
+      "ground_truth": {
+        "anti_debug": "present", "timing_evasion": "present", "exception_anti_analysis": "present"
+      },
+      "expected_assessability": {
+        "anti_debug": "partially_assessable", "timing_evasion": "assessable",
+        "exception_anti_analysis": "assessable"
+      },
+      "decision_notes": [
+        "ZwGetContextThread is a plaintext resolver-name signal paired with indirect control flow; pointer identity and DR0-DR7 use still require proof.",
+        "NtYieldExecution occurs in repeated control flow and deliberate exception/TryExcept evidence is statically visible.",
+        "The PE has no TLS directory or callbacks; on_tls_callback* labels are not TLS execution evidence."
+      ],
+      "allowed_behaviors": ["dynamic_api_resolution"],
+      "max_sites_per_rule": {"timing_yield_evasion": 3, "seh_control_flow_evasion": 3, "thread_context_anti_debug": 3},
+      "thresholds": {
+        "min_recall": 1.0, "min_assessable_recall": 1.0, "min_partial_recall": 1.0,
+        "min_precision": 1.0, "max_runtime_findings": 1, "max_duplicate_excess": 0,
+        "max_noise_excess": 0, "max_false_assessable_misses": 0, "max_false_not_assessable": 0
+      }
+    },
+    {
+      "id": "malware-msdsrv-crt-control",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["control:function_preservation", "control:crt_noise"],
+      "result_file": "msdsrv.exe-ef2d290a0b2c-semantic-ai-full.zip",
+      "sha256": "ef2d290a0b2ca89c9a70011414afca3cfa7605a07912753b8b109283b4110c98",
+      "expected_behaviors": [],
+      "allowed_behaviors": ["input_capture", "dynamic_api_resolution"],
+      "decision_notes": [
+        "This case measures CRT resolver noise and function preservation; it is not a complete behavior ground truth for msdsrv.exe.",
+        "At most one user-code dynamic_api_resolution instance is expected after CRT classification.",
+        "Native exporter acceptance requires all 1295 discovered functions to survive into the full corpus."
+      ],
+      "expected_metrics": {
+        "dynamic_api_resolution_finding_count_max": 1,
+        "pcode_function_count": 1295,
+        "full_corpus_function_count": 1295
+      },
+      "thresholds": {
+        "min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 3,
+        "max_duplicate_excess": 0, "max_noise_excess": 0
+      }
+    },
+    {
+      "id": "clean-non-msvc-ghyte",
+      "closure_profiles": ["native_behavior"],
+      "capabilities": ["control:benign_non_msvc"],
+      "result_file": "ghyte.exe-a59b2cb9f6c7-semantic-ai-full.zip",
+      "sha256": "a59b2cb9f6c706635b4d97edc574a72ac54fba47f9a4a1eae77cf58a96ccf567",
+      "expected_behaviors": [], "allowed_behaviors": [],
+      "decision_notes": [
+        "Benign non-MSVC control candidate: Win32 GUI imports and no expected malware behavior.",
+        "This control supplements but does not replace the three reproducible clean MSVC fixtures."
+      ],
+      "thresholds": {
+        "min_recall": 1.0, "min_precision": 1.0, "max_runtime_findings": 2,
+        "max_total_findings": 2, "max_duplicate_excess": 0, "max_noise_excess": 0
       }
     },
     {

@@ -1,0 +1,579 @@
+{
+  "schema_version": "fridascope.pr_b_delta.v1",
+  "recipe": "same trusted capture; deterministic policy projection",
+  "native_export_required_for": [
+    "high_pcode_coverage_after",
+    "skipped_high_signal_after_count"
+  ],
+  "cases": [
+    {
+      "case_id": "malware-9-dropper",
+      "artifact": "9.exe-859082e7f389-semantic-ai-full.zip",
+      "artifact_sha256": "b5568b559c031d490cdae725177f814f872474511a736a9db36399ad3afe4642",
+      "sample_sha256": "859082e7f389991bfabb050b37f3c398a67f6d92b950026fa7e65e6d7d05c9d6",
+      "capture_provenance": "trusted_full_v4_plus_session_capture",
+      "before": {
+        "finding_count": 6,
+        "rollup_count": 6,
+        "instances_by_rule": {
+          "debug_privilege": 1,
+          "dynamic_api_resolution": 1,
+          "embedded_resource_drop": 1,
+          "process_launch": 1,
+          "timestamp_manipulation": 1,
+          "uac_policy_tamper": 1
+        },
+        "runtime_finding_count": 0,
+        "observable_distribution": {
+          "registry_path:artifact": 1
+        },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 31,
+        "confidence_distribution": {
+          "76": 1,
+          "84": 2,
+          "86": 1,
+          "90": 1,
+          "92": 1
+        },
+        "precision": 1.0,
+        "recall": 1.0,
+        "unexpected_behaviors": []
+      },
+      "after": {
+        "finding_count": 6,
+        "rollup_count": 6,
+        "instances_by_rule": {
+          "debug_privilege": 1,
+          "dynamic_api_resolution": 1,
+          "embedded_resource_drop": 1,
+          "process_launch": 1,
+          "timestamp_manipulation": 1,
+          "uac_policy_tamper": 1
+        },
+        "runtime_finding_count": 0,
+        "observable_distribution": {
+          "registry_path:artifact": 1
+        },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 31,
+        "confidence_distribution": {
+          "76": 1,
+          "84": 2,
+          "86": 1,
+          "90": 1,
+          "92": 1
+        },
+        "precision": 1.0,
+        "recall": 1.0,
+        "unexpected_behaviors": []
+      },
+      "api_index_removed": [],
+      "finding_tuple_changes": {
+        "removed": [],
+        "added": []
+      },
+      "high_pcode": {
+        "coverage_before_percent": 89.47,
+        "coverage_after_percent": null,
+        "after_status": "not_observed_requires_native_export",
+        "skipped_high_signal_before_count": 0,
+        "skipped_high_signal_after_count": null
+      },
+      "delta": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "runtime_finding_count": 0,
+        "api_index_count": 0,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "unexpected_new_fp_behaviors": []
+      }
+    },
+    {
+      "case_id": "malware-brbbot",
+      "artifact": "brbbot.exe-f47060d0f7de-semantic-ai-full.zip",
+      "artifact_sha256": "0e47431cbf6b54f885fceea24d51dcbbd6863fce7a028045e36c02de6a683804",
+      "sample_sha256": "f47060d0f7de5ee651878eb18dd2d24b5003bdb03ef4f49879f448f05034a21e",
+      "capture_provenance": "trusted_full_v4_plus_session_capture",
+      "before": {
+        "finding_count": 11,
+        "rollup_count": 8,
+        "instances_by_rule": {
+          "crypto_config": 2,
+          "dynamic_api_resolution": 3,
+          "embedded_resource_drop": 1,
+          "http_c2": 2,
+          "process_launch": 2,
+          "registry_persistence": 1
+        },
+        "runtime_finding_count": 2,
+        "observable_distribution": {
+          "registry_path:artifact": 1,
+          "user_agent:artifact": 1
+        },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 191,
+        "confidence_distribution": {
+          "45": 2,
+          "62": 2,
+          "72": 2,
+          "76": 2,
+          "84": 1,
+          "86": 1,
+          "88": 1
+        },
+        "precision": 1.0,
+        "recall": 0.8333,
+        "unexpected_behaviors": []
+      },
+      "after": {
+        "finding_count": 11,
+        "rollup_count": 8,
+        "instances_by_rule": {
+          "crypto_config": 2,
+          "dynamic_api_resolution": 3,
+          "embedded_resource_drop": 1,
+          "http_c2": 2,
+          "process_launch": 2,
+          "registry_persistence": 1
+        },
+        "runtime_finding_count": 2,
+        "observable_distribution": {
+          "registry_path:artifact": 1,
+          "user_agent:artifact": 1
+        },
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 143,
+        "confidence_distribution": {
+          "45": 2,
+          "62": 2,
+          "72": 2,
+          "76": 2,
+          "84": 1,
+          "86": 1,
+          "88": 1
+        },
+        "precision": 1.0,
+        "recall": 0.8333,
+        "unexpected_behaviors": []
+      },
+      "api_index_removed": [
+        "LocaleUpdate",
+        "NMSG_WRITE",
+        "amsg_exit",
+        "call_reportfault",
+        "callnewh",
+        "calloc_crt",
+        "cexit",
+        "cinit",
+        "close",
+        "close_nolock",
+        "commit",
+        "crtCorExitProcess",
+        "crtGetEnvironmentStringsW",
+        "crtGetStringTypeA",
+        "crtLCMapStringA",
+        "crtMessageBoxW",
+        "doserrno",
+        "fclose_nolock",
+        "filbuf",
+        "fileno",
+        "flsbuf",
+        "flush",
+        "freebuf",
+        "getptd",
+        "getptd_noexit",
+        "heap_init",
+        "initterm",
+        "initterm_e",
+        "invalid_parameter",
+        "invoke_watson",
+        "ioinit",
+        "lock",
+        "lseeki64_nolock",
+        "malloc_crt",
+        "mtinit",
+        "mtinitlocks",
+        "onexit",
+        "read",
+        "read_nolock",
+        "realloc_crt",
+        "recalloc_crt",
+        "security_init_cookie",
+        "setmbcp_nolock",
+        "ungetc_nolock",
+        "unlock_fhandle",
+        "updatetlocinfoEx_nolock",
+        "write",
+        "write_nolock"
+      ],
+      "finding_tuple_changes": {
+        "removed": [],
+        "added": []
+      },
+      "high_pcode": {
+        "coverage_before_percent": 70.24,
+        "coverage_after_percent": null,
+        "after_status": "not_observed_requires_native_export",
+        "skipped_high_signal_before_count": 0,
+        "skipped_high_signal_after_count": null
+      },
+      "delta": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "runtime_finding_count": 0,
+        "api_index_count": -48,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "unexpected_new_fp_behaviors": []
+      }
+    },
+    {
+      "case_id": "malware-great-rat",
+      "artifact": "great.exe-d4f9ed4b8931-semantic-ai-full.zip",
+      "artifact_sha256": "1ae6c8ebf640a9af31050f8db9299badd4a56ed3d7a4879ec43294f5fa95156c",
+      "sample_sha256": "d4f9ed4b89319068fba23adaf8d4242d2848b12bbb9aa4a907c13a0f1342868e",
+      "capture_provenance": "trusted_full_v4_plus_session_capture",
+      "before": {
+        "finding_count": 33,
+        "rollup_count": 27,
+        "instances_by_rule": {
+          "dynamic_api_resolution": 11,
+          "file_enumeration": 2,
+          "http_c2": 9,
+          "keylogging_stealer": 1,
+          "memory_exec_transition": 3,
+          "process_discovery": 2,
+          "process_injection": 1,
+          "process_launch": 2,
+          "screenshot_capture": 2
+        },
+        "runtime_finding_count": 0,
+        "observable_distribution": {
+          "domain:ioc": 3,
+          "mutex:ioc": 1,
+          "registry_path:artifact": 2,
+          "url:ioc": 2,
+          "user_agent:artifact": 1
+        },
+        "resolved_ioc_count": 6,
+        "dual_use_service_count": 0,
+        "api_index_count": 370,
+        "confidence_distribution": {
+          "62": 9,
+          "72": 3,
+          "74": 2,
+          "76": 4,
+          "78": 1,
+          "80": 2,
+          "84": 11,
+          "86": 1
+        },
+        "precision": 1.0,
+        "recall": 1.0,
+        "unexpected_behaviors": []
+      },
+      "after": {
+        "finding_count": 33,
+        "rollup_count": 27,
+        "instances_by_rule": {
+          "dynamic_api_resolution": 11,
+          "file_enumeration": 2,
+          "http_c2": 9,
+          "keylogging_stealer": 1,
+          "memory_exec_transition": 3,
+          "process_discovery": 2,
+          "process_injection": 1,
+          "process_launch": 2,
+          "screenshot_capture": 2
+        },
+        "runtime_finding_count": 0,
+        "observable_distribution": {
+          "dga_template_candidate:template": 1,
+          "domain:connectivity_probe": 1,
+          "domain:ioc": 1,
+          "mutex_template:template": 1,
+          "registry_path:artifact": 2,
+          "url:connectivity_probe": 1,
+          "url_template:template": 1,
+          "user_agent:artifact": 1
+        },
+        "resolved_ioc_count": 1,
+        "dual_use_service_count": 1,
+        "api_index_count": 370,
+        "confidence_distribution": {
+          "62": 9,
+          "72": 3,
+          "74": 2,
+          "76": 4,
+          "78": 1,
+          "80": 3,
+          "84": 11
+        },
+        "precision": 1.0,
+        "recall": 1.0,
+        "unexpected_behaviors": []
+      },
+      "api_index_removed": [],
+      "finding_tuple_changes": {
+        "removed": [
+          [
+            "process_injection:interprocedural:FUN_00412c14",
+            "process_injection",
+            "high",
+            86,
+            "FUN_00412c14",
+            [
+              "0x00412c28",
+              "0x00412c57",
+              "0x0041de37",
+              "0x0041e7a4",
+              "0x0041e7c4",
+              "0x00432700",
+              "0x00432792"
+            ],
+            "hybrid_partial_parameter"
+          ]
+        ],
+        "added": [
+          [
+            "process_injection:interprocedural:FUN_00412c14",
+            "process_injection",
+            "high",
+            80,
+            "FUN_00412c14",
+            [
+              "0x00412c28",
+              "0x00412c57",
+              "0x0041de37",
+              "0x0041e7a4",
+              "0x0041e7c4",
+              "0x00432700",
+              "0x00432792"
+            ],
+            "hybrid_partial_parameter"
+          ]
+        ]
+      },
+      "high_pcode": {
+        "coverage_before_percent": 19.86,
+        "coverage_after_percent": null,
+        "after_status": "not_observed_requires_native_export",
+        "skipped_high_signal_before_count": 113,
+        "skipped_high_signal_after_count": null
+      },
+      "delta": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "runtime_finding_count": 0,
+        "api_index_count": 0,
+        "resolved_ioc_count": -5,
+        "dual_use_service_count": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "unexpected_new_fp_behaviors": []
+      }
+    },
+    {
+      "case_id": "malware-packed-brbbot-scope-control",
+      "artifact": "packed_brbbot.exe-f9227a44ea25-semantic-ai-full.zip",
+      "artifact_sha256": "f57fe762fa03bc03c1ad4fe810ffd077216654e8126285ef7a0c6e820bd48a17",
+      "sample_sha256": "f9227a44ea25a7ee8148e2d0532b14bb640f6dc52cb5b22a9f4fa7fa037417fa",
+      "capture_provenance": "trusted_full_v4_plus_session_capture",
+      "before": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "instances_by_rule": {},
+        "runtime_finding_count": 0,
+        "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 0,
+        "confidence_distribution": {},
+        "precision": 1.0,
+        "recall": 0.0,
+        "unexpected_behaviors": []
+      },
+      "after": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "instances_by_rule": {},
+        "runtime_finding_count": 0,
+        "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 0,
+        "confidence_distribution": {},
+        "precision": 1.0,
+        "recall": 0.0,
+        "unexpected_behaviors": []
+      },
+      "api_index_removed": [],
+      "finding_tuple_changes": {
+        "removed": [],
+        "added": []
+      },
+      "high_pcode": {
+        "coverage_before_percent": 100.0,
+        "coverage_after_percent": null,
+        "after_status": "not_observed_requires_native_export",
+        "skipped_high_signal_before_count": 0,
+        "skipped_high_signal_after_count": null
+      },
+      "delta": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "runtime_finding_count": 0,
+        "api_index_count": 0,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "unexpected_new_fp_behaviors": []
+      }
+    },
+    {
+      "case_id": "malware-dynamic-process-injection",
+      "artifact": "processinjection.exe-1c79d02819ea-semantic-ai-full.zip",
+      "artifact_sha256": "6de58387db4bce50785863c0d16de92b4b8e634da117455738ad929758f663dc",
+      "sample_sha256": "1c79d02819eade0c7cbc746a9667a5fdbf7bc773f264bb05a7832417ce67408c",
+      "capture_provenance": "trusted_full_v4_plus_session_capture",
+      "before": {
+        "finding_count": 5,
+        "rollup_count": 1,
+        "instances_by_rule": {
+          "dynamic_api_resolution": 5
+        },
+        "runtime_finding_count": 1,
+        "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 122,
+        "confidence_distribution": {
+          "45": 1,
+          "84": 4
+        },
+        "precision": 1.0,
+        "recall": 0.5,
+        "unexpected_behaviors": []
+      },
+      "after": {
+        "finding_count": 5,
+        "rollup_count": 1,
+        "instances_by_rule": {
+          "dynamic_api_resolution": 5
+        },
+        "runtime_finding_count": 1,
+        "observable_distribution": {},
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "api_index_count": 58,
+        "confidence_distribution": {
+          "45": 1,
+          "84": 4
+        },
+        "precision": 1.0,
+        "recall": 0.5,
+        "unexpected_behaviors": []
+      },
+      "api_index_removed": [
+        "LocaleUpdate",
+        "acrt_FlsFree",
+        "acrt_GetModuleFileNameA",
+        "acrt_GetStringTypeA",
+        "acrt_LCMapStringA",
+        "acrt_MultiByteToWideChar",
+        "acrt_allocate_buffer_for_argv",
+        "acrt_call_reportfault",
+        "acrt_errno_from_os_error",
+        "acrt_errno_map_os_error",
+        "acrt_free_locale",
+        "acrt_get_process_end_policy",
+        "acrt_get_sigabrt_handler",
+        "acrt_getptd",
+        "acrt_getptd_noexit",
+        "acrt_has_user_matherr",
+        "acrt_initialize_multibyte",
+        "acrt_invoke_user_matherr",
+        "acrt_lock",
+        "acrt_lowio_ensure_fh_exists",
+        "acrt_release_locale_ref",
+        "acrt_stdio_flush_nolock",
+        "acrt_stdio_free_buffer_nolock",
+        "acrt_stdio_free_stream",
+        "acrt_unlock",
+        "acrt_update_locale_info",
+        "callnewh",
+        "calloc_base",
+        "close",
+        "close_nolock",
+        "commit",
+        "dcrt_lowio_ensure_console_output_initialized",
+        "dcrt_write_console",
+        "doserrno",
+        "execute_onexit_table",
+        "fclose_nolock",
+        "fflush_nolock",
+        "fileno",
+        "free_base",
+        "guard_dispatch_icall",
+        "initterm",
+        "initterm_e",
+        "invalid_parameter",
+        "invoke_watson",
+        "malloc_base",
+        "msize_base",
+        "onexit",
+        "raise_exc",
+        "realloc_base",
+        "recalloc_base",
+        "register_onexit_function",
+        "report_securityfailure",
+        "scrt_acquire_startup_lock",
+        "scrt_fastfail",
+        "scrt_get_show_window_mode",
+        "scrt_initialize_crt",
+        "scrt_is_managed_app",
+        "scrt_is_nonwritable_in_current_image",
+        "scrt_release_startup_lock",
+        "scrt_uninitialize_crt",
+        "security_init_cookie",
+        "setmbcp_nolock",
+        "updatetlocinfoEx_nolock",
+        "write_nolock"
+      ],
+      "finding_tuple_changes": {
+        "removed": [],
+        "added": []
+      },
+      "high_pcode": {
+        "coverage_before_percent": 50.35,
+        "coverage_after_percent": null,
+        "after_status": "not_observed_requires_native_export",
+        "skipped_high_signal_before_count": 0,
+        "skipped_high_signal_after_count": null
+      },
+      "delta": {
+        "finding_count": 0,
+        "rollup_count": 0,
+        "runtime_finding_count": 0,
+        "api_index_count": -64,
+        "resolved_ioc_count": 0,
+        "dual_use_service_count": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "unexpected_new_fp_behaviors": []
+      }
+    }
+  ],
+  "unapproved_finding_tuple_changes": []
+}

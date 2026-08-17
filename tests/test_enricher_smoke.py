@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 from pathlib import Path
+import hashlib
 import json
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
-from semantic_enricher import enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES, rule_matches, _bounded_parameter_links
+from semantic_enricher import (
+    enrich, normalize_cfg_edge_roles, SCHEMA_VERSION, GUIDANCE, RULE_PACK, RULES,
+    rule_matches, _bounded_parameter_links, calibrate_link_coverage_confidence,
+    FunctionTargetIndex, resolve_internal_call_target,
+)
 from api_knowledge_base import BEHAVIOR_HINTS, API_KB, get_api_knowledge
 from rule_loader import rule_apis
 from schemas import FridaScopeSessionV2, SemanticDisasmResult
@@ -23,6 +28,48 @@ edge_fixture = [
 assert [edge["branch_role"] for edge in normalize_cfg_edge_roles(edge_fixture)] == [
     "taken", "not_taken", "normal",
 ]
+
+# The indexed resolver must retain exact/decorated/address semantics while
+# rejecting non-control-transfer instructions. This negative case prevents a
+# future speed-up from reintroducing the Jcc-as-call proxy bug.
+resolver_raw = {"functions": [
+    {"name": "caller", "entry": "0x401000", "end": "0x4010ff"},
+    {"name": "callee", "entry": "0x402000", "end": "0x4020ff"},
+]}
+resolver = FunctionTargetIndex(resolver_raw)
+assert resolve_internal_call_target(
+    resolver_raw, {"mnemonic": "CALL", "resolved_target": "module!callee"}, resolver,
+) == "callee"
+assert resolve_internal_call_target(
+    resolver_raw, {"mnemonic": "CALL", "operands": "0x402040"}, resolver,
+) == "callee"
+assert resolve_internal_call_target(
+    resolver_raw, {"mnemonic": "JNZ", "operands": "0x402040"}, resolver,
+) is None
+
+# Complexity regression: repeated unresolved indirect forms may scan the
+# function-name list once per unique text, never once per call site. Exact
+# symbols remain indexed lookups. This is deterministic and avoids a flaky
+# wall-clock assertion while guarding the former O(calls * functions) path.
+scale_raw = {"functions": [
+    {"name": "fn_%05d" % index, "entry": "0x%x" % (0x500000 + index * 0x20), "size": 0x10}
+    for index in range(5000)
+]}
+scale_resolver = FunctionTargetIndex(scale_raw)
+for _ in range(1000):
+    assert scale_resolver.resolve_call_instruction({
+        "mnemonic": "CALL", "resolved_target": "fn_04999",
+    }) == "fn_04999"
+for _ in range(1000):
+    assert scale_resolver.resolve_call_instruction({
+        "mnemonic": "CALL", "operands": "[RAX]",
+    }) is None
+scale_metrics = scale_resolver.metrics()
+assert scale_metrics["instruction_resolution_attempt_count"] == 2000
+assert scale_metrics["exact_symbol_hit_count"] == 1000
+assert scale_metrics["decorated_fallback_scan_count"] == 1
+assert scale_metrics["decorated_fallback_cache_hit_count"] == 999
+assert scale_metrics["unresolved_instruction_count"] == 1000
 
 # ── Schema version ────────────────────────────────────────────────────────────
 # README and docs/FRIDASCOPE_INTEGRATION.md both claimed v3 while the code
@@ -46,6 +93,10 @@ assert out["engine"]["rule_pack_version"] == RULE_PACK["version"]
 assert out["engine"]["rule_pack_content_sha256"] == RULE_PACK["content_sha256"]
 assert all(item.get("evidence_scope") for item in out["findings"])
 assert out["raw_stats"]["api_count"] == len(out["api_index"])
+resolution_metrics = out["performance_metrics"]["call_transition_resolution"]
+assert resolution_metrics["strategy"] == "indexed_exact_address_memoized_fallback"
+assert resolution_metrics["function_count"] == out["raw_stats"]["function_count"]
+assert resolution_metrics["instruction_resolution_attempt_count"] >= len(out["call_transitions"])
 
 explicit_profile_rules = {
     rule["id"]: rule["evidence_profiles"] for rule in RULES
@@ -502,6 +553,16 @@ observable_result = enrich(regression_raw(
         {"address": "0x500720", "value": "UnhandledExceptionFilter", "xrefs": [{"from": "0x4000a0", "function": "main", "type": "DATA"}]},
         {"address": "0x500730", "value": "CreateToolhelp32Snapshot", "xrefs": [{"from": "0x4000b0", "function": "main", "type": "DATA"}]},
         {"address": "0x500740", "value": "GetSystemWow64DirectoryA", "xrefs": [{"from": "0x4000c0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500750", "value": "https://%s.example.com/%08x", "xrefs": [{"from": "0x4000d0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500760", "value": "Global\\agent-%08x", "xrefs": [{"from": "0x4000e0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500770", "value": "https://api.github.com/repos/example", "xrefs": [{"from": "0x4000f0", "function": "main", "type": "DATA"}]},
+        {"address": "0x500780", "value": "http://www.google.com/webhp", "xrefs": [{"from": "0x400100", "function": "main", "type": "DATA"}]},
+        {"address": "0x500790", "value": "%08Xce.dll", "xrefs": [{"from": "0x400110", "function": "main", "type": "DATA"}]},
+        {"address": "0x5007a0", "value": "whh98%s.ocx", "xrefs": [{"from": "0x400120", "function": "main", "type": "DATA"}]},
+        {"address": "0x600000", "value": "FileVersion", "section": ".rsrc", "xrefs": []},
+        {"address": "0x600020", "value": "14.8.1.6", "section": ".rsrc", "xrefs": []},
+        {"address": "0x600080", "value": "ProductVersion", "section": ".rsrc", "xrefs": []},
+        {"address": "0x6000a0", "value": "13.9.6.11", "section": ".rsrc", "xrefs": []},
     ],
 ))
 observables = observable_result["observables"]
@@ -522,6 +583,24 @@ assert not any(
     for row in observables
 ), "plain API identifiers must never be classified as Base64"
 assert observable_result["raw_stats"]["observable_count"] == len(observables)
+assert any(row["kind"] == "url_template" and row["role"] == "template" for row in observables)
+assert any(row["kind"] == "dga_template_candidate" and row["role"] == "template" for row in observables)
+assert any(row["kind"] == "mutex_template" and row["role"] == "template" for row in observables)
+assert any(row["role"] == "connectivity_probe" and row["confidence"] <= 35 for row in observables)
+dual_use = next(row for row in observables if row["value"] == "https://api.github.com/repos/example")
+assert dual_use["role"] == "ioc" and dual_use["dual_use_service"] is True
+assert not any(
+    "google.com/webhp" in str(row.get("value") or "")
+    for values in observable_result["iocs"].values() for row in values
+)
+assert not any(
+    row["kind"] == "dga_template_candidate" and row["value"] in {"%08Xce.dll", "whh98%s.ocx"}
+    for row in observables
+), "formatted PE/OCX filenames are not internet/DGA templates"
+for version in ("14.8.1.6", "13.9.6.11"):
+    row = next(item for item in observables if item["value"] == version)
+    assert row["kind"] == "version_resource_value" and row["role"] == "metadata"
+    assert not any(version == item.get("value") for item in observable_result["iocs"]["ips"])
 
 
 def direct_calls(function_name, base, apis):
@@ -529,6 +608,147 @@ def direct_calls(function_name, base, apis):
         {"address": hex(base + index * 0x10), "function": function_name, "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": api, "resolved_api": api, "operands": api, "raw_pcode": []}
         for index, api in enumerate(apis)
     ]
+
+
+# Go toolchain scope is multi-signal and language-aware. Recovered package
+# names make runtime/user separation reliable enough to prioritize main/module
+# functions, while import and C-string channels remain honestly low.
+go_functions = [
+    fn("main.main", "0x430000"),
+    fn("github.com/example/agent.run", "0x430100"),
+    fn("runtime.main", "0x431000"),
+    fn("runtime.morestack", "0x431100"),
+    fn("runtime.newproc", "0x431200"),
+    fn("runtime.mallocgc", "0x431300"),
+    fn("runtime.growslice", "0x431400"),
+    fn("runtime.memmove", "0x431500"),
+    fn("internal/abi.Kind.String", "0x431600"),
+    fn("syscall.SyscallN", "0x431700"),
+    fn("net/http.(*Client).Do", "0x431800"),
+]
+go_raw = regression_raw(go_functions, strings=[
+    {"address": "0x440000", "value": "runtime.main"},
+    {"address": "0x440020", "value": "GOMAXPROCS"},
+])
+go_raw["pe_metadata"] = {"toolchain_signals": {"go": {
+    "build_id_present": True,
+    "validated_pclntab_headers": [{"version_family": "go1.20+"}],
+}}}
+go_raw["sections"] = [
+    {"name": ".text", "entropy": 6.3, "raw_size": 600000, "characteristic_flags": ["code", "execute", "read"]},
+    {"name": "/19", "entropy": 7.99, "raw_size": 160000, "characteristic_flags": ["initialized_data", "discardable", "read"]},
+    {"name": ".symtab", "entropy": 5.2, "raw_size": 120000, "characteristic_flags": ["discardable", "read"]},
+]
+go_result = enrich(go_raw)
+assert go_result["sample_class"]["toolchain"]["name"] == "go"
+assert go_result["sample_class"]["toolchain"]["status"] == "detected"
+assert go_result["sample_class"]["api_visibility_class"] == "low"
+assert go_result["sample_class"]["packing"]["status"] == "not_detected"
+assert go_result["channel_visibility"]["direct_api_calls"]["behavioral_coverage"] == "low"
+assert go_result["channel_visibility"]["plaintext_strings"]["behavioral_coverage"] == "low"
+assert any(item["id"] == "go_static_analysis_channels_limited" for item in go_result["analysis_limitations"])
+go_classes = {item["name"]: item for item in go_result["functions"]}
+assert go_classes["main.main"]["code_class"] == "user_code"
+assert go_classes["github.com/example/agent.run"]["code_class"] == "user_code"
+assert go_classes["runtime.main"]["code_class"] == "compiler_runtime"
+assert go_classes["net/http.(*Client).Do"]["code_class"] == "compiler_runtime"
+assert "go_runtime_symbol" in go_classes["runtime.main"]["code_classification"]["sources"]
+
+not_go = enrich(regression_raw(
+    [fn("main", "0x432000")],
+    strings=[{"address": "0x442000", "value": "go to settings"}],
+))
+assert not_go["sample_class"]["toolchain"]["name"] == "unknown"
+assert not_go["functions"][0]["code_class"] == "user_code"
+
+go_api_targets = [
+    "os/exec.Command", "os/exec.(*Cmd).Run", "net/http.NewRequest",
+    "net/http.(*Client).Do", "os.WriteFile", "syscall.SyscallN",
+]
+go_api_functions = [fn("main.run", "0x433000", callees=go_api_targets)] + [
+    fn(name, "0x%x" % (0x434000 + index * 0x100))
+    for index, name in enumerate(go_api_targets)
+]
+go_api_instructions = [
+    {
+        "address": "0x%x" % (0x433010 + index * 0x10), "function": "main.run",
+        "mnemonic": "CALL", "flow_type": "UNCONDITIONAL_CALL",
+        "control_transfer_target": target, "resolved_target": target, "operands": target,
+    }
+    for index, target in enumerate(go_api_targets)
+]
+go_api_raw = regression_raw(go_api_functions, instructions=go_api_instructions)
+go_api_raw["pe_metadata"] = {"toolchain_signals": {"go": {
+    "build_info_present": True,
+    "validated_pclntab_headers": [{"version_family": "go1.20+"}],
+}}}
+go_api_result = enrich(go_api_raw)
+go_rule_ids = {item["rule_id"] for item in go_api_result["findings"]}
+assert {"go_process_execution", "go_http_request", "go_file_write"} <= go_rule_ids
+assert go_api_result["channel_visibility"]["go_named_library_calls"]["behavioral_coverage"] == "partial"
+language_index = {item["api"]: item for item in go_api_result["language_api_index"]}
+assert language_index["go:os/exec.Command"]["behavior_trigger"] is False
+assert language_index["go:net/http.NewRequest"]["behavior_trigger"] is False
+assert language_index["go:syscall.Dispatch"]["behavior_trigger"] is False
+assert language_index["go:os/exec.(*Cmd).Execute"]["behavior_trigger"] is True
+assert {item["api"] for item in go_api_result["api_index"]} == {
+    "go:os/exec.(*Cmd).Execute", "go:net/http.(*Client).Do", "go:os.WriteFile",
+}
+for rule_id in ("go_process_execution", "go_http_request", "go_file_write"):
+    finding = next(item for item in go_api_result["findings"] if item["rule_id"] == rule_id)
+    assert finding["evidence_scope"] == "intraprocedural_direct"
+    assert finding["evidence_calls"] and finding["evidence_calls"][0]["source"] == "go_language_api_call"
+
+# Construction is not execution/network I/O, and runtime-internal calls are not
+# promoted merely because their target is a known Go behavior boundary.
+go_negative_functions = [
+    fn("main.prepare", "0x435000", callees=["os/exec.Command", "net/http.NewRequest"]),
+    fn("os/exec.Command", "0x436000"), fn("net/http.NewRequest", "0x437000"),
+    fn("net/http.internal", "0x438000", callees=["net/http.(*Client).Do"]),
+    fn("net/http.(*Client).Do", "0x439000"),
+]
+go_negative_raw = regression_raw(go_negative_functions, instructions=[
+    {"address": "0x435010", "function": "main.prepare", "mnemonic": "CALL", "flow_type": "UNCONDITIONAL_CALL", "control_transfer_target": "os/exec.Command", "resolved_target": "os/exec.Command", "operands": "os/exec.Command"},
+    {"address": "0x435020", "function": "main.prepare", "mnemonic": "CALL", "flow_type": "UNCONDITIONAL_CALL", "control_transfer_target": "net/http.NewRequest", "resolved_target": "net/http.NewRequest", "operands": "net/http.NewRequest"},
+    {"address": "0x438010", "function": "net/http.internal", "mnemonic": "CALL", "flow_type": "UNCONDITIONAL_CALL", "control_transfer_target": "net/http.(*Client).Do", "resolved_target": "net/http.(*Client).Do", "operands": "net/http.(*Client).Do"},
+])
+go_negative_raw["pe_metadata"] = go_api_raw["pe_metadata"]
+go_negative_result = enrich(go_negative_raw)
+assert not any(item["rule_id"].startswith("go_") for item in go_negative_result["findings"])
+assert {item["api"] for item in go_negative_result["language_api_index"]} == {
+    "go:os/exec.Command", "go:net/http.NewRequest",
+}
+assert all(item["behavior_trigger"] is False for item in go_negative_result["language_api_index"])
+
+vendor_raw = regression_raw([fn("main.main", "0x43a000"), fn("github.com/acme/app/vendor/lib.Run", "0x43a100")])
+vendor_raw["pe_metadata"] = go_api_raw["pe_metadata"]
+vendor_result = enrich(vendor_raw)
+assert next(item for item in vendor_result["functions"] if "/vendor/" in item["name"])["code_class"] == "compiler_runtime"
+
+go_reference = json.loads((ROOT / "benchmarks" / "clean_go" / "reference-manifest.json").read_text(encoding="utf-8"))
+assert go_reference["schema_version"] == "fridascope.clean_go_reference_manifest.v1"
+assert go_reference["build_environment"] == {
+    "GOARCH": "amd64", "GOAMD64": "v1", "CGO_ENABLED": "0", "GOTOOLCHAIN": "local",
+    "GOFLAGS": "", "GOEXPERIMENT": "", "GOENV": "off",
+}
+source_hashes = {
+    path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in (ROOT / "benchmarks" / "clean_go").glob("*.go")
+}
+for case in go_reference["cases"]:
+    source_name = (
+        "hello.go" if case["id"].endswith("hello")
+        else "gated_behavior.go" if case["id"].endswith("gated")
+        else "stdlib_activity.go"
+    )
+    assert case["source_sha256"] == source_hashes[source_name]
+
+exporter_source = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_text(encoding="utf-8")
+assert exporter_source.index("def apply_go_runtime_classification") < exporter_source.index("def select_deep_analysis_candidates")
+assert exporter_source.index("apply_go_runtime_classification(root)") < exporter_source.index("selected_deep_functions = select_deep_analysis_candidates(root)")
+assert '"analysis_environment": export_analysis_environment()' in exporter_source
+assert '"deep_candidates_before_runtime_filter"' in exporter_source
+assert '"deep_runtime_excluded_candidates"' in exporter_source
 
 
 discovery = enrich(regression_raw(
@@ -571,6 +791,59 @@ assert crt_finding["finding_scope"] == "runtime_context"
 assert crt_finding["severity"] == "info" and crt_finding["exclude_from_rollups"] is True
 assert crt_resolver["executive_summary"]["top_behaviors"] == []
 assert crt_resolver["api_index"] == [], "compiler-runtime APIs must not pollute the user-code API index"
+
+expanded_crt_names = [
+    "_InitMultipleMonitorStubs", "__is_LFH_enabled", "__encode_pointer", "__decode_pointer",
+    "__initptd", "__mtinit", "__ms_p5_mp_test_fdiv", "___crtMessageBoxA",
+    "lock_fhandle", "seh_filter_exe", "_EH4_CallFilterFunc",
+]
+expanded_crt = enrich(regression_raw([
+    fn(name, "0x%x" % (0x401300 + index * 0x10), ["LoadLibraryW", "GetProcAddress"])
+    for index, name in enumerate(expanded_crt_names)
+]))
+assert all(item["code_class"] == "compiler_runtime" for item in expanded_crt["functions"])
+assert expanded_crt["api_index"] == []
+
+crt_api_pollution = enrich(regression_raw([
+    fn("main", "0x401200", ["doserrno", "LocaleUpdate", "fileno", "acrt_call_reportfault", "CreateFileW"])
+]))
+assert crt_api_pollution["api_index"] == [{"api": "CreateFileW", "function_count": 1}]
+
+drtg_regression = enrich(regression_raw(
+    [
+        fn("context_probe", "0x402000"),
+        fn("timing_probe", "0x403000", ["NtYieldExecution"]),
+        fn("exception_probe", "0x404000"),
+    ],
+    strings=[
+        {"address": "0x500000", "value": "ZwGetContextThread", "function": "context_probe"},
+        {"address": "0x500100", "value": "%s-TryExcept", "function": "exception_probe"},
+    ],
+    instructions=[
+        {"address": "0x402010", "function": "context_probe", "mnemonic": "CALL", "flow_type": "COMPUTED_CALL", "operands": "dword ptr [0x500200]"},
+        {"address": "0x403010", "function": "timing_probe", "mnemonic": "CALL", "flow_type": "UNCONDITIONAL_CALL", "resolved_api": "NtYieldExecution", "resolved_target": "NtYieldExecution"},
+        {"address": "0x404010", "function": "exception_probe", "mnemonic": "INT3", "flow_type": "TERMINATOR", "operands": ""},
+    ],
+))
+assert any(item["rule_id"] == "thread_context_anti_debug" for item in drtg_regression["findings"])
+assert any(item["rule_id"] == "timing_yield_evasion" for item in drtg_regression["findings"])
+assert any(item["rule_id"] == "seh_control_flow_evasion" for item in drtg_regression["findings"])
+
+partial_confidence = [{
+    "id": "process_injection:interprocedural:root", "confidence": 86,
+    "confidence_model": {
+        "parameter_or_return_link": True, "required_group_count": 4,
+        "parameter_linked_group_count": 1, "final_confidence": 86,
+    },
+    "evidence_model": {},
+    "analyst_guidance": {},
+}]
+calibrate_link_coverage_confidence(partial_confidence)
+assert partial_confidence[0]["confidence"] == 80
+assert partial_confidence[0]["confidence_model"]["factors"][0]["factor"] == "partial_parameter_link_coverage"
+assert partial_confidence[0]["evidence_model"]["confidence_reason"] == partial_confidence[0]["confidence_reason"]
+calibrate_link_coverage_confidence(partial_confidence)
+assert partial_confidence[0]["confidence"] == 80, "confidence calibration must be idempotent"
 
 dropper = enrich(regression_raw([
     fn("drop_resource", "0x402000", ["FindResourceA", "LoadResource", "SizeofResource", "CreateFileA", "WriteFile"])
@@ -637,6 +910,93 @@ assert return_finding["confidence_model"]["parameter_or_return_link"] is True
 assert return_finding["confidence_model"]["parameter_chain_depth"] == 1
 assert return_finding["evidence_scope"] == "hybrid_partial_parameter"
 assert return_finding["legacy_evidence_scope"] == "bounded_interprocedural_parameter"
+
+# Bounded return-to-argument propagation: a helper return stored in one exact
+# stack slot and loaded into a later helper argument can connect retrieval to
+# materialization. Process launch remains topology evidence; the value link is
+# deliberately required to cover at least two rule groups.
+download_functions = [
+    fn("download_root", "0x405600", callees=["fetch_payload", "write_payload", "launch_payload"]),
+    fn("fetch_payload", "0x405700", ["InternetReadFile"]),
+    {**fn("write_payload", "0x405800", ["WriteFile"]), "parameters": [{"ordinal": 0, "name": "payload"}]},
+    fn("launch_payload", "0x405900", ["CreateProcessA"]),
+]
+download_instructions = [
+    {"address": "0x405610", "function": "download_root", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "fetch_payload", "raw_pcode": []},
+    {"address": "0x405640", "function": "download_root", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "write_payload", "raw_pcode": []},
+    {"address": "0x405650", "function": "download_root", "mnemonic": "CALL", "flow_type": "CALL", "resolved_target": "launch_payload", "raw_pcode": []},
+    *direct_calls("fetch_payload", 0x405710, ["InternetReadFile"]),
+    *direct_calls("write_payload", 0x405810, ["WriteFile"]),
+    *direct_calls("launch_payload", 0x405910, ["CreateProcessA"]),
+]
+download_return = {
+    "id": "def:download_root:0x405610:0:unique:0x100:4", "space": "unique", "offset": "0x100", "size": 4,
+    "identity_quality": "definition_site", "def_pcode_op": "0x405610:0",
+}
+download_slot = {
+    "id": "ast:download_root:7001:stack:0xffffffd0:4", "space": "stack", "offset": "0xffffffd0", "size": 4,
+    "identity_quality": "ssa_unique", "ssa_unique_id": 7001, "def_pcode_op": "0x405620:0",
+}
+download_loaded = {
+    "id": "def:download_root:0x405630:0:unique:0x120:4", "space": "unique", "offset": "0x120", "size": 4,
+    "identity_quality": "definition_site", "def_pcode_op": "0x405630:0",
+}
+download_functions[0]["high_pcode"] = [
+    {"id": "0x405610:0", "address": "0x405610", "mnemonic": "CALL", "output": download_return, "inputs": [{"id": "target:fetch_payload"}]},
+    {"id": "0x405620:0", "address": "0x405620", "mnemonic": "STORE", "output": None, "inputs": [{"id": "space:stack"}, download_slot, download_return]},
+    {"id": "0x405630:0", "address": "0x405630", "mnemonic": "LOAD", "output": download_loaded, "inputs": [{"id": "space:stack"}, download_slot]},
+    {"id": "0x405640:0", "address": "0x405640", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:write_payload"}, download_loaded]},
+    {"id": "0x405650:0", "address": "0x405650", "mnemonic": "CALL", "output": None, "inputs": [{"id": "target:launch_payload"}]},
+]
+download_functions[0]["high_pcode_complete"] = True
+download_functions[1]["high_pcode"] = [{
+    "id": "0x405710:0", "address": "0x405710", "mnemonic": "CALL", "output": None,
+    "inputs": [{"id": "target:InternetReadFile"}],
+}]
+download_functions[1]["high_pcode_complete"] = True
+payload_parameter = {
+    "id": "input-symbol:write_payload:1:register:0x20:4", "space": "register", "offset": "0x20", "size": 4,
+    "kind": "register", "is_register": True, "is_input": True, "identity_quality": "high_symbol",
+    "high_symbol_id": 1, "high_name": "payload",
+}
+download_functions[2]["high_pcode"] = [{
+    "id": "0x405810:0", "address": "0x405810", "mnemonic": "CALL", "output": None,
+    "inputs": [{"id": "target:WriteFile"}, payload_parameter],
+}]
+download_functions[2]["high_pcode_complete"] = True
+download_functions[3]["high_pcode"] = [{
+    "id": "0x405910:0", "address": "0x405910", "mnemonic": "CALL", "output": None,
+    "inputs": [{"id": "target:CreateProcessA"}],
+}]
+download_functions[3]["high_pcode_complete"] = True
+download_result = enrich(regression_raw(download_functions, instructions=download_instructions))
+download_finding = next(
+    item for item in download_result["findings"]
+    if item["rule_id"] == "download_execute" and item["function"] == "download_root"
+)
+return_argument_rows = download_result["pcode_analysis"]["internal_return_argument_uses"]
+assert len(return_argument_rows) == 1
+assert return_argument_rows[0]["carrier_kind"] == "stack_local"
+assert return_argument_rows[0]["chain_depth"] == 2
+assert download_result["pipeline"]["capabilities"]["bounded_return_to_argument_flow"] is True
+assert download_finding["return_evidence"]
+assert download_finding["confidence_model"]["parameter_or_return_link"] is True
+assert download_finding["chain_depth"] == 2
+assert download_finding["return_evidence"][0]["linked_rule_group_indexes"] == [0, 1]
+assert any(node["kind"] == "value_carrier" for node in download_result["evidence_graph"]["nodes"])
+
+# Negative fixture: two prior writes to the same carrier make the reaching
+# definition ambiguous, so no return-to-argument evidence or high chain exists.
+ambiguous_functions = json.loads(json.dumps(download_functions))
+ambiguous_functions[0]["high_pcode"].insert(2, {
+    "id": "0x405628:0", "address": "0x405628", "mnemonic": "STORE", "output": None,
+    "inputs": [{"id": "space:stack"}, download_slot, download_return],
+})
+ambiguous_result = enrich(regression_raw(ambiguous_functions, instructions=download_instructions))
+assert ambiguous_result["pcode_analysis"]["internal_return_argument_uses"] == []
+assert ambiguous_result["pipeline"]["capabilities"]["bounded_return_to_argument_flow"] is False
+assert not any(item["rule_id"] == "download_execute" for item in ambiguous_result["findings"]), \
+    "an ambiguous carrier must not satisfy the parameter-sensitive downloader rule"
 
 composite_instructions = direct_calls(
     "evasion_hub", 0x405310,
@@ -903,8 +1263,9 @@ assert 0.0 <= constant_percent <= 100.0
 
 exporter_source = (ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py").read_text(encoding="utf-8")
 assert exporter_source.index("def runtime_support_reasons") < exporter_source.index("def select_deep_analysis_candidates")
-assert '"status": "excluded_runtime_support"' in exporter_source
-assert exporter_source.index('name in runtime_names') < exporter_source.index('selected = ranked[:limit]'), \
+# Candidate/exclusion behavior, including the negative thunk case, is exercised
+# by tests/test_deep_budget.py rather than inferred from a source-code token.
+assert exporter_source.index('function_key in runtime_ids') < exporter_source.index('selected = ranked[:limit]'), \
     "runtime/library filtering must happen before the adaptive High P-code cap"
 assert "adaptive_deep_function_limit" in exporter_source
 assert "coverage_of_all_functions_percent" in exporter_source
@@ -926,6 +1287,7 @@ session_payload = {
     "rule_assessability": out["rule_assessability"], "behavior_rollups": out["behavior_rollups"],
     "finding_instances": out["finding_instances"], "findings": out["findings"],
     "observables": out["observables"], "breakpoint_candidates": out["breakpoint_candidates"],
+    "language_api_index": out["language_api_index"],
 }
 FridaScopeSessionV2.model_validate(session_payload)
 try:
@@ -940,6 +1302,7 @@ session_export_source = frontend_source[session_start : frontend_source.index("d
 assert "fridascope.session.v2" in session_export_source and "source_schema_version" in session_export_source
 assert "capture_provenance" in session_export_source
 assert "rule_pack_content_sha256" in session_export_source and "rule_pack_version" in session_export_source
+assert "language_api_index" in session_export_source
 assert "instructions:" not in session_export_source
 assert out["behavior_rollups"] and out["behavior_rollups"][0]["anchor_finding_id"]
 assert out["channel_visibility"]["direct_api_calls"]["parse_integrity"] == "reliable"

@@ -52,6 +52,7 @@ class PipelineCapabilities(BaseModel):
     interprocedural_data_flow: bool = False
     bounded_interprocedural_parameter_flow: bool = False
     internal_return_flow: bool = False
+    bounded_return_to_argument_flow: bool = False
     dynamic_evidence: bool = False
 
 class StaticPipeline(BaseModel):
@@ -73,6 +74,7 @@ class PcodeStats(BaseModel):
     parameter_binding_count: int = 0
     function_parameter_use_count: int = 0
     internal_return_use_count: int = 0
+    internal_return_argument_use_count: int = 0
     origin_count: int = 0
     origin_kind_counts: Dict[str, int] = Field(default_factory=dict)
     constant_origin_percent: float = 0.0
@@ -86,6 +88,7 @@ class PcodeAnalysis(BaseModel):
     interprocedural_parameter_bindings: List[Dict[str, Any]] = Field(default_factory=list)
     function_parameter_uses: List[Dict[str, Any]] = Field(default_factory=list)
     internal_return_uses: List[Dict[str, Any]] = Field(default_factory=list)
+    internal_return_argument_uses: List[Dict[str, Any]] = Field(default_factory=list)
     shared_value_evidence: List[Dict[str, Any]] = Field(default_factory=list)
     identity_collisions: List[Dict[str, Any]] = Field(default_factory=list)
     stats: PcodeStats
@@ -98,6 +101,7 @@ class EvidenceGraphStats(BaseModel):
     value_origin_node_count: int = 0
     internal_call_node_count: int = 0
     function_parameter_node_count: int = 0
+    value_carrier_node_count: int = 0
 
 class EvidenceGraph(BaseModel):
     nodes: List[Dict[str, Any]] = Field(default_factory=list)
@@ -107,6 +111,10 @@ class EvidenceGraph(BaseModel):
 class SemanticDisasmResult(BaseModel):
     schema_version: str
     capture_provenance: str = "unknown"
+    analysis_environment: Dict[str, Any] = Field(default_factory=dict)
+    analyzer_observations: Dict[str, Any] = Field(default_factory=dict)
+    analyzer_outcomes: Dict[str, Any] = Field(default_factory=dict)
+    symbol_recovery: Dict[str, Any] = Field(default_factory=dict)
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any] = Field(default_factory=dict)
     sample: SampleInfo
@@ -135,6 +143,7 @@ class SemanticDisasmResult(BaseModel):
     imports: List[Dict[str, Any]] = Field(default_factory=list)
     exports: List[Dict[str, Any]] = Field(default_factory=list)
     api_index: List[Dict[str, Any]] = Field(default_factory=list)
+    language_api_index: List[Dict[str, Any]] = Field(default_factory=list)
     basic_blocks: Dict[str, Any] = Field(default_factory=dict)
     strings: List[Dict[str, Any]] = Field(default_factory=list)
     observables: List[Dict[str, Any]] = Field(default_factory=list)
@@ -153,6 +162,7 @@ class SemanticDisasmResult(BaseModel):
     pcode_analysis: PcodeAnalysis
     evidence_graph: EvidenceGraph
     breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
+    performance_metrics: Dict[str, Any] = Field(default_factory=dict)
     raw_stats: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -162,6 +172,10 @@ class FridaScopeSessionV2(BaseModel):
     schema_version: Literal["fridascope.session.v2"]
     source_schema_version: str
     capture_provenance: str
+    analysis_environment: Dict[str, Any] = Field(default_factory=dict)
+    analyzer_observations: Dict[str, Any] = Field(default_factory=dict)
+    analyzer_outcomes: Dict[str, Any] = Field(default_factory=dict)
+    symbol_recovery: Dict[str, Any] = Field(default_factory=dict)
     engine: Dict[str, Any]
     rule_pack: Dict[str, Any]
     sample: SampleInfo
@@ -176,6 +190,7 @@ class FridaScopeSessionV2(BaseModel):
     findings: List[Finding] = Field(default_factory=list)
     breakpoint_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     export_mode: Optional[str] = None
+    export_budget: Dict[str, Any] = Field(default_factory=dict)
     pipeline: Optional[StaticPipeline] = None
     deep_analysis: Dict[str, Any] = Field(default_factory=dict)
     export_warnings: List[Dict[str, Any]] = Field(default_factory=list)
@@ -191,3 +206,4 @@ class FridaScopeSessionV2(BaseModel):
     iocs: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
     ioc_function_map: List[Dict[str, Any]] = Field(default_factory=list)
     api_index: List[Dict[str, Any]] = Field(default_factory=list)
+    language_api_index: List[Dict[str, Any]] = Field(default_factory=list)

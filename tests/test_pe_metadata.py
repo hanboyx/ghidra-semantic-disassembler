@@ -54,6 +54,12 @@ def build_fixture() -> bytes:
     payload = b"CFGDATA"
     struct.pack_into("<IIII", data, resource + 0x60, 0x1120, len(payload), 0, 0)
     data[0x320:0x320 + len(payload)] = payload
+    # Structurally valid Go 1.20+ pclntab header and independent build metadata.
+    # marker. The detector must validate the header bytes, not only the magic.
+    struct.pack_into("<I", data, 0x340, 0xFFFFFFF1)
+    data[0x344:0x348] = b"\x00\x00\x01\x08"
+    data[0x360:0x36C] = b"Go build ID:"
+    data[0x380:0x38E] = b"\xff Go buildinf:"
     return bytes(data) + b"OVERLAY-DATA"
 
 
@@ -79,6 +85,21 @@ with tempfile.TemporaryDirectory() as folder:
     assert result["overlay"]["present"] is True
     assert result["overlay"]["size"] == len(b"OVERLAY-DATA")
     assert result["overlay"]["sha256"] == hashlib.sha256(b"OVERLAY-DATA").hexdigest()
+    go = result["toolchain_signals"]["go"]
+    assert go["build_id_present"] is True
+    assert go["build_info_present"] is True
+    assert go["validated_pclntab_headers"][0]["version_family"] == "go1.20+"
+
+    malformed_go = Path(folder) / "malformed-go.exe"
+    malformed = bytearray(build_fixture())
+    malformed[0x344:0x348] = b"NOPE"
+    malformed[0x360:0x36C] = b"not a marker"
+    malformed[0x380:0x38E] = b"not build info"
+    malformed_go.write_bytes(malformed)
+    malformed_result = parse_pe_metadata(malformed_go)
+    assert malformed_result["toolchain_signals"]["go"]["validated_pclntab_headers"] == []
+    assert malformed_result["toolchain_signals"]["go"]["build_id_present"] is False
+    assert malformed_result["toolchain_signals"]["go"]["build_info_present"] is False
 
     invalid = Path(folder) / "invalid.bin"
     invalid.write_bytes(b"not a pe")

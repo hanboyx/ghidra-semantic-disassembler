@@ -22,6 +22,12 @@ MAX_RESOURCE_NODES = 4096
 MAX_RESOURCE_DEPTH = 8
 MAX_TLS_CALLBACKS = 256
 PREVIEW_BYTES = 64
+GO_PCLNTAB_MAGICS = {
+    0xFFFFFFFB: "go1.2-1.15",
+    0xFFFFFFFA: "go1.16-1.17",
+    0xFFFFFFF0: "go1.18-1.19",
+    0xFFFFFFF1: "go1.20+",
+}
 
 MACHINES = {
     0x014C: "x86",
@@ -106,6 +112,47 @@ def _blob_facts(blob: bytes) -> Dict[str, Any]:
         "entropy": _entropy(blob),
         "preview_hex": blob[:PREVIEW_BYTES].hex(),
         "preview_truncated": len(blob) > PREVIEW_BYTES,
+    }
+
+
+def _scan_go_toolchain(data: bytes) -> Dict[str, Any]:
+    """Find bounded, structurally validated Go file-level signals.
+
+    The pclntab header validation mirrors Go's debug/gosym checks: magic,
+    two zero padding bytes, valid PC quantum, and 32/64-bit pointer size.
+    This scan is format-independent, so it remains useful for ELF samples.
+    """
+    headers = []
+    for magic, version in GO_PCLNTAB_MAGICS.items():
+        for endian in ("little", "big"):
+            needle = magic.to_bytes(4, endian)
+            start = 0
+            while len(headers) < 8:
+                offset = data.find(needle, start)
+                if offset < 0:
+                    break
+                start = offset + 1
+                if (
+                    offset + 8 <= len(data) and data[offset + 4:offset + 6] == b"\x00\x00"
+                    and data[offset + 6] in (1, 2, 4) and data[offset + 7] in (4, 8)
+                ):
+                    headers.append({
+                        "file_offset": _hex(offset), "magic": _hex(magic),
+                        "version_family": version, "endianness": endian,
+                        "pc_quantum": data[offset + 6], "pointer_size": data[offset + 7],
+                    })
+            if len(headers) >= 8:
+                break
+    build_id_markers = (b"Go build ID:", b"go:buildid")
+    # debug/buildinfo's format-independent magic. Unlike the linker build-ID
+    # note, this is present in both PE and ELF Go executables.
+    build_info_magic = b"\xff Go buildinf:"
+    return {
+        "build_id_present": any(marker in data for marker in build_id_markers),
+        "build_info_present": build_info_magic in data,
+        "validated_pclntab_headers": headers,
+        "scan_bounded": True,
+        "max_reported_pclntab_headers": 8,
     }
 
 
@@ -267,6 +314,7 @@ def parse_pe_metadata(path: Path) -> Dict[str, Any]:
         "resources": [],
         "tls_callbacks": [],
         "overlay": {"present": False, "size": 0},
+        "toolchain_signals": {},
     }
     try:
         if not sample.is_file():
@@ -274,6 +322,7 @@ def parse_pe_metadata(path: Path) -> Dict[str, Any]:
         if result["file_size"] > MAX_FILE_SIZE:
             raise PEFormatError("file exceeds bounded PE parser limit")
         data = sample.read_bytes()
+        result["toolchain_signals"] = {"go": _scan_go_toolchain(data)}
         if len(data) < 64 or data[:2] != b"MZ":
             raise PEFormatError("missing DOS MZ signature")
         pe_offset = _u32(data, 0x3C)
@@ -393,4 +442,3 @@ def parse_pe_metadata(path: Path) -> Dict[str, Any]:
     except (OSError, PEFormatError, struct.error) as exc:
         result["warnings"] = [str(exc)]
     return result
-

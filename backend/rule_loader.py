@@ -57,6 +57,11 @@ def load_rule_pack(path: Path) -> Dict[str, Any]:
                 raise ValueError("composite rule %s has insufficient independent families" % rule["id"])
             if int(rule.get("min_strong_contributors") or 1) > len(set(contributors)):
                 raise ValueError("composite rule %s has an impossible strong-contributor threshold" % rule["id"])
+        elif not rule["groups"]:
+            if not (rule.get("string_regex") and rule.get("hints")):
+                raise ValueError(
+                    "rule %s without API groups must require both string_regex and instruction hints" % rule["id"]
+                )
         elif not all(isinstance(group, list) and group for group in rule["groups"]):
             raise ValueError("rule %s has an invalid API group" % rule["id"])
         group_ids = rule.get("group_ids") or ["operation_%d" % (index + 1) for index in range(len(rule["groups"]))]
