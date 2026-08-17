@@ -58,6 +58,11 @@ python runner/run_ghidra_export.py `
   --preflight-only
 ```
 
+Preflight reports `ghidra_version_below_validated_go_baseline` when an
+environment is internally runnable but older than the project's Ghidra 12.1.2
+Go-analysis reference. This remains a warning for non-Go compatibility; it is
+not permission to interpret limited Go recovery as a clean result.
+
 Complete raw exports are cached by sample hash, Ghidra/JDK/Jython identity,
 analyzer profile, export mode, exporter dependency tree, and telemetry-parser
 hash. Enrichment always reruns, so rule changes do not require Ghidra. Partial
@@ -94,6 +99,13 @@ Thunks and compiler/runtime support are explicit exclusions and never inflate
 the skipped-priority denominator.
 Runner timeouts still terminate the complete Ghidra process group, preventing
 orphan Java/decompiler processes from keeping a job stuck after timeout.
+The API applies an independent hard watchdog over the Ghidra budget, bounded
+semantic-enrichment budget, and a short cleanup grace period. Progress up to
+81% denotes the Ghidra time budget, 82-90% denotes checkpoint finalization or
+semantic enrichment, and 91% denotes watchdog cleanup. These values are
+time-budget estimates, not claimed Ghidra completion telemetry. A runner that
+survives the combined deadline is terminated TERM-to-KILL and reported as
+`analysis_watchdog_timeout` instead of remaining indefinitely at 82%.
 
 For REMnux, start the backend with a JVM heap appropriate to the VM and a longer
 analysis timeout, for example:

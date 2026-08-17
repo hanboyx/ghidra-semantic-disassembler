@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .exporters import AI_CORPUS_SCHEMA_VERSION, build_ai_corpus_zip, corpus_filename
+from runner.execution_support import analysis_progress, analysis_watchdog_budget
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "runner" / "run_ghidra_export.py"
@@ -41,6 +42,8 @@ MAX_UPLOAD_BYTES = _env_int("GHIDRA_MAX_UPLOAD_BYTES", 256 * 1024 * 1024, 1024 *
 MAX_JOBS = _env_int("GHIDRA_MAX_JOBS", 128, 8)
 JOB_TTL_SECONDS = _env_int("GHIDRA_JOB_TTL_SECONDS", 3600, 300)
 MAX_CONCURRENT_ANALYSES = _env_int("GHIDRA_MAX_CONCURRENT_ANALYSES", 1, 1)
+SEMANTIC_ENRICHMENT_TIMEOUT = _env_int("SEMANTIC_ENRICHMENT_TIMEOUT", 900, 120)
+RUNNER_WATCHDOG_GRACE_SECONDS = _env_int("GHIDRA_RUNNER_WATCHDOG_GRACE_SECONDS", 60, 5)
 ALLOW_KEEP_ARTIFACTS = os.environ.get("GHIDRA_ALLOW_KEEP_ARTIFACTS", "0").lower() in {"1", "true", "yes"}
 API_KEY = os.environ.get("GHIDRA_API_KEY", "")
 RESULTS_DIR = Path(tempfile.gettempdir()) / "ghidra-semantic-results"
@@ -90,7 +93,7 @@ def _public_job(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
     return public
 
 
-def _terminate_process_tree(proc: subprocess.Popen) -> None:
+def _terminate_process_tree(proc: subprocess.Popen, force: bool = False, grace_seconds: int = 5) -> None:
     if proc.poll() is not None:
         return
     if os.name == "nt":
@@ -98,9 +101,35 @@ def _terminate_process_tree(proc: subprocess.Popen) -> None:
     else:
         import signal
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
         except ProcessLookupError:
             return
+    if force:
+        return
+    try:
+        proc.wait(timeout=max(1, grace_seconds))
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc, force=True)
+
+
+def _runner_popen(cmd) -> subprocess.Popen:
+    kwargs = {"text": True, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def _bounded_communicate(proc: subprocess.Popen, timeout: int = 10):
+    try:
+        return proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc, force=True)
+        try:
+            return proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            return "", "Process tree did not close its output pipes after forced termination."
 
 
 def _save_upload(upload: UploadFile, destination: Path) -> int:
@@ -173,27 +202,43 @@ def _run_analysis_job(job_id: str, sample_path: Path, tmpdir: Path, ghidra_path:
             _set_job(job_id, status="cancelled", progress=100, message="Analysis cancelled.")
             return
         _set_job(job_id, status="running", progress=8, message="Sample uploaded. Starting Ghidra headless analysis.")
-        popen_kwargs = {"text": True, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-        if os.name == "nt":
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        else:
-            popen_kwargs["start_new_session"] = True
-        proc = subprocess.Popen(cmd, **popen_kwargs)
+        proc = _runner_popen(cmd)
         with JOBS_LOCK:
             JOB_PROCESSES[job_id] = proc
         start = time.time()
-        # Ghidra does not expose fine-grained progress here, so progress is phase/time based.
+        budget = analysis_watchdog_budget(
+            timeout, SEMANTIC_ENRICHMENT_TIMEOUT, RUNNER_WATCHDOG_GRACE_SECONDS,
+        )
+        watchdog_expired = False
+        # These are explicit time-budget phases, not claimed engine telemetry.
         while proc.poll() is None:
             if _get_job(job_id).get("cancel_requested"):
                 _terminate_process_tree(proc)
                 break
             elapsed = time.time() - start
-            estimated = min(82, 12 + int((elapsed / max(timeout, 1)) * 70))
-            _set_job(job_id, progress=estimated, message="Ghidra analysis/export is running.")
+            estimate = analysis_progress(elapsed, budget)
+            if estimate["watchdog_expired"]:
+                watchdog_expired = True
+                _terminate_process_tree(proc)
+                break
+            _set_job(
+                job_id, progress=estimate["progress"], phase=estimate["phase"],
+                message=estimate["message"], elapsed_seconds=estimate["elapsed_seconds"],
+                hard_limit_seconds=estimate["hard_limit_seconds"],
+            )
             time.sleep(1.0)
-        stdout, stderr = proc.communicate()
+        stdout, stderr = _bounded_communicate(proc)
         if _get_job(job_id).get("cancel_requested"):
             _set_job(job_id, status="cancelled", progress=100, message="Analysis cancelled.")
+            return
+        if watchdog_expired:
+            error = _analysis_error(stdout, stderr)
+            error.update({
+                "error": "analysis_watchdog_timeout", "stage": "runner",
+                "configured_budget": budget,
+                "guidance": "The runner exceeded the combined Ghidra, enrichment, and cleanup budgets and its complete process group was terminated.",
+            })
+            _set_job(job_id, status="failed", progress=100, message="Analysis watchdog timeout.", error=error)
             return
         if proc.returncode != 0:
             _set_job(job_id, status="failed", progress=100, message="Analysis failed.", error=_analysis_error(stdout, stderr))
@@ -222,6 +267,8 @@ def health(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
         "ghidra_headless_default": os.environ.get("GHIDRA_HEADLESS", "analyzeHeadless"),
         "export_mode": "standard",
         "analysis_timeout_default": DEFAULT_ANALYSIS_TIMEOUT,
+        "semantic_enrichment_timeout": SEMANTIC_ENRICHMENT_TIMEOUT,
+        "runner_watchdog_grace_seconds": RUNNER_WATCHDOG_GRACE_SECONDS,
     }
 
 
@@ -350,9 +397,23 @@ async def analyze(
         if os.environ.get("GHIDRA_HEADLESS"):
             cmd.extend(["--ghidra", os.environ["GHIDRA_HEADLESS"]])
 
-        proc = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout + 60)
+        budget = analysis_watchdog_budget(
+            timeout, SEMANTIC_ENRICHMENT_TIMEOUT, RUNNER_WATCHDOG_GRACE_SECONDS,
+        )
+        proc = _runner_popen(cmd)
+        try:
+            stdout, stderr = proc.communicate(timeout=budget["hard_limit_seconds"])
+        except subprocess.TimeoutExpired:
+            _terminate_process_tree(proc)
+            stdout, stderr = _bounded_communicate(proc)
+            detail = _analysis_error(stdout, stderr)
+            detail.update({
+                "error": "analysis_watchdog_timeout", "stage": "runner",
+                "configured_budget": budget,
+            })
+            raise HTTPException(status_code=504, detail=detail)
         if proc.returncode != 0:
-            raise HTTPException(status_code=500, detail=_analysis_error(proc.stdout, proc.stderr))
+            raise HTTPException(status_code=500, detail=_analysis_error(stdout, stderr))
         result = json.loads(out_path.read_text(encoding="utf-8"))
         if keep_artifacts:
             result.setdefault("artifacts", {})["workdir"] = str(tmpdir)

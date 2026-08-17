@@ -12,12 +12,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from runner.execution_support import (
+    analysis_progress,
+    analysis_watchdog_budget,
     analyzer_outcomes,
     cache_key_material,
     dependency_tree_hash,
     inspect_ghidra_environment,
     load_raw_cache,
     raw_cache_key,
+    resolve_launcher,
     store_raw_cache,
     symbol_recovery,
 )
@@ -68,6 +71,7 @@ with tempfile.TemporaryDirectory() as temporary:
         preflight = inspect_ghidra_environment(str(launcher), exporter, "fixture-jdk")
     assert preflight["status"] == "ready"
     assert preflight["ghidra_version"] == "12.1.2"
+    assert preflight["capability_baselines"]["go_analysis"]["status"] == "at_or_above_validated_version"
     assert preflight["jython"]["installed"] is True
     assert preflight["jython"]["version"] == "12.1.2"
     assert preflight["java"]["executable_sha256"] == "e" * 64
@@ -96,6 +100,14 @@ with tempfile.TemporaryDirectory() as temporary:
         failed = inspect_ghidra_environment(str(launcher), exporter, "fixture-jdk")
     assert failed["status"] == "failed"
     assert "jython_extension_not_installed" in failed["failures"]
+
+    properties.write_text("application.version=10.0\napplication.java.min=11\n", encoding="utf-8")
+    java_11 = {**java_ready, "version": "11.0.11", "major": 11, "required_major": 11}
+    with patch("runner.execution_support.inspect_java_environment", return_value=java_11):
+        legacy_go = inspect_ghidra_environment(str(launcher), exporter, "fixture-jdk")
+    assert legacy_go["status"] == "ready"
+    assert "ghidra_version_below_validated_go_baseline" in legacy_go["warnings"]
+    assert legacy_go["capability_baselines"]["go_analysis"]["status"] == "below_validated_baseline"
 
     sample_sha = "a" * 64
     material = cache_key_material(
@@ -193,5 +205,27 @@ try:
 except ValueError as error:
     assert "dot-prefixed" in str(error)
 validate_ghidra_project_workdir(Path("C:/workspace/ghidra-work"))
+
+# The API watchdog independently covers the runner's Ghidra and enrichment
+# budgets. Its negative boundary prevents another infinite 82%-progress job.
+watchdog = analysis_watchdog_budget(1800, 900, 60)
+assert watchdog == {
+    "ghidra_seconds": 1800, "enrichment_seconds": 900,
+    "grace_seconds": 60, "hard_limit_seconds": 2760,
+}
+assert analysis_progress(1799, watchdog)["phase"] == "ghidra_analysis_export"
+assert analysis_progress(1800, watchdog)["phase"] == "checkpoint_or_semantic_enrichment"
+assert analysis_progress(2700, watchdog)["phase"] == "watchdog_grace"
+assert analysis_progress(2759, watchdog)["watchdog_expired"] is False
+assert analysis_progress(2760, watchdog)["watchdog_expired"] is True
+
+# Empty launcher text previously resolved to the current working directory,
+# producing a misleading application-properties error instead of fail-fast.
+for invalid_launcher in ("", str(ROOT)):
+    try:
+        resolve_launcher(invalid_launcher)
+        raise AssertionError("invalid launcher must fail before preflight")
+    except RuntimeError as error:
+        assert "launcher" in str(error).lower()
 
 print("ok")

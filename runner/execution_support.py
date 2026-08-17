@@ -92,13 +92,61 @@ def directory_manifest_hash(root: Optional[Path]) -> Optional[str]:
 
 
 def resolve_launcher(value: str) -> Path:
+    if not str(value or "").strip():
+        raise RuntimeError("Ghidra launcher was not configured. Set GHIDRA_HEADLESS or pass --ghidra.")
     requested = Path(value)
     if requested.exists():
-        return requested.resolve()
+        resolved = requested.resolve()
+        if not resolved.is_file():
+            raise RuntimeError("Ghidra launcher is not a file: %s" % value)
+        return resolved
     located = shutil.which(value)
     if located:
         return Path(located).resolve()
     raise RuntimeError("Ghidra launcher was not found: %s" % value)
+
+
+def analysis_watchdog_budget(
+    analysis_timeout: int, semantic_timeout: int, grace_seconds: int,
+) -> Dict[str, int]:
+    """Mirror the runner's two bounded stages for an independent API watchdog."""
+    ghidra_seconds = max(60, int(analysis_timeout))
+    enrichment_seconds = max(120, min(ghidra_seconds, int(semantic_timeout)))
+    grace = max(5, int(grace_seconds))
+    return {
+        "ghidra_seconds": ghidra_seconds,
+        "enrichment_seconds": enrichment_seconds,
+        "grace_seconds": grace,
+        "hard_limit_seconds": ghidra_seconds + enrichment_seconds + grace,
+    }
+
+
+def analysis_progress(elapsed_seconds: float, budget: Mapping[str, int]) -> Dict[str, Any]:
+    """Return phase-aware estimated progress without claiming engine telemetry."""
+    elapsed = max(0.0, float(elapsed_seconds))
+    ghidra = max(1, int(budget["ghidra_seconds"]))
+    enrichment = max(1, int(budget["enrichment_seconds"]))
+    hard_limit = max(ghidra + enrichment, int(budget["hard_limit_seconds"]))
+    if elapsed < ghidra:
+        progress = min(81, 12 + int((elapsed / ghidra) * 69))
+        phase = "ghidra_analysis_export"
+        message = "Ghidra analysis/export is running."
+    elif elapsed < ghidra + enrichment:
+        progress = min(90, 82 + int(((elapsed - ghidra) / enrichment) * 8))
+        phase = "checkpoint_or_semantic_enrichment"
+        message = "Runner is finalizing a checkpoint or semantic enrichment."
+    else:
+        progress = 91
+        phase = "watchdog_grace"
+        message = "Runner exceeded stage budgets; watchdog cleanup is pending."
+    return {
+        "progress": progress,
+        "phase": phase,
+        "message": message,
+        "elapsed_seconds": round(elapsed, 1),
+        "hard_limit_seconds": hard_limit,
+        "watchdog_expired": elapsed >= hard_limit,
+    }
 
 
 def parse_properties(path: Path) -> Dict[str, str]:
@@ -219,6 +267,9 @@ def inspect_ghidra_environment(
         warnings.append("jython_extension_version_unknown")
     if not version:
         warnings.append("ghidra_version_unknown")
+    go_baseline = "12.1.2"
+    if version and version_tuple(version) < version_tuple(go_baseline):
+        warnings.append("ghidra_version_below_validated_go_baseline")
 
     return {
         "status": "ready" if not failures else "failed",
@@ -231,6 +282,15 @@ def inspect_ghidra_environment(
         },
         "ghidra_root": str(root) if root else None,
         "ghidra_version": version,
+        "capability_baselines": {
+            "go_analysis": {
+                "validated_ghidra_version": go_baseline,
+                "status": (
+                    "below_validated_baseline" if version and version_tuple(version) < version_tuple(go_baseline)
+                    else "at_or_above_validated_version" if version else "unknown"
+                ),
+            },
+        },
         "distribution": {
             "archive_sha256": pinned_distribution_sha256,
             "identity_kind": "verified_archive_sha256" if pinned_distribution_sha256 else "installation_manifest_fallback",
