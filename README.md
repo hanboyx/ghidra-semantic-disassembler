@@ -62,6 +62,10 @@ Preflight reports `ghidra_version_below_validated_go_baseline` when an
 environment is internally runnable but older than the project's Ghidra 12.1.2
 Go-analysis reference. This remains a warning for non-Go compatibility; it is
 not permission to interpret limited Go recovery as a clean result.
+The generic environment may remain runnable for non-Go files, but a sample
+with validated Go build/pclntab signals is rejected before Ghidra when the
+environment is below that baseline. `--allow-unvalidated-go-environment` is an
+explicit exploratory override; its output is not closure evidence.
 
 Complete raw exports are cached by sample hash, Ghidra/JDK/Jython identity,
 analyzer profile, export mode, exporter dependency tree, and telemetry-parser
@@ -106,16 +110,26 @@ semantic enrichment, and 91% denotes watchdog cleanup. These values are
 time-budget estimates, not claimed Ghidra completion telemetry. A runner that
 survives the combined deadline is terminated TERM-to-KILL and reported as
 `analysis_watchdog_timeout` instead of remaining indefinitely at 82%.
+The API also supplies an append-only `runner_phases.jsonl` journal. Job status
+uses its real phase when available, and failed jobs retain the phase events in
+their error object before temporary artifacts are removed. Native failures
+include bounded tails from the already configured Ghidra `-log` and
+`-scriptlog` files.
 
 For REMnux, start the backend with a JVM heap appropriate to the VM and a longer
 analysis timeout, for example:
 
 ```bash
-JAVA_TOOL_OPTIONS="-Xms512m -Xmx6g -XX:+UseG1GC" \
+JAVA_TOOL_OPTIONS="-Xms512m -Xmx4g -XX:+UseG1GC" \
 GHIDRA_ANALYSIS_TIMEOUT=1800 \
 GHIDRA_HEADLESS=/opt/ghidra/support/analyzeHeadless \
 python3 -m uvicorn backend.app:app --host 0.0.0.0 --port 8787
 ```
+
+Size `-Xmx` to the VM rather than copying it blindly; 4 GiB leaves operating
+room on an 8 GiB REMnux VM. Restart the backend after changing Ghidra or Java
+environment variables because server preflight is cached at startup and
+exposed by `/health`.
 
 ## v0.3 yeni alanlar
 

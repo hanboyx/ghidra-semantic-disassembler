@@ -149,6 +149,32 @@ def analysis_progress(elapsed_seconds: float, budget: Mapping[str, int]) -> Dict
     }
 
 
+def assess_go_environment(
+    pe_metadata: Mapping[str, Any], environment: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Apply the validated Ghidra baseline only when the sample is Go-like."""
+    signals = ((pe_metadata.get("toolchain_signals") or {}).get("go") or {})
+    sample_is_go = bool(
+        signals.get("build_id_present") or signals.get("build_info_present")
+        or signals.get("validated_pclntab_headers")
+    )
+    baseline = ((environment.get("capability_baselines") or {}).get("go_analysis") or {})
+    baseline_status = str(baseline.get("status") or "unknown")
+    blocked = sample_is_go and baseline_status == "below_validated_baseline"
+    return {
+        "sample_is_go": sample_is_go,
+        "status": "blocked" if blocked else "allowed",
+        "reason": "ghidra_below_validated_go_baseline" if blocked else None,
+        "observed_ghidra_version": environment.get("ghidra_version"),
+        "validated_ghidra_version": baseline.get("validated_ghidra_version"),
+        "go_signal_summary": {
+            "build_id_present": bool(signals.get("build_id_present")),
+            "build_info_present": bool(signals.get("build_info_present")),
+            "validated_pclntab_header_count": len(signals.get("validated_pclntab_headers") or []),
+        },
+    }
+
+
 def parse_properties(path: Path) -> Dict[str, str]:
     properties: Dict[str, str] = {}
     if not path.exists():

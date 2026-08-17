@@ -18,7 +18,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .exporters import AI_CORPUS_SCHEMA_VERSION, build_ai_corpus_zip, corpus_filename
-from runner.execution_support import analysis_progress, analysis_watchdog_budget
+from runner.execution_support import (
+    analysis_progress, analysis_watchdog_budget, inspect_ghidra_environment,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "runner" / "run_ghidra_export.py"
@@ -58,6 +60,24 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 JOB_PROCESSES = {}
 ANALYSIS_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_ANALYSES)
+
+
+def _server_preflight() -> Dict[str, Any]:
+    try:
+        return inspect_ghidra_environment(
+            os.environ.get("GHIDRA_HEADLESS", ""),
+            ROOT / "ghidra_scripts" / "ExportSemanticDisasm.py",
+            os.environ.get("GHIDRA_JAVA_HOME") or os.environ.get("JAVA_HOME", ""),
+            os.environ.get("GHIDRA_DISTRIBUTION_SHA256", ""),
+        )
+    except Exception as exc:
+        return {
+            "status": "failed", "failures": ["server_preflight_exception"],
+            "warnings": [], "error_type": type(exc).__name__, "message": str(exc),
+        }
+
+
+SERVER_PREFLIGHT = _server_preflight()
 
 
 def _authorize(x_api_key: Optional[str]) -> None:
@@ -132,6 +152,43 @@ def _bounded_communicate(proc: subprocess.Popen, timeout: int = 10):
             return "", "Process tree did not close its output pipes after forced termination."
 
 
+def _read_phase_events(path: Optional[Path], limit: int = 64):
+    if path is None or not path.is_file():
+        return []
+    events = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-max(1, limit):]
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("phase"):
+            events.append(event)
+    return events
+
+
+def _phase_message(phase: str) -> str:
+    return {
+        "runner_started": "Runner started.",
+        "repository_probe_started": "Recording repository provenance.",
+        "preflight_started": "Validating Ghidra, Java, and Jython.",
+        "preflight_completed": "Environment validated.",
+        "pe_metadata_started": "Parsing bounded file metadata.",
+        "go_environment_assessed": "Assessing Go analysis compatibility.",
+        "sample_hash_started": "Hashing uploaded sample.",
+        "raw_cache_lookup_started": "Checking native raw-export cache.",
+        "ghidra_started": "Ghidra analysis/export is running.",
+        "ghidra_exited": "Ghidra exited; validating the raw checkpoint.",
+        "raw_export_ready": "Raw export is ready.",
+        "enrichment_started": "Semantic enrichment is running.",
+        "enrichment_exited": "Semantic enrichment completed.",
+        "done": "Analysis completed.",
+    }.get(phase, "Runner phase: %s" % phase)
+
+
 def _save_upload(upload: UploadFile, destination: Path) -> int:
     total = 0
     with destination.open("wb") as stream:
@@ -147,6 +204,11 @@ def _save_upload(upload: UploadFile, destination: Path) -> int:
 
 
 def _validate_options(ghidra_path: Optional[str], timeout: int, keep_artifacts: bool) -> None:
+    if SERVER_PREFLIGHT.get("status") != "ready":
+        raise HTTPException(status_code=503, detail={
+            "error": "analysis_environment_not_ready", "preflight": SERVER_PREFLIGHT,
+            "message": "Restart the backend after configuring GHIDRA_HEADLESS, GHIDRA_JAVA_HOME, and Jython.",
+        })
     if ghidra_path:
         raise HTTPException(status_code=422, detail={"error": "client_ghidra_path_disabled", "message": "Configure GHIDRA_HEADLESS on the server."})
     if timeout < MIN_ANALYSIS_TIMEOUT or timeout > MAX_ANALYSIS_TIMEOUT:
@@ -167,12 +229,13 @@ def _get_job(job_id: str):
         return dict(JOBS.get(job_id) or {})
 
 
-def _analysis_error(stdout: str, stderr: str) -> Dict[str, Any]:
+def _analysis_error(stdout: str, stderr: str, phase_log: Optional[Path] = None) -> Dict[str, Any]:
     combined = "%s\n%s" % (stdout or "", stderr or "")
     payload: Dict[str, Any] = {
         "error": "analysis_failed",
         "stdout": (stdout or "")[-6000:],
         "stderr": (stderr or "")[-8000:],
+        "runner_phases": _read_phase_events(phase_log),
     }
     if "OutOfMemoryError" in combined or "Java heap space" in combined:
         payload.update({
@@ -180,12 +243,19 @@ def _analysis_error(stdout: str, stderr: str) -> Dict[str, Any]:
             "stage": "decompiler_export",
             "guidance": "The standard exporter checkpoints core results before bounded targeted High P-code enrichment. If no checkpoint was recovered, check the Ghidra log for the function that exhausted the heap.",
         })
+    if "go_analysis_environment_unsupported" in combined:
+        payload.update({
+            "error": "go_analysis_environment_unsupported",
+            "stage": "sample_environment_gate",
+            "guidance": "Use Ghidra 12.1.2 + JDK 21 + the version-matched Jython extension for Go analysis.",
+        })
     return payload
 
 
 def _run_analysis_job(job_id: str, sample_path: Path, tmpdir: Path, ghidra_path: Optional[str], timeout: int, keep_artifacts: bool):
     out_path = tmpdir / "semantic_disasm.json"
     raw_path = tmpdir / "ghidra_raw.json"
+    phase_path = tmpdir / "runner_phases.jsonl"
     ghidra_bin = ghidra_path or os.environ.get("GHIDRA_HEADLESS", "analyzeHeadless")
     cmd = [
         sys.executable,
@@ -193,6 +263,7 @@ def _run_analysis_job(job_id: str, sample_path: Path, tmpdir: Path, ghidra_path:
         "--sample", str(sample_path),
         "--out", str(out_path),
         "--raw-out", str(raw_path),
+        "--phase-log", str(phase_path),
         "--timeout", str(timeout),
     ]
     if ghidra_bin:
@@ -221,9 +292,17 @@ def _run_analysis_job(job_id: str, sample_path: Path, tmpdir: Path, ghidra_path:
                 watchdog_expired = True
                 _terminate_process_tree(proc)
                 break
+            phase_events = _read_phase_events(phase_path)
+            latest_phase = str(phase_events[-1].get("phase")) if phase_events else estimate["phase"]
+            phase_floor = {
+                "ghidra_started": 12, "ghidra_exited": 82, "raw_export_ready": 83,
+                "enrichment_started": 84, "enrichment_exited": 92, "done": 99,
+            }.get(latest_phase, 0)
             _set_job(
-                job_id, progress=estimate["progress"], phase=estimate["phase"],
-                message=estimate["message"], elapsed_seconds=estimate["elapsed_seconds"],
+                job_id, progress=max(estimate["progress"], phase_floor), phase=latest_phase,
+                message=_phase_message(latest_phase) if phase_events else estimate["message"],
+                runner_phase_event=phase_events[-1] if phase_events else None,
+                elapsed_seconds=estimate["elapsed_seconds"],
                 hard_limit_seconds=estimate["hard_limit_seconds"],
             )
             time.sleep(1.0)
@@ -232,7 +311,7 @@ def _run_analysis_job(job_id: str, sample_path: Path, tmpdir: Path, ghidra_path:
             _set_job(job_id, status="cancelled", progress=100, message="Analysis cancelled.")
             return
         if watchdog_expired:
-            error = _analysis_error(stdout, stderr)
+            error = _analysis_error(stdout, stderr, phase_path)
             error.update({
                 "error": "analysis_watchdog_timeout", "stage": "runner",
                 "configured_budget": budget,
@@ -241,14 +320,20 @@ def _run_analysis_job(job_id: str, sample_path: Path, tmpdir: Path, ghidra_path:
             _set_job(job_id, status="failed", progress=100, message="Analysis watchdog timeout.", error=error)
             return
         if proc.returncode != 0:
-            _set_job(job_id, status="failed", progress=100, message="Analysis failed.", error=_analysis_error(stdout, stderr))
+            _set_job(
+                job_id, status="failed", progress=100, message="Analysis failed.",
+                error=_analysis_error(stdout, stderr, phase_path),
+            )
             return
         _set_job(job_id, progress=92, message="Semantic enrichment completed. Finalizing result.")
         result_path = RESULTS_DIR / (job_id + ".json")
         shutil.copyfile(str(out_path), str(result_path))
         _set_job(job_id, status="completed", progress=100, message="Analysis completed.", result_path=str(result_path))
     except Exception as e:
-        _set_job(job_id, status="failed", progress=100, message="Analysis failed.", error={"error": type(e).__name__, "message": str(e)})
+        _set_job(job_id, status="failed", progress=100, message="Analysis failed.", error={
+            "error": type(e).__name__, "message": str(e),
+            "runner_phases": _read_phase_events(phase_path),
+        })
     finally:
         with JOBS_LOCK:
             JOB_PROCESSES.pop(job_id, None)
@@ -269,6 +354,8 @@ def health(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
         "analysis_timeout_default": DEFAULT_ANALYSIS_TIMEOUT,
         "semantic_enrichment_timeout": SEMANTIC_ENRICHMENT_TIMEOUT,
         "runner_watchdog_grace_seconds": RUNNER_WATCHDOG_GRACE_SECONDS,
+        "analysis_ready": SERVER_PREFLIGHT.get("status") == "ready",
+        "preflight": SERVER_PREFLIGHT,
     }
 
 
@@ -386,12 +473,14 @@ async def analyze(
 
         out_path = tmpdir / "semantic_disasm.json"
         raw_path = tmpdir / "ghidra_raw.json"
+        phase_path = tmpdir / "runner_phases.jsonl"
         cmd = [
             sys.executable,
             str(RUNNER),
             "--sample", str(sample_path),
             "--out", str(out_path),
             "--raw-out", str(raw_path),
+            "--phase-log", str(phase_path),
             "--timeout", str(timeout),
         ]
         if os.environ.get("GHIDRA_HEADLESS"):
@@ -406,14 +495,14 @@ async def analyze(
         except subprocess.TimeoutExpired:
             _terminate_process_tree(proc)
             stdout, stderr = _bounded_communicate(proc)
-            detail = _analysis_error(stdout, stderr)
+            detail = _analysis_error(stdout, stderr, phase_path)
             detail.update({
                 "error": "analysis_watchdog_timeout", "stage": "runner",
                 "configured_budget": budget,
             })
             raise HTTPException(status_code=504, detail=detail)
         if proc.returncode != 0:
-            raise HTTPException(status_code=500, detail=_analysis_error(stdout, stderr))
+            raise HTTPException(status_code=500, detail=_analysis_error(stdout, stderr, phase_path))
         result = json.loads(out_path.read_text(encoding="utf-8"))
         if keep_artifacts:
             result.setdefault("artifacts", {})["workdir"] = str(tmpdir)

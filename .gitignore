@@ -5,6 +5,7 @@ __pycache__/
 .cache/
 .env
 *.log
+*.phases.jsonl
 benchmarks/clean_msvc/artifacts/
 benchmarks/clean_go/artifacts/
 benchmarks/results-v12/

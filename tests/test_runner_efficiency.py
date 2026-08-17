@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 from runner.execution_support import (
     analysis_progress,
     analysis_watchdog_budget,
+    assess_go_environment,
     analyzer_outcomes,
     cache_key_material,
     dependency_tree_hash,
@@ -24,7 +25,7 @@ from runner.execution_support import (
     store_raw_cache,
     symbol_recovery,
 )
-from runner.run_ghidra_export import validate_ghidra_project_workdir
+from runner.run_ghidra_export import PhaseJournal, validate_ghidra_project_workdir
 
 
 def complete_raw(sample_sha: str) -> dict:
@@ -108,6 +109,24 @@ with tempfile.TemporaryDirectory() as temporary:
     assert legacy_go["status"] == "ready"
     assert "ghidra_version_below_validated_go_baseline" in legacy_go["warnings"]
     assert legacy_go["capability_baselines"]["go_analysis"]["status"] == "below_validated_baseline"
+
+    go_metadata = {"toolchain_signals": {"go": {
+        "build_id_present": True, "build_info_present": True,
+        "validated_pclntab_headers": [{"magic": "0xfffffff1"}],
+    }}}
+    assert assess_go_environment(go_metadata, preflight)["status"] == "allowed"
+    blocked_go = assess_go_environment(go_metadata, legacy_go)
+    assert blocked_go["status"] == "blocked"
+    assert blocked_go["reason"] == "ghidra_below_validated_go_baseline"
+    assert assess_go_environment({"toolchain_signals": {}}, legacy_go)["status"] == "allowed"
+
+    phase_path = temp / "runner.phases.jsonl"
+    phase_journal = PhaseJournal(phase_path, 0.0)
+    phase_journal.record("preflight_started")
+    phase_journal.record("preflight_completed", status="ready")
+    phase_rows = [json.loads(line) for line in phase_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["phase"] for row in phase_rows] == ["preflight_started", "preflight_completed"]
+    assert all(row["schema_version"] == "fridascope.runner_phase.v1" for row in phase_rows)
 
     sample_sha = "a" * 64
     material = cache_key_material(

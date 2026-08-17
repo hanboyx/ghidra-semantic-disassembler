@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 
 from backend.pe_metadata import parse_pe_metadata
 from runner.execution_support import (
+    assess_go_environment,
     analyzer_outcomes,
     bounded_log_text,
     cache_key_material,
@@ -44,6 +45,31 @@ SCRIPT_DIR = ROOT / "ghidra_scripts"
 ENRICHER = ROOT / "backend" / "semantic_enricher.py"
 EXPORT_SCRIPT = "ExportSemanticDisasm.py"
 ACTIVE_PROCESS: Optional[subprocess.Popen] = None
+
+
+class PhaseJournal:
+    """Append-only, fsynced runner phase evidence that survives a stalled job."""
+
+    def __init__(self, path: Optional[Path], started: float) -> None:
+        self.path = path
+        self.started = started
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def record(self, phase: str, **details) -> None:
+        if not self.path:
+            return
+        event = {
+            "schema_version": "fridascope.runner_phase.v1",
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "elapsed_seconds": round(time.monotonic() - self.started, 3),
+            "phase": phase,
+            **details,
+        }
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
 
 def sha256_file(path: Path) -> Optional[str]:
@@ -231,6 +257,11 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=int(os.environ.get("GHIDRA_ANALYSIS_TIMEOUT", "1800")), help="Ghidra timeout seconds")
     ap.add_argument("--keep-project", action="store_true", help="Do not delete temporary Ghidra project")
     ap.add_argument("--preflight-only", action="store_true", help="Validate the pinned Ghidra/runtime integration and exit")
+    ap.add_argument("--phase-log", default="", help="Durable append-only runner phase JSONL for diagnostics")
+    ap.add_argument(
+        "--allow-unvalidated-go-environment", action="store_true",
+        help="Exploratory override for Go samples below the validated Ghidra baseline",
+    )
     ap.add_argument(
         "--raw-cache-dir", default=os.environ.get("GHIDRA_RAW_CACHE_DIR", str(ROOT / ".cache" / "ghidra-raw")),
         help="Content-addressed cache for complete raw Ghidra exports",
@@ -254,15 +285,39 @@ def main() -> int:
         help="Isolated writable settings root used by the Ghidra child process",
     )
     args = ap.parse_args()
+    phase_hint = str(args.phase_log or "").strip()
+    if not phase_hint and args.raw_out:
+        phase_hint = str(Path(args.raw_out).with_suffix(Path(args.raw_out).suffix + ".phases.jsonl"))
+    elif not phase_hint and args.out:
+        phase_hint = str(Path(args.out).with_suffix(Path(args.out).suffix + ".phases.jsonl"))
+    journal = PhaseJournal(Path(phase_hint).resolve() if phase_hint else None, run_started)
+    journal.record("runner_started", pid=os.getpid())
+    journal.record("repository_probe_started")
     repository_snapshot = repository_state()
+    journal.record(
+        "repository_probe_completed", git_dirty=repository_snapshot.get("git_dirty"),
+        commit=repository_snapshot.get("commit"),
+    )
 
-    preflight = inspect_ghidra_environment(
-        args.ghidra, SCRIPT_DIR / EXPORT_SCRIPT, args.java_home,
-        args.ghidra_distribution_sha256,
+    journal.record("preflight_started", requested_launcher=args.ghidra)
+    try:
+        preflight = inspect_ghidra_environment(
+            args.ghidra, SCRIPT_DIR / EXPORT_SCRIPT, args.java_home,
+            args.ghidra_distribution_sha256,
+        )
+    except Exception as exc:
+        journal.record("preflight_failed", error_type=type(exc).__name__, error=str(exc)[-2000:])
+        raise
+    journal.record(
+        "preflight_completed", status=preflight.get("status"),
+        ghidra_version=preflight.get("ghidra_version"), failures=preflight.get("failures") or [],
     )
     if args.preflight_only:
         print(json.dumps(preflight, indent=2))
+        journal.record("done", result="preflight_only", status=preflight.get("status"))
         return 0 if preflight["status"] == "ready" else 2
+    if preflight.get("status") != "ready":
+        journal.record("preflight_failed", failures=preflight.get("failures") or [])
     require_ready_environment(preflight)
 
     if not args.sample:
@@ -290,9 +345,33 @@ def main() -> int:
     pe_metadata_out.parent.mkdir(parents=True, exist_ok=True)
     raw_out.parent.mkdir(parents=True, exist_ok=True)
 
+    journal.record("pe_metadata_started")
+    pe_metadata = parse_pe_metadata(sample)
+    pe_metadata_out.write_text(
+        json.dumps(pe_metadata, indent=2, ensure_ascii=False), encoding="utf-8",
+    )
+    journal.record(
+        "pe_metadata_completed", valid_pe=bool(pe_metadata.get("valid_pe")),
+        warning_count=len(pe_metadata.get("warnings") or []),
+    )
+    go_environment = assess_go_environment(pe_metadata, preflight)
+    journal.record("go_environment_assessed", **go_environment)
+    if go_environment["status"] == "blocked" and not args.allow_unvalidated_go_environment:
+        journal.record("go_environment_rejected")
+        raise RuntimeError(
+            "go_analysis_environment_unsupported: Go toolchain signals were detected, but Ghidra %s "
+            "is below the validated Go-analysis baseline %s. Install the validated environment or use "
+            "--allow-unvalidated-go-environment only for an explicitly exploratory, coverage-limited run."
+            % (go_environment.get("observed_ghidra_version"), go_environment.get("validated_ghidra_version"))
+        )
+    if go_environment["status"] == "blocked":
+        journal.record("go_environment_override_accepted", exploratory=True)
+
+    journal.record("sample_hash_started", sample_size=sample.stat().st_size)
     sample_sha256 = sha256_file(sample)
     if not sample_sha256:
         raise RuntimeError("Could not hash input sample: %s" % sample)
+    journal.record("sample_hash_completed", sample_sha256=sample_sha256)
     dependency_hash = dependency_tree_hash(SCRIPT_DIR.glob("*.py"))
     cache_material = cache_key_material(
         sample_sha256=sample_sha256,
@@ -306,8 +385,10 @@ def main() -> int:
     cache_dir = Path(args.raw_cache_dir).resolve()
     cache_enabled = not args.disable_raw_cache
     cached_raw = None
+    journal.record("raw_cache_lookup_started", enabled=cache_enabled, key=cache_key)
     if cache_enabled and not args.refresh_raw_cache:
         cached_raw = load_raw_cache(cache_dir, cache_key, cache_material)
+    journal.record("raw_cache_lookup_completed", hit=cached_raw is not None)
 
     workdir: Optional[Path] = None
     temp_created = False
@@ -318,9 +399,11 @@ def main() -> int:
         ghidra_log: Optional[Path] = None
         script_log: Optional[Path] = None
         if cached_raw is not None:
+            journal.record("raw_cache_materialization_started")
             write_json_atomic(raw_out, cached_raw)
             ghidra_proc = subprocess.CompletedProcess([], 0, "", "")
             ghidra_elapsed = 0.0
+            journal.record("raw_cache_materialization_completed")
         else:
             if args.workdir:
                 workdir = Path(args.workdir).resolve()
@@ -331,6 +414,10 @@ def main() -> int:
                 temp_created = True
             ghidra_log = workdir / (project_name + ".ghidra.log")
             script_log = workdir / (project_name + ".script.log")
+            journal.record(
+                "native_workdir_ready", workdir=str(workdir),
+                ghidra_log=str(ghidra_log), script_log=str(script_log),
+            )
             settings_root = Path(args.ghidra_settings_dir).resolve()
             roaming = settings_root / "AppData" / "Roaming"
             local_appdata = settings_root / "AppData" / "Local"
@@ -362,20 +449,42 @@ def main() -> int:
                 cmd.append("-deleteProject")
 
             ghidra_started = time.monotonic()
+            journal.record(
+                "ghidra_started", timeout_seconds=args.timeout,
+                launcher=args.ghidra, project_name=project_name,
+            )
             try:
                 ghidra_proc = run(cmd, timeout=args.timeout, env=ghidra_env)
             except RuntimeError as exc:
+                native_log_tail = bounded_log_text(
+                    [path for path in (ghidra_log, script_log) if path is not None],
+                    limit=16000,
+                )
+                detailed_error = "%s\nnative_analysis_log_tail:\n%s" % (str(exc), native_log_tail)
+                journal.record(
+                    "ghidra_failed", checkpoint_present=bool(raw_out.exists() and raw_out.stat().st_size),
+                    ghidra_log_sha256=sha256_file(ghidra_log), script_log_sha256=sha256_file(script_log),
+                    error=detailed_error[-4000:],
+                )
                 # ExportSemanticDisasm writes an atomic core checkpoint before the
                 # bounded High P-code pass. A deep-pass OOM/timeout must degrade the
                 # result, not discard already completed pseudocode/CFG/call data.
                 if not raw_out.exists() or raw_out.stat().st_size == 0:
-                    raise
-                ghidra_warning = str(exc)
+                    raise RuntimeError(detailed_error) from exc
+                ghidra_warning = detailed_error
                 mark_checkpoint_degraded(raw_out, ghidra_warning)
                 ghidra_proc = subprocess.CompletedProcess(cmd, 1, "", ghidra_warning)
             ghidra_elapsed = round(time.monotonic() - ghidra_started, 3)
+            journal.record(
+                "ghidra_exited", elapsed_seconds=ghidra_elapsed,
+                returncode=ghidra_proc.returncode, checkpoint_present=raw_out.exists(),
+            )
 
         if not raw_out.exists():
+            native_log_tail = bounded_log_text(
+                [path for path in (ghidra_log, script_log) if path is not None], limit=16000,
+            )
+            journal.record("raw_export_missing", native_log_tail=native_log_tail[-4000:])
             raise RuntimeError(
                 "Ghidra export did not create raw JSON output.\n"
                 f"expected_raw_output: {raw_out}\n"
@@ -385,11 +494,14 @@ def main() -> int:
                 f"cmd: {' '.join(getattr(ghidra_proc, 'args', []) or [])}\n\n"
                 f"ghidra_stdout_tail:\n{ghidra_proc.stdout[-8000:]}\n\n"
                 f"ghidra_stderr_tail:\n{ghidra_proc.stderr[-8000:]}\n"
+                f"native_analysis_log_tail:\n{native_log_tail}\n"
             )
 
         if raw_out.stat().st_size == 0:
+            journal.record("raw_export_empty")
             raise RuntimeError(f"Ghidra export created an empty raw JSON file: {raw_out}")
 
+        journal.record("raw_export_ready", size=raw_out.stat().st_size)
         raw_payload = json.loads(raw_out.read_text(encoding="utf-8"))
         if cached_raw is None:
             # Ghidra/Jython can expose Windows paths as /C:/..., which prevents
@@ -415,6 +527,12 @@ def main() -> int:
             "configured_timeout_seconds": args.timeout,
             "repository": repository_snapshot,
             "preflight": preflight,
+            "sample_environment_gate": {
+                **go_environment,
+                "exploratory_override": bool(
+                    args.allow_unvalidated_go_environment and go_environment.get("status") == "blocked"
+                ),
+            },
             "ghidra_launcher": launcher_identity(args.ghidra),
             "exporter": {
                 "path": str(SCRIPT_DIR / EXPORT_SCRIPT),
@@ -437,24 +555,36 @@ def main() -> int:
                 "ghidra_log_sha256": sha256_file(ghidra_log) if ghidra_log else None,
                 "script_log_sha256": sha256_file(script_log) if script_log else None,
             },
+            "phase_journal": {
+                "schema_version": "fridascope.runner_phase.v1",
+                "sha256_before_enrichment": sha256_file(journal.path) if journal.path else None,
+            },
         }
         update_json_environment(raw_out, runner_environment)
 
-        # PE structure parsing is independent of Ghidra and bounded. It adds
-        # headers, entropy, TLS/resource and overlay facts without extending
-        # decompiler work or copying raw embedded payloads into the result.
-        pe_metadata_out.write_text(
-            json.dumps(parse_pe_metadata(sample), indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
         enrichment_timeout = max(120, min(args.timeout, int(os.environ.get("SEMANTIC_ENRICHMENT_TIMEOUT", "900"))))
         enrichment_started = time.monotonic()
-        run([
-            sys.executable, str(ENRICHER), "--input", str(raw_out), "--out", str(out),
-            "--pe-metadata", str(pe_metadata_out),
-        ], timeout=enrichment_timeout)
+        journal.record("enrichment_started", timeout_seconds=enrichment_timeout)
+        try:
+            run([
+                sys.executable, str(ENRICHER), "--input", str(raw_out), "--out", str(out),
+                "--pe-metadata", str(pe_metadata_out),
+            ], timeout=enrichment_timeout)
+        except Exception as exc:
+            journal.record(
+                "enrichment_failed", elapsed_seconds=round(time.monotonic() - enrichment_started, 3),
+                error_type=type(exc).__name__, error=str(exc)[-4000:],
+            )
+            raise
         runner_environment["enrichment_wall_seconds"] = round(time.monotonic() - enrichment_started, 3)
         runner_environment["total_wall_seconds"] = round(time.monotonic() - run_started, 3)
+        journal.record(
+            "enrichment_exited", elapsed_seconds=runner_environment["enrichment_wall_seconds"],
+            semantic_output_present=out.exists(),
+        )
+        runner_environment["phase_journal"]["sha256_after_enrichment"] = (
+            sha256_file(journal.path) if journal.path else None
+        )
         update_json_environment(raw_out, runner_environment)
         update_json_environment(out, runner_environment)
 
@@ -472,6 +602,7 @@ def main() -> int:
         }
         if ghidra_warning:
             meta["warning"] = "Targeted High P-code enrichment failed after the core checkpoint; core analysis was returned."
+        journal.record("done", status=meta["status"], semantic_output=str(out))
         print(json.dumps(meta, indent=2))
         return 0
     finally:
